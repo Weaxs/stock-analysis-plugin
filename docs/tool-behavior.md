@@ -66,3 +66,8 @@ python tools/stateless_analysis.py position_size --input input.json
 L1 与 L2 综合分均在排序前按可用因子重新归一化；缺失或非有限因子不作零分处理，因子组内部也仅平均有效输入。factor_coverage.ratio 保留原始权重覆盖率，effective_weights 是实际归一化后的权重，高分仍需结合覆盖率判断。估值比较需同时读取 `pe_basis`；有限非正 PE/PB 的价值子分为 0，不能因数值更低而获得最高价值分。
 
 L2 的 `vol20` 只使用恰好 20 个有效日收益，`factor_coverage.vol20_samples` 记录实际样本数，非正/非有限收盘价先剔除，空输入为 0；质量因子按 `report_date` 分组归一，避免年度累计与单季累计直接比较。资金流 5/10/20 日窗口不足返回 null，不按 0 或完整窗口处理。HK 快照统一带 `.HK`，US 快照移除东财交易所后缀并把类别股点号转为 Yahoo 连字符。主板 ST/*ST 按 5% 识别涨跌停，其他板块比例不变。
+
+## 宏观流动性与分时承接
+
+- `get_macro_anchors(group="liquidity_a"|"liquidity_hk")` 为可选分组。指标返回实际日期、来源、单位、窗口变化、滞后和缺失；现有默认分组维持原来的指标集合。方法及历史方向核验见[宏观流动性](../skills/stock-analysis/references/macro-liquidity.md)。
+- `analyze_intraday_t0` 接受单日已收盘 A 股分钟 K 线及可选逐笔，`mode="backtest"` 使用按日期排列的历史会话。分钟输入、降级、配对条件和回放口径见[分时承接与底仓 T0](../skills/intraday-support-t0/SKILL.md)。

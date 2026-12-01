@@ -45,6 +45,8 @@ gather 工具返回以下字段：
 - 涨停/跌停比作为情绪温度计
 - 连板高度与赚钱效应
 
+- A 股和港股复盘分别调用 `get_macro_anchors(group="liquidity_a"|"liquidity_hk", days=30)`，与成交额、行业表现和消息数据并行获取。按[宏观流动性分析口径](../stock-analysis/references/macro-liquidity.md)填入报告的 `macro_liquidity`。历史日期复盘只采用分析时点已可获得的数据。
+
 ### 5. 消息催化
 - 当日重要政策/新闻
 - 对市场的影响路径

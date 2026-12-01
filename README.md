@@ -21,10 +21,10 @@
 - **盘后复盘**：指数、涨跌家数、板块轮动、涨停池、龙虎榜和市场情绪温度。
 - **价值投资数据**：估值分位、股息、股东结构、ETF 折溢价、财报日历、公告，以及美股 SEC 13F / Form 4。
 - **持仓与风控**：组合集中度、压力测试、调仓计划和仓位计算；只计算你本次传入的数据，不保存账户。
-- **策略视角**：缠论、波浪理论、龙头战法、情绪周期等 18 套方法论，以 Skill 形式按需调用。
+- **策略视角**：缠论、波浪理论、龙头战法、情绪周期等 19 套方法论，以 Skill 形式按需调用。
 - **dsh 仪表盘**：在 dsh Web / Desktop 侧栏看自选股和六个市场的行情，后台预热，打开即显示。
 
-一共 76 个工具、21 个 Skills，11 个数据源自动容灾。大部分功能不需要任何 API Key。
+一共 77 个工具、22 个 Skills，11 个数据源自动容灾。大部分功能不需要任何 API Key。
 
 ## 快速开始
 
@@ -140,11 +140,12 @@
 | 全市场选股 | `/skill:stock-screener` | L1 多因子硬筛（市场情绪调节，可选 `--l2` 量化增强）→ L2 LLM 智能排序 → 输出推荐列表 |
 | 策略回测 | `/skill:strategy-backtest` | YAML 策略定义 → 回测 → 诊断；按需进行最多 3 轮参数优化 |
 
-### 策略、复盘与研究（18 个）
+### 策略、复盘与研究（19 个）
 
 | Skill | 调用方式 | 方法论 |
 |-------|----------|--------|
 | 趋势追踪 | `/skill:bull-trend` | 均线排列 + MACD 方向 + 趋势阶段判断 |
+| 分时承接与底仓 T0 | `/skill:intraday-support-t0` | A 股分钟级 VWAP、量价与可选逐笔，支持等量配对观察和回放 |
 | 缩量回调 | `/skill:shrink-pullback` | 上升趋势中的缩量洗盘识别 |
 | 均线金叉 | `/skill:ma-crossover` | MA5/10/20/60 交叉信号 + 金叉质量评估 |
 | 放量突破 | `/skill:volume-breakout` | 关键阻力位的放量突破确认 |
@@ -165,12 +166,12 @@
 
 ## 工具列表
 
-76 个工具按用途分组：
+77 个工具按用途分组：
 
 | 类别 | 数量 | 主要内容 |
 |------|------|----------|
 | 数据获取 | 30 | K 线、报价、基金净值、资金流、财务、板块、涨停池、龙虎榜、两融、估值历史、股东、ETF、股息、公告、SEC、CDS 指数、宏观利率与汇率基准 |
-| 分析计算 | 9 | 技术指标、K 线形态、量价、异动、信号胜率、趋势与行业轮动研究 |
+| 分析计算 | 10 | 技术指标、K 线形态、量价、异动、信号胜率、趋势与行业轮动研究 |
 | 筛选与回测 | 8 | 多因子选股、风险筛查、策略回测（含多标的组合/再平衡/定投）、市场状态、日度复盘、自选股批量分析 |
 | 搜索与舆情 | 5 | 新闻搜索、综合情报、社交情绪、正文提取 |
 | 辅助 | 7 | 名称/拼音解析、交易日历、交易时段、数据源诊断、股票列表解析 |
@@ -178,7 +179,7 @@
 | 无状态研究与风险计算 | 9 | 同行比较、公告变更、组合风险、调仓计划、仓位计算、DCF 估值、事件研究、回测稳健性 |
 
 <details>
-<summary>完整工具列表（76 个）</summary>
+<summary>完整工具列表（77 个）</summary>
 
 #### 数据获取
 
@@ -190,7 +191,7 @@
 | `get_valuation_history` | A/HK/US PE-TTM/PB 历史、正值分位与估值 Band，实际采样窗口（美股由 SEC 申报与周收盘派生） |
 | `get_index_valuation` | 中国指数 PE/PB 历史水位；中证官方多年滚动 PE；可选理杏仁补充 PB |
 | `get_cds_index` | 市场级 CDS 指数：中国在岸 CFETS-SHCH 指数期限曲线，或 DTCC 公开成交的 CDX/iTraxx 当前系列日中位数；窗口变化与分位，可按 index/tenor 只取单个指数和期限；非个股 CDS |
-| `get_macro_anchors` | 宏观、利率、汇率与风险偏好基准（免 Key，缓存 1 小时）：中美 10Y/美债 2Y 收益率及利差（bp）、DXY/USD-CNH/USD-HKD/推导 HKD-CNY、VIX/黄金/原油 |
+| `get_macro_anchors` | 宏观、利率、汇率与风险偏好基准；`liquidity_a` 查国内资金与信用，`liquidity_hk` 查美债实际利率、HIBOR、汇率和南向成交 |
 | `get_earnings_calendar` | A 股报告期披露与业绩预告；HK 董事会排期；US/JP yfinance 预计日期（provider_only，非官方确认） |
 | `get_shareholder_structure` | A 股股东户数/十大流通股东变化/报告期北向名义持股；HK 南向持股 |
 | `get_etf_details` | A 股 ETF 净值折溢价、规模变动、披露持仓、可选基准成分与跟踪误差 |
@@ -219,6 +220,7 @@
 
 | 工具 | 说明 |
 |------|------|
+| `analyze_intraday_t0` | 从调用方提供的 A 股分钟线和可选逐笔识别支撑回踩及 VWAP 收复；可回放底仓等量配对 |
 | `calculate_rotation_metrics` | 真实MC-dropout分布集中度与历史原始配权计算；不生成预测或买入信号 |
 | `backtest_rotation_allocation` | 股票/ETF代码自动取数，按市场与报价币种独立比较等权和历史配权；分项回测，非完整论文模型 |
 | `analyze_trend_strategy` | 月度右侧趋势策略：单市场股票池筛选、真实旧仓保持/退出与逆波动新仓预算；直接传股票代码、自动取行情，无持仓存储，仍为not_validated |
@@ -462,7 +464,7 @@ sort_order: "desc"
 npm install                                   # 同时构建仓库 .venv
 .venv/bin/python -m pytest -q                 # Python 单元测试（离线）
 npx tsc --noEmit                              # TypeScript 类型检查
-npx tsx tests/test_adapter_parity.ts          # 四个宿主的 76 个工具和参数映射一致
+npx tsx tests/test_adapter_parity.ts          # 四个宿主的 77 个工具和参数映射一致
 npm run build:openclaw && npm run build:dsh   # 构建 OpenClaw / dsh bundle
 ```
 
@@ -474,12 +476,12 @@ npm run build:openclaw && npm run build:dsh   # 构建 OpenClaw / dsh bundle
 ```
 stock-analysis/
 ├── pi/                              # Pi Agent Extension
-│   └── index.ts                     #   注册 76 个工具 + 21 个 skill
+│   └── index.ts                     #   注册 77 个工具 + 22 个 skill
 ├── hermes/                          # Hermes Agent Plugin
 │   ├── plugin.yaml                  #   插件清单
 │   ├── __init__.py                  #   register(ctx) 入口
 │   ├── schemas.py                   #   读取 tools/tool_schemas.json
-│   └── tools.py                     #   76 个 handler → subprocess 调 CLI
+│   └── tools.py                     #   77 个 handler → subprocess 调 CLI
 ├── openclaw/                        # OpenClaw Plugin
 │   ├── openclaw.plugin.json         #   manifest（contracts.tools）
 │   ├── package.json                 #   含 openclaw 块（pluginApi/SDK 版本）
@@ -494,7 +496,7 @@ stock-analysis/
 │
 ├── mcp_host/                        # MCP stdio 服务器（复用 Hermes schema/handler）
 ├── tools/                           # 共享 Python CLI 工具
-│   ├── tool_schemas.json            #   76 个工具的名称/描述/参数（各宿主共用）
+│   ├── tool_schemas.json            #   77 个工具的名称/描述/参数（各宿主共用）
 │   ├── stock_data.py                #   行情 / 资金流 / 新闻 / 财务 / 短线情绪
 │   ├── signal_tracker.py            #   AI 买卖建议回测闭环（本地 JSONL 存储）
 │   ├── technical.py                 #   技术指标分析
@@ -511,7 +513,7 @@ stock-analysis/
 │   ├── trading_calendar.py          #   交易日历
 │   └── requirements.txt
 │
-├── skills/                          # 共享 SKILL.md（21 个）
+├── skills/                          # 共享 SKILL.md（22 个）
 │   ├── stock-analysis/              #   综合分析 workflow
 │   ├── stock-screener/              #   选股 workflow
 │   ├── strategy-backtest/           #   回测 + 进化 workflow

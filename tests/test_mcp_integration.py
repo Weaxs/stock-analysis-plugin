@@ -106,7 +106,8 @@ def test_prompts_and_resources_expose_bundled_skills():
         },
     )
     prompts = got[2]["result"]["prompts"]
-    assert len(prompts) == 21
+    assert len(prompts) == 22
+    assert any(p["name"] == "intraday-support-t0" for p in prompts)
     assert any(p["name"] == "stock-analysis" for p in prompts)
     msg_text = got[3]["result"]["messages"][0]["content"]["text"]
     assert "[MCP 执行说明]" in msg_text
@@ -482,3 +483,155 @@ def test_parallel_calls_share_bounded_python_slots(monkeypatch):
     for worker in workers:
         worker.join(10)
     assert peak == 4
+
+
+def test_intraday_t0_mcp_dispatch_respects_mode_and_data_gaps():
+    def call(id_, arguments):
+        return {
+            "jsonrpc": "2.0",
+            "id": id_,
+            "method": "tools/call",
+            "params": {"name": "analyze_intraday_t0", "arguments": arguments},
+        }
+
+    with_limits = {
+        "bars": [
+            {"timestamp": "2026-11-30T09:31:00+08:00", "open": 10, "high": 10, "low": 10, "close": 10, "volume": 100}
+        ],
+        "support": {"price": 10, "basis": "platform", "as_of": "2026-11-30T09:30:00+08:00"},
+        "price_limits": {"lower": 9, "upper": 11},
+    }
+    without_limits = {key: value for key, value in with_limits.items() if key != "price_limits"}
+    got = _by_id(
+        INIT,
+        INITIALIZED,
+        call(101, {"bars": []}),
+        call(102, {"mode": "backtest", "sessions": []}),
+    )
+    got.update(_by_id(INIT, INITIALIZED, call(103, with_limits), call(104, without_limits)))
+    observation = got[101]["result"]
+    backtest = got[102]["result"]
+    assert observation["isError"] is False
+    assert json.loads(observation["content"][0]["text"])["support_level"] == "unavailable"
+    assert backtest["isError"] is True
+    assert "backtest requires order" in json.loads(backtest["content"][0]["text"])["error"]
+    priced = got[103]["result"]
+    assert priced["isError"] is False
+    payload = json.loads(priced["content"][0]["text"])
+    assert payload["price_limits"] == {"lower": 9, "upper": 11}
+    assert "price_limits_missing" not in payload["no_trade_conditions"]
+    unpriced = got[104]["result"]
+    assert unpriced["isError"] is False
+    payload = json.loads(unpriced["content"][0]["text"])
+    assert payload["price_limits"] is None
+    assert "price_limits_missing" in payload["no_trade_conditions"]
+
+
+def _intraday_request(request_id, **arguments):
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "method": "tools/call",
+        "params": {"name": "analyze_intraday_t0", "arguments": arguments},
+    }
+
+
+def test_mcp_rejects_oversized_intraday_call_and_keeps_connection_open():
+    got = _by_id(
+        INIT,
+        _intraday_request(101, bars=[], tick_side_basis="x" * (8 * 1024 * 1024)),
+        {"jsonrpc": "2.0", "id": 102, "method": "ping"},
+    )
+    assert got[101]["error"]["code"] == -32000
+    assert "8 MiB" in got[101]["error"]["message"]
+    assert got[102]["result"] == {}
+
+
+def test_mcp_limits_pending_intraday_calls_before_worker_dispatch(monkeypatch):
+    from io import BytesIO
+
+    from mcp_host import server
+
+    entered = []
+    release = threading.Event()
+
+    def hold_call(params):
+        entered.append(params["arguments"]["probe"])
+        release.wait(5)
+        return {"content": []}
+
+    monkeypatch.setattr(server, "call_tool", hold_call)
+
+    class Input:
+        def __iter__(self):
+            for request_id in range(1, 4):
+                yield (json.dumps(_intraday_request(request_id, probe=request_id)) + "\n").encode()
+            release.set()
+            yield b'{"jsonrpc":"2.0","id":4,"method":"ping"}\n'
+
+    stdout = BytesIO()
+    server.serve(Input(), stdout)
+    got = {message["id"]: message for message in map(json.loads, stdout.getvalue().splitlines())}
+    assert got[3]["error"]["code"] == -32000
+    assert "busy" in got[3]["error"]["message"]
+    assert got[4]["result"] == {}
+    assert sorted(entered) == [1, 2]
+
+
+def test_completed_intraday_call_frees_slot_before_response(monkeypatch):
+    from io import BytesIO
+    from queue import Queue
+
+    from mcp_host import server
+
+    input_lines = Queue()
+    output_lines = Queue()
+    finish_second = threading.Event()
+    tried_replacement = threading.Event()
+    semaphore = threading.BoundedSemaphore(2)
+    attempts = 0
+
+    class TracedAdmission:
+        def acquire(self, *, blocking):
+            nonlocal attempts
+            admitted = semaphore.acquire(blocking=blocking)
+            attempts += 1
+            if attempts == 3:
+                tried_replacement.set()
+            return admitted
+
+        def release(self):
+            semaphore.release()
+
+    def hold_call(params):
+        probe = params["arguments"]["probe"]
+        if probe == 2:
+            assert finish_second.wait(5)
+        return {"content": []}
+
+    def submit(request_id):
+        input_lines.put((json.dumps(_intraday_request(request_id, probe=request_id)) + "\n").encode())
+
+    class Output(BytesIO):
+        def write(self, data):
+            message = json.loads(data)
+            output_lines.put(message)
+            if message["id"] == 1:
+                submit(3)
+                assert tried_replacement.wait(5)
+            return super().write(data)
+
+    monkeypatch.setattr(server.threading, "BoundedSemaphore", lambda _: TracedAdmission())
+    monkeypatch.setattr(server, "call_tool", hold_call)
+    submit(1)
+    submit(2)
+    t = threading.Thread(target=server.serve, args=(iter(input_lines.get, None), Output()), daemon=True)
+    t.start()
+    try:
+        results = {line["id"]: line for line in (output_lines.get(timeout=5), output_lines.get(timeout=5))}
+        assert results[3]["result"] == {"content": []}
+    finally:
+        finish_second.set()
+        input_lines.put(None)
+        t.join(5)
+    assert not t.is_alive()

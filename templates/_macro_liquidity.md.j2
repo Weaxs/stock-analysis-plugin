@@ -1,0 +1,22 @@
+{% if macro_liquidity %}
+## 宏观流动性与估值敏感性
+
+{% if macro_liquidity.anchors %}
+| 指标 | 观测日期 | 最新值 | 窗口起始 | 窗口变化 | 来源 |
+|---|---|---:|---|---:|---|
+{% for key, a in macro_liquidity.anchors.items() %}
+| {{ a.name or key }}{% if a.stale %}（滞后）{% endif %} | {{ a.as_of or '—' }} | {{ a.latest if a.latest is defined and a.latest is not none else '—' }} {{ a.unit or '' }} | {{ a.window_start or '—' }} | {{ a.window_change if a.window_change is defined and a.window_change is not none else '—' }} | {% if a.source_url %}[{{ a.source }}]({{ a.source_url }}){% else %}{{ a.source or '—' }}{% endif %} |
+{% endfor %}
+
+{% endif %}
+{% if macro_liquidity.missing %}
+- **缺失指标**　{{ macro_liquidity.missing | join('、') }}
+{% endif %}
+{% if macro_liquidity.valuation %}
+- **估值与融资**　{{ macro_liquidity.valuation }}
+{% endif %}
+{% if macro_liquidity.fundamentals %}
+- **行业与盈利**　{{ macro_liquidity.fundamentals }}
+{% endif %}
+
+{% endif %}

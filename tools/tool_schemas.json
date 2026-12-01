@@ -414,9 +414,11 @@
             "all",
             "rates",
             "fx",
-            "risk"
+            "risk",
+            "liquidity_a",
+            "liquidity_hk"
           ],
-          "description": "基准分组：all=全部（默认），rates=中美无风险利率，fx=汇率与美元指数，risk=VIX/黄金/原油"
+          "description": "基准分组：all=原有 rates、fx、risk 指标（默认），rates=中美无风险利率，fx=汇率与美元指数，risk=VIX/黄金/原油；liquidity_a=A股利率、回购定盘、LPR、M1和社融；liquidity_hk=港股美元名义/实际利率、汇率、HIBOR和南向资金"
         },
         "days": {
           "type": "integer",
@@ -424,6 +426,258 @@
         }
       },
       "required": []
+    }
+  },
+  {
+    "name": "analyze_intraday_t0",
+    "description": "A 股分钟级分时承接与底仓 T0 观察、无状态回放。基于调用方已有的 1m/5m OHLCV、可选逐笔和底仓，输出 VWAP、支撑回踩、两根确认、数据缺失与等量配对条件。无自动下单。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "type": "string",
+          "description": "analyze=单日观察（默认）；backtest=固定阈值复盘",
+          "enum": [
+            "analyze",
+            "backtest"
+          ]
+        },
+        "market": {
+          "type": "string",
+          "description": "A 股",
+          "enum": [
+            "A"
+          ]
+        },
+        "period": {
+          "type": "string",
+          "description": "已收盘 K 线的周期，默认 1m",
+          "enum": [
+            "1m",
+            "5m"
+          ]
+        },
+        "bars": {
+          "type": "array",
+          "description": "当日从开盘起连续的已收盘分钟 OHLCV；时间戳为收盘时点，成交量为股，逐根成交额为元",
+          "items": {
+            "type": "object",
+            "properties": {
+              "timestamp": {
+                "type": "string",
+                "description": "带 UTC 偏移的 ISO 8601 时间"
+              },
+              "open": {
+                "type": "number"
+              },
+              "high": {
+                "type": "number"
+              },
+              "low": {
+                "type": "number"
+              },
+              "close": {
+                "type": "number"
+              },
+              "volume": {
+                "type": "integer"
+              },
+              "amount": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "timestamp",
+              "open",
+              "high",
+              "low",
+              "close",
+              "volume"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "support": {
+          "type": "object",
+          "description": "回踩前已知且固定的支撑价及时间",
+          "properties": {
+            "price": {
+              "type": "number"
+            },
+            "basis": {
+              "type": "string",
+              "enum": [
+                "platform",
+                "intraday_low",
+                "daily_ma5",
+                "daily_ma10",
+                "minute_ma5",
+                "minute_ma10",
+                "vwap"
+              ]
+            },
+            "as_of": {
+              "type": "string",
+              "description": "带 UTC 偏移的 ISO 8601 时间"
+            }
+          },
+          "required": [
+            "price",
+            "basis",
+            "as_of"
+          ],
+          "additionalProperties": false
+        },
+        "ticks": {
+          "type": "array",
+          "description": "可选真实逐笔，volume 为股",
+          "items": {
+            "type": "object",
+            "properties": {
+              "timestamp": {
+                "type": "string",
+                "description": "带 UTC 偏移的 ISO 8601 时间"
+              },
+              "side": {
+                "type": "string",
+                "enum": [
+                  "buy",
+                  "sell",
+                  "unknown"
+                ]
+              },
+              "volume": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "timestamp",
+              "side",
+              "volume"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "tick_side_basis": {
+          "type": "string",
+          "description": "逐笔主动买卖方向的来源和判定口径"
+        },
+        "benchmark_bars": {
+          "type": "array",
+          "description": "大盘分钟收盘价，时间与个股一致",
+          "items": {
+            "type": "object",
+            "properties": {
+              "timestamp": {
+                "type": "string",
+                "description": "带 UTC 偏移的 ISO 8601 时间"
+              },
+              "close": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "timestamp",
+              "close"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "sector_bars": {
+          "type": "array",
+          "description": "行业分钟收盘价，时间与个股一致",
+          "items": {
+            "type": "object",
+            "properties": {
+              "timestamp": {
+                "type": "string",
+                "description": "带 UTC 偏移的 ISO 8601 时间"
+              },
+              "close": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "timestamp",
+              "close"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "daily_ma5": {
+          "type": "number",
+          "description": "用已完成日 K 算出的 MA5，仅作趋势过滤"
+        },
+        "price_limits": {
+          "type": "object",
+          "description": "分析模式使用当日实际涨跌停价；缺失时仍可观察承接，配对数量留空。回放在每个 session 提供。",
+          "properties": {
+            "lower": { "type": "number" },
+            "upper": { "type": "number" }
+          },
+          "required": ["lower", "upper"],
+          "additionalProperties": false
+        },
+        "target_price": {
+          "type": "number",
+          "description": "预先设定的配对退出参考价"
+        },
+        "order": {
+          "type": "object",
+          "description": "底仓股数、可卖股数、最小单位、可用现金和往返成本；回放必填",
+          "properties": {
+            "base_shares": {
+              "type": "integer"
+            },
+            "sellable_shares": {
+              "type": "integer"
+            },
+            "lot_size": {
+              "type": "integer"
+            },
+            "cash": {
+              "type": "number"
+            },
+            "buy_fee_bps": {
+              "type": "number"
+            },
+            "sell_fee_bps": {
+              "type": "number"
+            },
+            "minimum_fee": {
+              "type": "number"
+            },
+            "slippage_bps": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "base_shares",
+            "sellable_shares",
+            "lot_size",
+            "cash",
+            "buy_fee_bps",
+            "sell_fee_bps",
+            "minimum_fee",
+            "slippage_bps"
+          ],
+          "additionalProperties": false
+        },
+        "sessions": {
+          "type": "array",
+          "description": "回放专用，按日递增。每项使用上述观察字段，另含 price_limits.lower/upper 与事先确定的 regime；底仓及成本用顶层 order",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "out_of_sample_from": {
+          "type": "string",
+          "description": "回放专用，样本外起始交易日 YYYY-MM-DD（含该日）"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
     }
   },
   {

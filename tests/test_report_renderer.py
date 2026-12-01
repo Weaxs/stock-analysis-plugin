@@ -258,3 +258,35 @@ def test_unknown_market_temperature_renders_honest_limitations():
     assert "error" not in result
     assert "市场行情采集失败，无法确定温度" in result["content"]
     assert "均衡" not in result["content"]
+
+
+@pytest.mark.parametrize(("kind", "template"), [("stock", "full"), ("stock", "brief"), ("market", "full")])
+def test_macro_liquidity_survives_report_rendering(kind, template):
+    stock_schema = json.loads((PROJECT_ROOT / "schemas" / "report_schema.json").read_text())
+    market_schema = json.loads(MARKET_SCHEMA.read_text())
+    assert stock_schema["properties"]["macro_liquidity"] == market_schema["properties"]["macro_liquidity"]
+    report = {
+        "market": "HK",
+        "macro_liquidity": {
+            "anchors": {
+                "us_real_10y": {
+                    "name": "US 10Y TIPS",
+                    "latest": 1.72,
+                    "window_change": 0.0,
+                    "unit": "percent",
+                    "as_of": "2023-12-29",
+                    "window_start": "2023-12-01",
+                    "source": "fred",
+                }
+            },
+            "missing": ["hibor_1m"],
+            "valuation": "实际利率在观察窗内持平",
+            "fundamentals": "授权进展单独核对",
+        },
+    }
+    result = report_renderer.render(kind, template, report)
+    text = result["content"]
+    assert "US 10Y TIPS | 2023-12-29 | 1.72 percent | 2023-12-01 | 0.0 | fred" in text
+    assert "hibor_1m" in text
+    assert "实际利率在观察窗内持平" in text
+    assert "授权进展单独核对" in text

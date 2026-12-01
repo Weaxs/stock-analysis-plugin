@@ -11,6 +11,7 @@ for (const host of ["pi", "openclaw", "dsh"]) {
   for (const [name, args] of [
     ["get_market_capabilities", { market: "HK" }],
     ["parse_stock_list", { text: "NVDA AAPL" }],
+    ["analyze_intraday_t0", { bars: [] }],
   ] as const) {
     const tool = tools.find(t => t.name === name)!;
     assert.equal(tool.parameters.type, "object", `${host}: real JSON schema`);
@@ -18,6 +19,9 @@ for (const host of ["pi", "openclaw", "dsh"]) {
     if (name === "get_market_capabilities") {
       assert.equal(result.market, "HK");
       assert(result.unsupported.some((item: { tool: string }) => item.tool === "get_capital_flow"));
+    } else if (name === "analyze_intraday_t0") {
+      assert.equal(result.support_level, "unavailable");
+      assert.deepEqual(result.no_trade_conditions, ["minute_bars_missing"]);
     } else {
       assert.deepEqual(result.items.map((item: { symbol: string }) => item.symbol).sort(), ["AAPL", "NVDA"]);
     }
