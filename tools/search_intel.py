@@ -293,6 +293,11 @@ def search_news(query: str, max_results: int = 10, budget_seconds: int = 45) -> 
     }
 
 
+COMPREHENSIVE_MAX_WORKERS = (
+    2  # Cap concurrent provider burst so rate-limit/quota failures short-circuit remaining dims.
+)
+
+
 def search_comprehensive(symbol: str, name: str = None) -> dict:
     label = name or symbol
     dimensions = {
@@ -309,14 +314,14 @@ def search_comprehensive(symbol: str, name: str = None) -> dict:
     items = list(dimensions.items())
     with _search_budget(90):
         # Probe the first dimension first so unavailable engines (401/403/429/5xx) are
-        # short-circuited before fanning out the remaining dimensions concurrently.
+        # short-circuited before fanning out the remaining dimensions with bounded concurrency.
         first_dim, first_query = items[0]
         first_data = search_news(first_query, max_results=3)
         results[first_dim] = first_data.get("results", [])
         engines_errors.update(first_data.get("engines_errors") or {})
 
         rest = items[1:]
-        with ThreadPoolExecutor(max_workers=len(rest)) as pool:
+        with ThreadPoolExecutor(max_workers=min(COMPREHENSIVE_MAX_WORKERS, len(rest))) as pool:
             futures = {dim: pool.submit(contextvars.copy_context().run, search_news, query, 3) for dim, query in rest}
             for dim, future in futures.items():
                 data = future.result()

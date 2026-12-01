@@ -526,7 +526,7 @@ def portfolio(p):
             norm = float(np.linalg.norm(centered))
             if not math.isfinite(norm) or norm <= float(np.max(np.abs(raw_vector))) * 1e-6:
                 return None
-            return center, scale, raw_vector, centered, norm
+            return center, scale, raw_vector, centered, norm, max(1.0, max_abs_ret / scale)
 
         for history in histories.values():
             days = list(history)
@@ -537,7 +537,7 @@ def portfolio(p):
                 ordinal_cache[cal_key] = ordinals
             fast = _fast_return_stats(history.values())
             if fast is not None:
-                center, scale, raw_vector, centered, norm = fast
+                center, scale, raw_vector, centered, norm, noise_scale = fast
                 exact_ready = False
             else:
                 values = history_returns(history, days, returns_cache)
@@ -547,6 +547,7 @@ def portfolio(p):
                 raw_vector = np.array([float(value / scale) if scale else 0.0 for value in deviations])
                 centered = raw_vector - raw_vector.mean()
                 norm = float(np.linalg.norm(centered))
+                noise_scale = 0.0
                 exact_ready = True
             history_data[id(history)] = {
                 "days": days,
@@ -557,6 +558,7 @@ def portfolio(p):
                 "raw": raw_vector,
                 "centered": centered,
                 "norm": norm,
+                "noise_scale": noise_scale,
                 "exact_ready": exact_ready,
             }
 
@@ -597,7 +599,10 @@ def portfolio(p):
             if not np.isfinite(subset).all():
                 return exact_common_vector()
             norm = np.linalg.norm(subset)
-            noise_floor = pre_demean_max_abs * 1e-12
+            noise_floor = max(
+                pre_demean_max_abs * 1e-12,
+                data["noise_scale"] * math.sqrt(len(subset)) * 1e-11,
+            )
             if norm <= noise_floor or not math.isfinite(norm):
                 return exact_common_vector()
             return subset, norm

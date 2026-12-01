@@ -1432,10 +1432,11 @@ def cmd_quote(args):
 
 
 QUOTES_DEADLINE = 30  # dsh/dashboard.ts allows the whole process 40 s
+QUOTES_PREFETCH_DEADLINE = 8  # Bound prefetch inside the same total deadline so slow downloads stay isolated
 QUOTES_MAX = 40
 
 
-def _batch(symbols_arg: str, one, label: str) -> list | dict:
+def _batch(symbols_arg: str, one, label: str, *, deadline: float | None = None) -> list | dict:
     """Run `one(symbol)` for several symbols in one process for the dsh dashboard; rows follow input order,
     a failure or a row still running at the deadline stays per row."""
     symbols = [symbol.strip() for symbol in symbols_arg.split(",") if symbol.strip()]
@@ -1458,7 +1459,8 @@ def _batch(symbols_arg: str, one, label: str) -> list | dict:
     ]
     for thread in threads:
         thread.start()
-    deadline = time.monotonic() + QUOTES_DEADLINE
+    if deadline is None:
+        deadline = time.monotonic() + QUOTES_DEADLINE
     for thread in threads:
         thread.join(max(0, deadline - time.monotonic()))
     return list(rows)
@@ -1470,6 +1472,7 @@ _DEFAULT_QUOTE_TENCENT = _quote_tencent
 
 def cmd_quotes(args):
     watchlist = getattr(args, "watchlist", False)
+    deadline = time.monotonic() + QUOTES_DEADLINE
     prefetched = None
     if cmd_quote is _DEFAULT_CMD_QUOTE and _quote_tencent is _DEFAULT_QUOTE_TENCENT:
         symbols = [symbol.strip() for symbol in args.symbols.split(",") if symbol.strip()]
@@ -1482,15 +1485,26 @@ def cmd_quotes(args):
                 )
             )
             if len(a_codes) >= 2:
-                try:
-                    with socket_timeout(15):
-                        prefetched = _tencent_batch_fields(a_codes)
-                except Exception:
-                    prefetched = None
+                box: list = []
+
+                def _run_prefetch():
+                    with contextlib.suppress(Exception):
+                        box.append(_tencent_batch_fields(a_codes))
+
+                prefetch_budget = min(QUOTES_PREFETCH_DEADLINE, max(0.0, deadline - time.monotonic()))
+                if prefetch_budget > 0:
+                    prefetch_thread = threading.Thread(target=_run_prefetch, daemon=True)
+                    prefetch_thread.start()
+                    prefetch_thread.join(prefetch_budget)
+                    if box:
+                        prefetched = box[0]
     token = _TENCENT_PREFETCH.set(prefetched)
     try:
         return _batch(
-            args.symbols, lambda symbol: cmd_quote(argparse.Namespace(symbol=symbol, watchlist=watchlist)), "quote"
+            args.symbols,
+            lambda symbol: cmd_quote(argparse.Namespace(symbol=symbol, watchlist=watchlist)),
+            "quote",
+            deadline=deadline,
         )
     finally:
         _TENCENT_PREFETCH.reset(token)

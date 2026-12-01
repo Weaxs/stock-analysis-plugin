@@ -398,17 +398,32 @@ def test_comprehensive_fans_out_remaining_dimensions_concurrently(monkeypatch):
     import threading
 
     monkeypatch.setenv("BOCHA_API_KEY", "fixture")
-    barrier = threading.Barrier(5, timeout=5)
+    barrier = threading.Barrier(2, timeout=5)
     calls = []
+    active = 0
+    max_active = 0
     lock = threading.Lock()
+    entered_barrier = 0
 
     def post(url, **kwargs):
+        nonlocal active, max_active, entered_barrier
         query = kwargs["json"]["query"]
         with lock:
             calls.append(query)
-        if "最新消息" not in query:
-            barrier.wait()
-        return _mock_requests({"data": {"webPages": {"value": [{"name": query, "url": f"https://ex/{query}"}]}}}).post()
+            active += 1
+            max_active = max(max_active, active)
+            should_wait = "最新消息" not in query and entered_barrier < 2
+            if should_wait:
+                entered_barrier += 1
+        try:
+            if should_wait:
+                barrier.wait()
+            return _mock_requests(
+                {"data": {"webPages": {"value": [{"name": query, "url": f"https://ex/{query}"}]}}}
+            ).post()
+        finally:
+            with lock:
+                active -= 1
 
     req = MagicMock()
     req.post.side_effect = post
@@ -417,3 +432,32 @@ def test_comprehensive_fans_out_remaining_dimensions_concurrently(monkeypatch):
     assert len(result["dimensions"]) == 6
     assert len(calls) == 6
     assert "最新消息" in calls[0]
+    assert max_active == 2
+    assert result["engines_errors"] == {}
+    for dim, items in result["dimensions"].items():
+        assert len(items) == 1, f"{dim} should return its expected search result"
+        assert items[0]["url"].startswith("https://ex/贵州茅台 ")
+
+
+def test_comprehensive_bounded_fanout_short_circuits_queued_dims_on_mid_batch_429(monkeypatch):
+    import threading
+
+    monkeypatch.setenv("BOCHA_API_KEY", "fixture")
+    calls = []
+    lock = threading.Lock()
+
+    def post(url, **kwargs):
+        query = kwargs["json"]["query"]
+        with lock:
+            calls.append(query)
+        if "最新消息" in query:
+            return _mock_requests({"data": {"webPages": {"value": [{"name": query, "url": "https://ex/1"}]}}}).post()
+        return MagicMock(ok=False, status_code=429)
+
+    req = MagicMock()
+    req.post.side_effect = post
+    with patch.dict(sys.modules, {"requests": req}):
+        result = search_comprehensive("600519", "贵州茅台")
+    # Probe (1) + at most COMPREHENSIVE_MAX_WORKERS (2) in-flight before 429 trips the circuit breaker.
+    assert len(calls) <= 3
+    assert "bocha" in result["engines_errors"]

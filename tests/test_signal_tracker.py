@@ -1226,3 +1226,36 @@ def test_evaluate_reuses_successful_kline_across_same_symbol_signals(store, mock
     assert result["evaluated"] == 2
     assert result["closed"] == 2
     assert mock_run_tool.call_count == 1
+
+
+def test_evaluate_slices_shared_kline_to_each_signals_window(store, mock_run_tool):
+    from datetime import date, timedelta
+
+    today = date.today()
+    old_date = (today - timedelta(days=200)).isoformat()
+    recent_date = (today - timedelta(days=5)).isoformat()
+    hit_date = (today - timedelta(days=3)).isoformat()
+
+    old_rec = st.cmd_record(_rec_args(store, symbol="600519", date=old_date, horizon_days=10, target_price=12))
+    recent_rec = st.cmd_record(_rec_args(store, symbol="600519", date=recent_date, horizon_days=10, target_price=12))
+    recent_need = st._kline_count(recent_rec)
+
+    # Build a history larger than recent_need ending today, with a corrupt close=0 bar older than recent_rec's window.
+    total_bars = recent_need + 40
+    start = today - timedelta(days=total_bars - 1)
+    bars = []
+    for i in range(total_bars):
+        day = (start + timedelta(days=i)).isoformat()
+        if i == 5:
+            bars.append({"date": day, "open": 0, "high": 0, "low": 0, "close": 0})
+        elif day == hit_date:
+            bars.append(_bar(day, 12.5, 10.0, 12.1))
+        else:
+            bars.append(_bar(day, 10.2, 9.8, 10.0))
+
+    mock_run_tool.return_value = bars
+    result = st.cmd_evaluate(Namespace(symbol=None, store=str(store)))
+    assert mock_run_tool.call_count == 1
+    by_id = {row["id"]: row for row in result["results"]}
+    assert by_id[old_rec["id"]]["outcome"] == "skipped_no_data"
+    assert by_id[recent_rec["id"]]["outcome"] == "target_hit"

@@ -504,3 +504,27 @@ class TestPhaseCachingAndBatch:
             warm_day = tc.is_trading_day("US", "2026-09-18")
         assert warm_phase == first_phase
         assert warm_day == first_day
+
+    def test_phases_isolates_slow_or_failing_market(self, monkeypatch):
+        import argparse
+        import threading
+
+        release = threading.Event()
+        monkeypatch.setattr(tc, "PHASES_DEADLINE", 0.05)
+
+        def fake_phase(market, at=None):
+            if market == "CN":
+                release.wait(2.0)
+                return {"market": "CN", "phase": "morning"}
+            if market == "HK":
+                raise RuntimeError("hk boom")
+            return {"market": market, "phase": "intraday"}
+
+        monkeypatch.setattr(tc, "market_phase", fake_phase)
+        try:
+            out = tc.cmd_phases(argparse.Namespace(markets="CN,HK,US", at=None))
+        finally:
+            release.set()
+        assert out["US"] == {"market": "US", "phase": "intraday"}
+        assert "timed out" in out["CN"]["error"]
+        assert "error" in out["HK"]

@@ -4,6 +4,8 @@
 import argparse
 import json
 import sys
+import threading
+import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -425,15 +427,38 @@ def cmd_phase(args):
     return market_phase(args.market, args.at)
 
 
+PHASES_DEADLINE = 7.0  # Stay below dsh/dashboard.ts's 10 s batch timeout so one slow market stays isolated.
+
+
 def cmd_phases(args):
     raw = args.markets or ",".join(MARKETS)
-    markets = [m.strip().upper() for m in raw.split(",") if m.strip()]
+    markets = list(dict.fromkeys(m.strip().upper() for m in raw.split(",") if m.strip()))
     if not markets:
         return {"error": "No markets specified"}
     unknown = [m for m in markets if m not in _PHASE_CALENDAR]
     if unknown:
         return {"error": f"Unknown market: {', '.join(unknown)}"}
-    return {m: market_phase(m, args.at) for m in markets}
+    if len(markets) == 1:
+        try:
+            return {markets[0]: market_phase(markets[0], args.at)}
+        except Exception as exc:
+            return {markets[0]: {"error": error_message(exc)}}
+    results = {m: {"error": "phase lookup timed out"} for m in markets}
+
+    def run(market: str):
+        try:
+            results[market] = market_phase(market, args.at)
+        except Exception as exc:
+            results[market] = {"error": error_message(exc)}
+
+    # Daemon threads: a slow cold calendar fetch cannot block or kill the other markets in the batch.
+    threads = [threading.Thread(target=run, args=(m,), daemon=True) for m in markets]
+    for thread in threads:
+        thread.start()
+    deadline = time.monotonic() + PHASES_DEADLINE
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    return dict(results)
 
 
 def main():

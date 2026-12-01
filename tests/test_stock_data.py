@@ -789,3 +789,37 @@ stock_data.main()
     )
     assert result.returncode == 0, result.stderr[-300:]
     assert json.loads(result.stdout) == [{"symbol": "AAPL", "price": 1}, {"error": "quote timed out"}]
+
+
+def test_quotes_prefetch_shares_single_absolute_deadline_with_batch(monkeypatch):
+    import threading
+    import time
+    from argparse import Namespace
+
+    from tools import stock_data
+
+    release = threading.Event()
+    monkeypatch.setattr(stock_data, "QUOTES_DEADLINE", 0.25)
+    monkeypatch.setattr(stock_data, "QUOTES_PREFETCH_DEADLINE", 0.08)
+
+    def slow_prefetch(codes):
+        release.wait(2.0)
+        return {}
+
+    def fake_batch(symbols_arg, one, label, *, deadline=None):
+        assert deadline is not None
+        # Remaining budget must be strictly less than a fresh QUOTES_DEADLINE because prefetch already elapsed.
+        remaining = deadline - time.monotonic()
+        assert 0 < remaining <= 0.20
+        return [{"symbol": s.strip(), "price": 1.0} for s in symbols_arg.split(",")]
+
+    monkeypatch.setattr(stock_data, "_tencent_batch_fields", slow_prefetch)
+    monkeypatch.setattr(stock_data, "_batch", fake_batch)
+    started = time.monotonic()
+    try:
+        out = stock_data.cmd_quotes(Namespace(symbols="600519,000001"))
+    finally:
+        release.set()
+    elapsed = time.monotonic() - started
+    assert elapsed < 0.25
+    assert [r["symbol"] for r in out] == ["600519", "000001"]

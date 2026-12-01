@@ -396,9 +396,29 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
       }
     });
   }
+  function runSinglePhase(item: { market: string; resolve: (value: unknown) => void; reject: (error: unknown) => void }) {
+    limiter.run(0, () => py("trading_calendar.py", ["phase", item.market], 10_000)).then(
+      value => {
+        if (!value || typeof value !== "object" || Array.isArray(value) || "error" in value) {
+          item.reject(new Error("交易阶段暂不可用"));
+        } else {
+          item.resolve(value);
+        }
+      },
+      error => item.reject(error),
+    );
+  }
   function flushPhases() {
     phasesScheduled = false;
     const batch = pendingPhases.splice(0);
+    if (disposed) {
+      batch.forEach(item => item.reject(new Error("仪表盘已停止")));
+      return;
+    }
+    if (batch.length === 1) {
+      runSinglePhase(batch[0]);
+      return;
+    }
     const markets = batch.map(item => item.market).join(",");
     limiter.run(0, () => py("trading_calendar.py", ["phases", markets], 10_000)).then(
       map => {
@@ -412,7 +432,14 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
           else item.resolve(value);
         }
       },
-    ).catch(error => batch.forEach(item => item.reject(error)));
+    ).catch(error => {
+      if (disposed) {
+        batch.forEach(item => item.reject(error));
+        return;
+      }
+      // Process-level failure (timeout/crash): isolate each market with its own phase lookup.
+      for (const item of batch) runSinglePhase(item);
+    });
   }
 
   function jobs(symbols: string[]): Job[] {

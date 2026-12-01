@@ -628,6 +628,25 @@ try {
     await resident.settle();
   }
 
+  // ---------- phase batch failure falls back to isolated per-market phase calls ----------
+  {
+    const phaseFile = join(temp, "phase-fallback", "watchlist.json");
+    writeWatchlist(phaseFile, ["600519"]);
+    const py = fakePython({
+      fail: (script, args) =>
+        script === "trading_calendar.py" && (args[0] === "phases" || (args[0] === "phase" && args[1] === "CN")),
+    });
+    const isolated = createDashboardHandler({ runPy: py.runPy, watchlistFile: phaseFile, webDir });
+    await isolated.tick();
+    const snap = (await call(isolated, get("/stock-analysis/api/snapshot"))).json();
+    assert.equal(snap.phases.cn, null, "failing CN phase stays isolated");
+    assert.equal(snap.phases.us.phase, "post_market", "unaffected US phase still succeeds via per-market fallback");
+    assert.equal(snap.phases.hk.phase, "post_market", "unaffected HK phase still succeeds via per-market fallback");
+    assert(py.calls.some(c => c.startsWith("trading_calendar.py:phases ")), "attempts batched phases first");
+    assert(py.calls.includes("trading_calendar.py:phase US"), "falls back to isolated phase per market");
+    isolated.dispose();
+  }
+
   // ---------- package manifest ----------
   const pkg = JSON.parse(readFileSync(join(repoRoot, "dsh", "package.json"), "utf8"));
   assert.equal(pkg.exports["./client"], "./dist/client.js");
