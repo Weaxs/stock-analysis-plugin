@@ -68,6 +68,8 @@ DISCOVERY_TOOL_DEF = {
 _current = threading.local()
 # Each call is a Python process that loads pandas; parallel model calls must not fan out unbounded.
 _SLOTS = threading.BoundedSemaphore(4)
+_INTRADAY_MAX_REQUEST_BYTES = 8 * 1024 * 1024
+_INTRADAY_MAX_CALLS = 2
 _FRONTMATTER_RE = re.compile(r"^---\r?\n([\s\S]*?)\r?\n---\r?\n?")
 
 
@@ -401,6 +403,7 @@ def serve(stdin, stdout, *, discovery: bool = False, profile: str = "full") -> N
     write_lock = threading.Lock()
     calls: dict = {}
     workers: list = []
+    intraday_slots = threading.BoundedSemaphore(_INTRADAY_MAX_CALLS)
     session_state = {"discovery": discovery, "profile": profile, "loaded": set(), "lock": threading.Lock()}
 
     def send(message: dict) -> None:
@@ -418,23 +421,27 @@ def serve(stdin, stdout, *, discovery: bool = False, profile: str = "full") -> N
         except RpcError as exc:
             return {"jsonrpc": "2.0", "id": request_id, "error": {"code": exc.code, "message": exc.message}}
 
-    def run_call(request_id, params, call):
-        _current.call = call
-        if discovery:
-            message = reply(
-                request_id,
-                call_tool,
-                params,
-                session_state=session_state,
-                on_tools_changed=notify_tools_changed,
-            )
-        else:
-            message = reply(request_id, call_tool, params)
-        with call.lock:
-            if calls.get(request_id) is call:
-                del calls[request_id]
-            if not call.cancelled:  # cancellation and response are ordered by the same lock
-                send(message)
+    def run_call(request_id, params, call, intraday):
+        try:
+            _current.call = call
+            if discovery:
+                message = reply(
+                    request_id,
+                    call_tool,
+                    params,
+                    session_state=session_state,
+                    on_tools_changed=notify_tools_changed,
+                )
+            else:
+                message = reply(request_id, call_tool, params)
+            with call.lock:
+                if calls.get(request_id) is call:
+                    del calls[request_id]
+                if not call.cancelled:  # cancellation and response are ordered by the same lock
+                    send(message)
+        finally:
+            if intraday:
+                intraday_slots.release()
 
     for line in stdin:
         if not line.strip():
@@ -468,8 +475,20 @@ def serve(stdin, stdout, *, discovery: bool = False, profile: str = "full") -> N
             continue  # other notifications (initialized, ...) need no reply
         request_id = msg["id"]
         if method == "tools/call":
+            intraday = params.get("name") == "analyze_intraday_t0"
+            if intraday:
+                # Only admitted calls may start a worker and stage their input.
+                if len(line) > _INTRADAY_MAX_REQUEST_BYTES:
+                    error = "Intraday MCP requests are limited to 8 MiB; use the standalone CLI for larger inputs"
+                elif not intraday_slots.acquire(blocking=False):
+                    error = "Intraday tool is busy; retry after an active call finishes"
+                else:
+                    error = None
+                if error is not None:
+                    send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32000, "message": error}})
+                    continue
             call = calls[request_id] = _Call()
-            worker = threading.Thread(target=run_call, args=(request_id, params, call), daemon=True)
+            worker = threading.Thread(target=run_call, args=(request_id, params, call, intraday), daemon=True)
             worker.start()
             workers = [w for w in workers if w.is_alive()] + [worker]
             continue

@@ -507,9 +507,8 @@ def test_intraday_t0_mcp_dispatch_respects_mode_and_data_gaps():
         INITIALIZED,
         call(101, {"bars": []}),
         call(102, {"mode": "backtest", "sessions": []}),
-        call(103, with_limits),
-        call(104, without_limits),
     )
+    got.update(_by_id(INIT, INITIALIZED, call(103, with_limits), call(104, without_limits)))
     observation = got[101]["result"]
     backtest = got[102]["result"]
     assert observation["isError"] is False
@@ -526,3 +525,54 @@ def test_intraday_t0_mcp_dispatch_respects_mode_and_data_gaps():
     payload = json.loads(unpriced["content"][0]["text"])
     assert payload["price_limits"] is None
     assert "price_limits_missing" in payload["no_trade_conditions"]
+
+
+def _intraday_request(request_id, **arguments):
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "method": "tools/call",
+        "params": {"name": "analyze_intraday_t0", "arguments": arguments},
+    }
+
+
+def test_mcp_rejects_oversized_intraday_call_and_keeps_connection_open():
+    got = _by_id(
+        INIT,
+        _intraday_request(101, bars=[], tick_side_basis="x" * (8 * 1024 * 1024)),
+        {"jsonrpc": "2.0", "id": 102, "method": "ping"},
+    )
+    assert got[101]["error"]["code"] == -32000
+    assert "8 MiB" in got[101]["error"]["message"]
+    assert got[102]["result"] == {}
+
+
+def test_mcp_limits_pending_intraday_calls_before_worker_dispatch(monkeypatch):
+    from io import BytesIO
+
+    from mcp_host import server
+
+    entered = []
+    release = threading.Event()
+
+    def hold_call(params):
+        entered.append(params["arguments"]["probe"])
+        release.wait(5)
+        return {"content": []}
+
+    monkeypatch.setattr(server, "call_tool", hold_call)
+
+    class Input:
+        def __iter__(self):
+            for request_id in range(1, 4):
+                yield (json.dumps(_intraday_request(request_id, probe=request_id)) + "\n").encode()
+            release.set()
+            yield b'{"jsonrpc":"2.0","id":4,"method":"ping"}\n'
+
+    stdout = BytesIO()
+    server.serve(Input(), stdout)
+    got = {message["id"]: message for message in map(json.loads, stdout.getvalue().splitlines())}
+    assert got[3]["error"]["code"] == -32000
+    assert "busy" in got[3]["error"]["message"]
+    assert got[4]["result"] == {}
+    assert sorted(entered) == [1, 2]

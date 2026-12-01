@@ -50,6 +50,7 @@
 - **stdout 只有 JSON-RPC**：日志和误打印都会转到 stderr。
 - **错误**：未知工具、参数不是对象、未知方法、无法解析的 JSON 作为 JSON-RPC 错误返回（`-32602` / `-32601` / `-32700` / `-32600`）。缺少必填参数、数据源失败、Python CLI 超时则作为工具结果返回：`isError: true`，正文为 `{"error": "..."}`。
 - **并发与取消**：每次 `tools/call` 在独立线程里运行。收到 `notifications/cancelled` 后，服务器会结束对应的 Python 子进程，并且不再回复该请求。客户端关闭 stdin 时，服务器结束所有进行中的调用后退出。
+- **分时承接请求限额**。每条 `analyze_intraday_t0` JSON-RPC 请求最多 8 MiB。每个 MCP stdio 进程同时接受最多 2 个分时调用。超限会在启动工作线程和写临时文件前返回 `-32000`。并发超限可等现有调用结束再试，大批量回放可用独立 CLI。
 - **超时**：沿用 `tools/cli_budgets.json` 的命令预算，与其他宿主一致。
 - **Skills 与 Schemas**：22 个 `skills/*/SKILL.md` 已自动暴露为 MCP Prompts（带可选 `request` 参数，并在 `prompts/get` 头部附带 MCP 工具与资源调用引导，适配无本地 shell 环境的客户端）；`SKILL.md` 与 `references/` 暴露为只读 `stock-skill://...` Resources，`schemas/*.json`（如 `stock-schema://report_schema.json`）暴露为只读 `stock-schema://...` Resources。
 
