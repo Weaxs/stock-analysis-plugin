@@ -12,6 +12,7 @@ const EXPECTED_TOOLS = [
   "plan_portfolio_rebalance",
   "calculate_position_size",
   "calculate_dcf_valuation",
+  "analyze_intraday_t0",
   "analyze_event_study",
   "validate_backtest",
   "compare_analysis_snapshots",

@@ -522,6 +522,10 @@ def get_macro_anchors(args: dict, **kwargs) -> str:
     return _run("macro_data.py", ["anchors", "--group", args.get("group", "all"), "--days", days])
 
 
+def analyze_intraday_t0(args: dict, **kwargs) -> str:
+    return _run_analysis(args.get("mode", "analyze"), args, script="intraday_t0.py")
+
+
 def get_earnings_calendar(args: dict, **kwargs) -> str:
     return _run(
         "value_data.py",

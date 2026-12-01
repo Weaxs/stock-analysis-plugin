@@ -54,7 +54,7 @@ CORE_TOOL_NAMES = frozenset(
 )
 DISCOVERY_TOOL_DEF = {
     "name": "stock_tool_search",
-    "description": "按中文关键词、英文关键词或工具名搜索 76 个股票分析工具，返回匹配工具的完整名称与参数 schema，并在支持动态刷新的 MCP 客户端中将其加载到当前会话工具列表。",
+    "description": "按中文关键词、英文关键词或工具名搜索 77 个股票分析工具，返回匹配工具的完整名称与参数 schema，并在支持动态刷新的 MCP 客户端中将其加载到当前会话工具列表。",
     "inputSchema": {
         "type": "object",
         "properties": {

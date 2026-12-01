@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Explicit-input research calculations. No account, watchlist or history storage."""
 
-import argparse
 import json
 import math
 import sys
@@ -13,7 +12,7 @@ from difflib import SequenceMatcher
 from fractions import Fraction
 from pathlib import Path
 
-from _subproc import utf8_stdio
+from _subproc import JsonArgumentParser, utf8_stdio
 
 
 class RawNumber(float):
@@ -1257,12 +1256,6 @@ COMMANDS = {
     "event_study": event_study,
     "robustness": robustness,
 }
-
-
-class JsonArgumentParser(argparse.ArgumentParser):
-    def error(self, message):
-        print(json.dumps({"error": "Invalid command arguments; see --help"}))
-        raise SystemExit(2)
 
 
 def main():

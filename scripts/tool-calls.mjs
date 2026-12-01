@@ -36,6 +36,11 @@ export const TOOL_CALLS = {
     script: "macro_data.py",
     argv: (p) => ["anchors", "--group", p.group ?? "all", "--days", String(p.days ?? 30)],
   },
+  analyze_intraday_t0: {
+    script: "intraday_t0.py",
+    argv: (p, path) => [p.mode ?? "analyze", "--input", path],
+    input: (p) => p,
+  },
   get_earnings_calendar: {
     script: "value_data.py",
     argv: (p) => ["earnings_calendar", "--report-date", p.report_date ?? "", "--symbol", p.symbol ?? "", "--top", String(p.top ?? 50)],

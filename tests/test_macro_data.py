@@ -100,3 +100,79 @@ def test_cli_whole_float_days_accepted_and_invalid_days_exits_nonzero():
     assert "error" in payload
     assert macro_data._parse_int_days(30.0) == 30
     assert macro_data._parse_int_days("30.0") == 30
+
+
+def test_hk_liquidity_group_keeps_partial_results_and_actual_window(monkeypatch):
+    def fetch(key, days, **kwargs):
+        if key == "us_real_10y":
+            return macro_data._summarize_series(
+                [("2026-11-20", 1.9), ("2026-11-24", 2.0)],
+                name="US 10Y real yield",
+                unit="percent",
+                source="fred",
+            )
+        raise ValueError("provider unavailable")
+
+    monkeypatch.setattr(macro_data, "_fetch_anchor_uncached", fetch)
+    monkeypatch.setattr(macro_data, "_fetch_cn_us_yields_akshare", lambda days: {})
+    result = macro_data.get_macro_anchors("liquidity_hk", 30)
+    anchor = result["anchors"]["us_real_10y"]
+    assert anchor["as_of"] == "2026-11-24"
+    assert anchor["window_start"] == "2026-11-20"
+    assert anchor["window_change"] == 0.1
+    assert {"hibor_1m", "southbound_net_buy", "usdcnh"} <= set(result["missing"])
+    assert result["liquidity_context"]["market"] == "HK"
+
+
+def test_hermes_cli_preserves_default_and_accepts_explicit_liquidity_group(tmp_path, monkeypatch):
+    from _cache import cached
+
+    from hermes.tools import get_macro_anchors
+
+    monkeypatch.setenv("STOCK_CACHE_DIR", str(tmp_path))
+
+    def fake(key):
+        return {
+            "name": key,
+            "latest": 1.5,
+            "observations": 2,
+            "as_of": "2026-11-30",
+            "window_start": "2026-11-27",
+            "window_change": 0.01,
+            "source": "fixture",
+        }
+
+    cached("macro_bonds_30", 60, lambda: {"cn_10y": [["2026-11-30", 1.5]]})
+    keys = (
+        "us_10y",
+        "us_2y",
+        "cn_10y",
+        "dxy",
+        "usdcnh",
+        "usdhkd",
+        "vix",
+        "gold",
+        "crude_oil",
+        "fdr007",
+        "fr007",
+        "lpr_1y",
+        "lpr_5y",
+        "m1_yoy",
+        "tsf_increment",
+    )
+    for key in keys:
+        cached(f"macro_{key}_30", 60, lambda key=key: fake(key))
+
+    default = json.loads(get_macro_anchors({}))
+    explicit = json.loads(get_macro_anchors({"group": "liquidity_a"}))
+    assert default["group"] == "all" and "fdr007" not in default["anchors"]
+    assert explicit["group"] == "liquidity_a" and explicit["missing"] == []
+    assert explicit["anchors"]["fdr007"]["window_change"] == 0.01
+    assert explicit["liquidity_context"]["proxies"] == {"dr007": "fdr007", "r007": "fr007"}
+
+
+def test_macro_invalid_group_is_error_json():
+    cli = Path(__file__).resolve().parents[1] / "tools" / "macro_data.py"
+    proc = subprocess.run([sys.executable, str(cli), "anchors", "--group", "wrong"], capture_output=True, text=True)
+    assert proc.returncode != 0
+    assert json.loads(proc.stdout)["error"]

@@ -4,6 +4,68 @@
   "description": "结构化大盘复盘报告格式",
   "type": "object",
   "properties": {
+    "macro_liquidity": {
+      "type": "object",
+      "description": "宏观流动性与估值敏感性，由 get_macro_anchors 的实际观察值及分析组成",
+      "properties": {
+        "anchors": {
+          "type": "object",
+          "description": "保留工具指标键、原始值和元数据",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "latest": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "unit": {
+                "type": "string"
+              },
+              "as_of": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              },
+              "source_url": {
+                "type": "string"
+              },
+              "window_start": {
+                "type": "string"
+              },
+              "window_change": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "stale": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "valuation": {
+          "type": "string",
+          "description": "折现率、融资环境或风险偏好的影响"
+        },
+        "fundamentals": {
+          "type": "string",
+          "description": "增长、盈利及独立行业证据"
+        }
+      }
+    },
     "market": {
       "type": "string",
       "enum": ["A", "HK", "US"],

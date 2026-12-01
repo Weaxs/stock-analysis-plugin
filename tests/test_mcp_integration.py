@@ -106,7 +106,8 @@ def test_prompts_and_resources_expose_bundled_skills():
         },
     )
     prompts = got[2]["result"]["prompts"]
-    assert len(prompts) == 21
+    assert len(prompts) == 22
+    assert any(p["name"] == "intraday-support-t0" for p in prompts)
     assert any(p["name"] == "stock-analysis" for p in prompts)
     msg_text = got[3]["result"]["messages"][0]["content"]["text"]
     assert "[MCP 执行说明]" in msg_text
@@ -482,3 +483,46 @@ def test_parallel_calls_share_bounded_python_slots(monkeypatch):
     for worker in workers:
         worker.join(10)
     assert peak == 4
+
+
+def test_intraday_t0_mcp_dispatch_respects_mode_and_data_gaps():
+    def call(id_, arguments):
+        return {
+            "jsonrpc": "2.0",
+            "id": id_,
+            "method": "tools/call",
+            "params": {"name": "analyze_intraday_t0", "arguments": arguments},
+        }
+
+    with_limits = {
+        "bars": [
+            {"timestamp": "2026-11-30T09:31:00+08:00", "open": 10, "high": 10, "low": 10, "close": 10, "volume": 100}
+        ],
+        "support": {"price": 10, "basis": "platform", "as_of": "2026-11-30T09:30:00+08:00"},
+        "price_limits": {"lower": 9, "upper": 11},
+    }
+    without_limits = {key: value for key, value in with_limits.items() if key != "price_limits"}
+    got = _by_id(
+        INIT,
+        INITIALIZED,
+        call(101, {"bars": []}),
+        call(102, {"mode": "backtest", "sessions": []}),
+        call(103, with_limits),
+        call(104, without_limits),
+    )
+    observation = got[101]["result"]
+    backtest = got[102]["result"]
+    assert observation["isError"] is False
+    assert json.loads(observation["content"][0]["text"])["support_level"] == "unavailable"
+    assert backtest["isError"] is True
+    assert "backtest requires order" in json.loads(backtest["content"][0]["text"])["error"]
+    priced = got[103]["result"]
+    assert priced["isError"] is False
+    payload = json.loads(priced["content"][0]["text"])
+    assert payload["price_limits"] == {"lower": 9, "upper": 11}
+    assert "price_limits_missing" not in payload["no_trade_conditions"]
+    unpriced = got[104]["result"]
+    assert unpriced["isError"] is False
+    payload = json.loads(unpriced["content"][0]["text"])
+    assert payload["price_limits"] is None
+    assert "price_limits_missing" in payload["no_trade_conditions"]

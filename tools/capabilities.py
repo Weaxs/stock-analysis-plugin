@@ -31,6 +31,7 @@ TOOL_MATRIX = {
     "plan_portfolio_rebalance": {"markets": ALL_MARKETS, "reason": None},
     "calculate_position_size": {"markets": ALL_MARKETS, "reason": None},
     "calculate_dcf_valuation": {"markets": ALL_MARKETS, "reason": None},
+    "analyze_intraday_t0": {"markets": ["A"], "reason": "A-share session and sellable base position rules"},
     "analyze_event_study": {"markets": ALL_MARKETS, "reason": None},
     "validate_backtest": {"markets": ALL_MARKETS, "reason": None},
     "compare_analysis_snapshots": {"markets": ALL_MARKETS, "reason": None},
