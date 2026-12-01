@@ -647,6 +647,19 @@ try {
     isolated.dispose();
   }
 
+  // ---------- batched phases & quotes enter workers ahead of lower-priority overseas indices ----------
+  {
+    const prioFile = join(temp, "priority", "watchlist.json");
+    writeWatchlist(prioFile, ["600519"]);
+    const py = fakePython();
+    const prioritized = createDashboardHandler({ runPy: py.runPy, watchlistFile: prioFile, webDir });
+    await prioritized.tick();
+    assert(py.maxActive() <= 4, "preserves the 4-process worker limit");
+    assert(py.calls[0].startsWith("trading_calendar.py:phases "), `expected phases first, got ${py.calls[0]}`);
+    assert(py.calls[1].startsWith("stock_data.py:quotes "), `expected quotes second, got ${py.calls[1]}`);
+    prioritized.dispose();
+  }
+
   // ---------- package manifest ----------
   const pkg = JSON.parse(readFileSync(join(repoRoot, "dsh", "package.json"), "utf8"));
   assert.equal(pkg.exports["./client"], "./dist/client.js");

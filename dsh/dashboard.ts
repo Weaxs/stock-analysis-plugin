@@ -233,8 +233,10 @@ interface Job {
 /** Small priority queue so a burst of trend/stat work never delays quotes. */
 function createPriorityLimiter(limit: number) {
   let active = 0;
+  let held = 0;
   const waiting: Array<{ priority: number; start: () => void; cancel: () => void }> = [];
   const next = () => {
+    if (held > 0) return;
     while (active < limit && waiting.length) {
       waiting.sort((a, b) => a.priority - b.priority);
       active++;
@@ -251,6 +253,11 @@ function createPriorityLimiter(limit: number) {
         });
         next();
       });
+    },
+    /** Defer dispatch while a scheduling turn enqueues batched and unbatched jobs together. */
+    hold<T>(fn: () => T): T {
+      held++;
+      try { return fn(); } finally { held--; next(); }
     },
     /** Settle queued jobs without starting them. */
     clear() { for (const job of waiting.splice(0)) job.cancel(); },
@@ -342,7 +349,8 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
     });
   }
   function flushBatch(command: "quotes" | "klines", key: string) {
-    const batch = pendingBatches.get(key)!;
+    const batch = pendingBatches.get(key);
+    if (!batch) return;
     pendingBatches.delete(key);
     const args = [command, batch.map(item => item.symbol).join(","), ...(command === "klines" ? ["--count", "30"] : ["--watchlist"])];
     // The CLI times out slow rows itself after 30 s, so one hung provider cannot fail the whole batch.
@@ -411,6 +419,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
   function flushPhases() {
     phasesScheduled = false;
     const batch = pendingPhases.splice(0);
+    if (!batch.length) return;
     if (disposed) {
       batch.forEach(item => item.reject(new Error("仪表盘已停止")));
       return;
@@ -574,7 +583,17 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
     const keep = new Set(list.map(job => job.key));
     for (const key of slots.keys()) if (!keep.has(key) && !slots.get(key)!.running) slots.delete(key);
     const now = Date.now();
-    await Promise.all(list.filter(job => due(job, now)).sort((a, b) => a.priority - b.priority).map(start));
+    const started = limiter.hold(() => {
+      const tasks = list.filter(job => due(job, now)).sort((a, b) => a.priority - b.priority).map(start);
+      // Submit queued phase/quote/kline batches before releasing limiter dispatch so priority-0 phases
+      // and priority-1 quotes enter workers ahead of priority-2 overseas index jobs.
+      flushPhases();
+      for (const key of [...pendingBatches.keys()]) {
+        flushBatch(key.startsWith("quotes:") ? "quotes" : "klines", key);
+      }
+      return tasks;
+    });
+    await Promise.all(started);
   }
 
   async function settle() {

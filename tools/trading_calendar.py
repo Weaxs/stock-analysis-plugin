@@ -73,17 +73,35 @@ def cn_trade_dates(year: int) -> set[str]:
     return _CN_TRADE_DATES.get((stamp, year), set())
 
 
-_EXCHANGE_SESSIONS: dict[tuple[str, str, int], tuple[str, str, set[str]]] = {}
-_MARKET_SESSIONS: dict[tuple[str, str], tuple[ZoneInfo, list[tuple[str, str]]]] = {}
+_EXCHANGE_SESSIONS: dict[tuple[str, str, str, int], tuple[float, tuple[str, str, set[str]]]] = {}
+_MARKET_SESSIONS: dict[tuple[str, str, str], tuple[float, tuple[ZoneInfo, list[tuple[str, str]]]]] = {}
+_XCALS_VERSION: str | None = None
+
+
+def _xcals_version() -> str:
+    """Installed exchange-calendars version from dist metadata without importing pandas/xcals."""
+    global _XCALS_VERSION
+    if _XCALS_VERSION is None:
+        from importlib.metadata import PackageNotFoundError, version
+
+        try:
+            _XCALS_VERSION = version("exchange-calendars")
+        except PackageNotFoundError:
+            _XCALS_VERSION = "missing"
+    return _XCALS_VERSION
 
 
 def _is_exchange_trading_day(exchange_code: str, date_str: str) -> bool:
     parsed = datetime.strptime(date_str, "%Y-%m-%d")
     date_str = parsed.strftime("%Y-%m-%d")
     year = parsed.year
-    cache_key = (str(_cache.CACHE_DIR), exchange_code, year)
-    memo = _EXCHANGE_SESSIONS.get(cache_key)
-    if memo is None:
+    ver = _xcals_version()
+    cache_key = (str(_cache.CACHE_DIR), ver, exchange_code, year)
+    now = time.monotonic()
+    cached_memo = _EXCHANGE_SESSIONS.get(cache_key)
+    if cached_memo is not None and now < cached_memo[0]:
+        memo = cached_memo[1]
+    else:
 
         def fetch():
             import exchange_calendars as xcals
@@ -98,9 +116,9 @@ def _is_exchange_trading_day(exchange_code: str, date_str: str) -> bool:
             sessions = [d.date().isoformat() for d in cal.sessions_in_range(start, end)]
             return {"first": first, "last": last, "sessions": sessions}
 
-        data = cached(f"exchange-sessions:v1:{exchange_code}:{year}", WEEK, fetch)
+        data = cached(f"exchange-sessions:v1:{ver}:{exchange_code}:{year}", WEEK, fetch)
         memo = (data["first"], data["last"], set(data["sessions"]))
-        _EXCHANGE_SESSIONS[cache_key] = memo
+        _EXCHANGE_SESSIONS[cache_key] = (now + WEEK, memo)
     first, last, sessions = memo
     if date_str < first or date_str > last:
         raise ValueError(f"{date_str} outside {exchange_code} bounds [{first}, {last}]")
@@ -333,10 +351,12 @@ _PHASE_CALENDAR = {"CN": "XSHG", "HK": "XHKG", "US": "XNYS", "JP": "XTKS", "KR":
 def _market_sessions(market: str):
     """(tz, [("HH:MM", "HH:MM"), ...]) for the market's current regular sessions,
     read off the exchange calendar. Markets without a lunch break get one session."""
-    cache_key = (str(_cache.CACHE_DIR), market)
-    memo = _MARKET_SESSIONS.get(cache_key)
-    if memo is not None:
-        return memo
+    ver = _xcals_version()
+    cache_key = (str(_cache.CACHE_DIR), ver, market)
+    now = time.monotonic()
+    cached_memo = _MARKET_SESSIONS.get(cache_key)
+    if cached_memo is not None and now < cached_memo[0]:
+        return cached_memo[1]
 
     def fetch():
         import exchange_calendars as xcals
@@ -357,9 +377,9 @@ def _market_sessions(market: str):
             sessions = [[open_t.strftime("%H:%M"), close_t.strftime("%H:%M")]]
         return {"tz": str(cal.tz), "sessions": sessions}
 
-    data = cached(f"market-sessions:v1:{market}", WEEK, fetch)
+    data = cached(f"market-sessions:v1:{ver}:{market}", WEEK, fetch)
     memo = (ZoneInfo(data["tz"]), [tuple(pair) for pair in data["sessions"]])
-    _MARKET_SESSIONS[cache_key] = memo
+    _MARKET_SESSIONS[cache_key] = (now + WEEK, memo)
     return memo
 
 
