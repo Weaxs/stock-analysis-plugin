@@ -4,6 +4,7 @@
 import json
 import math
 import sys
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -758,10 +759,15 @@ def backtest(data):
         rows = [r for r in reports if predicate(r["date"])]
         sample_cash = starting_cash.get(name)
         metrics = trade_metrics(selected, sample_cash)
+        reports_by_regime = defaultdict(list)
+        trades_by_regime = defaultdict(list)
+        for row in rows:
+            reports_by_regime[row["regime"]].append(row)
+        for trade in selected:
+            trades_by_regime[trade["regime"]].append(trade)
         by_regime = {}
-        for regime in sorted({r["regime"] for r in rows}):
-            regime_reports = [r for r in rows if r["regime"] == regime]
-            regime_metrics = trade_metrics([t for t in selected if t["regime"] == regime], sample_cash)
+        for regime, regime_reports in sorted(reports_by_regime.items()):
+            regime_metrics = trade_metrics(trades_by_regime.get(regime, []), sample_cash)
             by_regime[regime] = {
                 **regime_metrics,
                 "validation_status": "unverified"
