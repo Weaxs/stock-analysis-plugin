@@ -505,6 +505,14 @@ class TestPhaseCachingAndBatch:
         assert warm_phase == first_phase
         assert warm_day == first_day
 
+    def test_unpadded_date_resolves_identically_to_iso_date(self):
+        pytest.importorskip("exchange_calendars")
+        padded = tc.is_trading_day("US", "2026-09-08")
+        unpadded = tc.is_trading_day("US", "2026-09-8")
+        assert unpadded == padded
+        assert unpadded["is_trading_day"] is True
+        assert tc._is_exchange_trading_day("XNYS", "2026-9-8") is True
+
     def test_phases_isolates_slow_or_failing_market(self, monkeypatch):
         import argparse
         import threading

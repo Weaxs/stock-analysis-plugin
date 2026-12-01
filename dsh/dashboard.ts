@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writ
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Context } from "@deepseek-ai/cordis";
 
@@ -740,7 +740,8 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         const st = statSync(assetPath, { bigint: true });
         if (!entry || entry.ino !== st.ino || entry.mtimeNs !== st.mtimeNs || entry.size !== st.size) {
           const body = readFileSync(assetPath);
-          entry = { ino: st.ino, mtimeNs: st.mtimeNs, size: st.size, body, etag: `"${st.ino}-${st.mtimeNs}-${st.size}"` };
+          const etag = `"${createHash("sha256").update(body).digest("base64url").slice(0, 16)}"`;
+          entry = { ino: st.ino, mtimeNs: st.mtimeNs, size: st.size, body, etag };
           assetCache.set(file, entry);
         }
       } catch {

@@ -78,7 +78,9 @@ _MARKET_SESSIONS: dict[tuple[str, str], tuple[ZoneInfo, list[tuple[str, str]]]] 
 
 
 def _is_exchange_trading_day(exchange_code: str, date_str: str) -> bool:
-    year = int(date_str[:4])
+    parsed = datetime.strptime(date_str, "%Y-%m-%d")
+    date_str = parsed.strftime("%Y-%m-%d")
+    year = parsed.year
     cache_key = (str(_cache.CACHE_DIR), exchange_code, year)
     memo = _EXCHANGE_SESSIONS.get(cache_key)
     if memo is None:
@@ -178,6 +180,7 @@ def _us_holidays(year: int) -> set[tuple[int, int]]:
 def is_trading_day(market: str, date_str: str = None) -> dict:
     if date_str:
         d = datetime.strptime(date_str, "%Y-%m-%d")
+        date_str = d.strftime("%Y-%m-%d")
     else:
         d = market_now(market)
         date_str = d.strftime("%Y-%m-%d")
