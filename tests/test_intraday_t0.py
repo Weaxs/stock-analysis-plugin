@@ -297,6 +297,22 @@ def test_replay_tries_next_executable_open_when_the_first_has_no_trades():
     assert result["trades"][0]["buy_shares"] == result["trades"][0]["sell_shares"] == 300
 
 
+def test_replay_skips_limit_up_open_before_evaluating_the_next_price():
+    from tools import intraday_t0
+
+    data = ready_session()
+    for close in (11.00, 10.22, 10.75, 10.78):
+        extend(data, close)
+    result = intraday_t0.backtest({"sessions": [data], "order": data["order"], "out_of_sample_from": "2026-11-30"})
+    assert result["sessions"][0]["status"] == "paired"
+    assert result["trades"][0]["entry"]["bar_end"] == data["bars"][25]["timestamp"]
+
+    data["bars"][24].update(open=10.80, high=10.80, low=10.80, close=10.80)
+    result = intraday_t0.backtest({"sessions": [data], "order": data["order"], "out_of_sample_from": "2026-11-30"})
+    assert result["sessions"][0]["status"] == "entry_outside_risk_budget"
+    assert result["trades"] == []
+
+
 def test_drawdown_uses_the_cash_that_actually_enters_the_sample():
     from tools import intraday_t0
 
@@ -361,6 +377,21 @@ def test_sample_screen_requires_price_limit_coverage_and_enough_trades_per_regim
         if n < 30:
             entry["price_limits"] = {"lower": 9, "upper": 11}
         sessions.append(entry)
+    control = intraday_t0.backtest(
+        {"sessions": sessions[:30], "order": data["order"], "out_of_sample_from": "2026-01-01"}
+    )["samples"]["out_of_sample"]
+    assert control["validation_status"] == "sample_screen_passed"
+    assert set(control["by_regime"]) == {"sideways", "rally"}
+    assert all(metrics["validation_status"] == "unverified" for metrics in control["by_regime"].values())
+
+    unlabeled = [{k: v for k, v in row.items() if k != "regime"} for row in sessions[:30]]
+    unknown = intraday_t0.backtest({"sessions": unlabeled, "order": data["order"], "out_of_sample_from": "2026-01-01"})[
+        "samples"
+    ]["out_of_sample"]
+    assert unknown["validation_status"] == "sample_screen_passed"
+    assert unknown["by_regime"]["unknown"]["total_trades"] == 30
+    assert unknown["by_regime"]["unknown"]["validation_status"] == "unverified"
+
     result = intraday_t0.backtest({"sessions": sessions, "order": data["order"], "out_of_sample_from": "2026-01-01"})
     sample = result["samples"]["out_of_sample"]
     assert sample["metrics"]["total_trades"] == 30

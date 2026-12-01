@@ -23,7 +23,6 @@ THRESHOLDS = {
     "new_low_bars": 5,
     "break_atr_multiple": 0.5,
     "break_volume_ratio": 1.5,
-    "recovery": 0.5,
     "bounce_volume_ratio": 1.2,
     "hold_bars": 2,
     "min_aggression_ratio": 0.10,
@@ -331,7 +330,7 @@ def candidate_states(bars, step, support, ticks):
                 and not attempt["failed"]
                 and bar.volume > 0
                 and levels["reclaim_vwap"]
-                and (levels["repair_recovery"] is not None and levels["repair_recovery"] >= THRESHOLDS["recovery"])
+                and levels["repair_recovery"] is not None
             ):
                 trigger = attempt["trigger"] = i
 
@@ -543,12 +542,15 @@ def analyze(data, *, snapshots=None):
     return result
 
 
+def executable_open(bar, terms, side, lower, upper):
+    blocked_at_limit = bar.open >= upper if side == "buy" else bar.open <= lower
+    return bar.volume > 0 and not blocked_at_limit and lower <= fill_price(bar.open, terms, side) <= upper
+
+
 def simulated_fill(bar, qty, terms, side, lower, upper):
+    if bar.volume < qty or not executable_open(bar, terms, side, lower, upper):
+        return None
     fill, cash = fill_cash(bar.open, qty, terms, side)
-    if bar.volume < qty or (side == "buy" and bar.open >= upper) or (side == "sell" and bar.open <= lower):
-        return None
-    if not lower <= fill <= upper:
-        return None
     return {"bar_end": bar.end.isoformat(), "price": fill, "cash": cash}
 
 
@@ -616,7 +618,7 @@ def replay_session(data, terms):
         if snapshots[entry_index - 1]["state"] == "Failure":
             break
         entry_bar = bars[entry_index]
-        if not entry_bar.volume:
+        if not executable_open(entry_bar, terms, "buy", lower, upper):
             continue
         paired = paired_quantity(entry_bar.open, stop, target, terms) if stop < entry_bar.open < target else None
         if paired is None:
@@ -762,7 +764,9 @@ def backtest(data):
             regime_metrics = trade_metrics([t for t in selected if t["regime"] == regime], sample_cash)
             by_regime[regime] = {
                 **regime_metrics,
-                "validation_status": validation_status(regime_metrics, regime_reports),
+                "validation_status": "unverified"
+                if regime == "unknown"
+                else validation_status(regime_metrics, regime_reports),
             }
         samples[name] = {
             "sessions": len(rows),
