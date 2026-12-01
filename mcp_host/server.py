@@ -434,14 +434,14 @@ def serve(stdin, stdout, *, discovery: bool = False, profile: str = "full") -> N
                 )
             else:
                 message = reply(request_id, call_tool, params)
-            with call.lock:
-                if calls.get(request_id) is call:
-                    del calls[request_id]
-                if not call.cancelled:  # cancellation and response are ordered by the same lock
-                    send(message)
         finally:
             if intraday:
                 intraday_slots.release()
+        with call.lock:
+            if calls.get(request_id) is call:
+                del calls[request_id]
+            if not call.cancelled:  # cancellation and response are ordered by the same lock
+                send(message)
 
     for line in stdin:
         if not line.strip():

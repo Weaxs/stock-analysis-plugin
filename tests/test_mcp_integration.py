@@ -576,3 +576,62 @@ def test_mcp_limits_pending_intraday_calls_before_worker_dispatch(monkeypatch):
     assert "busy" in got[3]["error"]["message"]
     assert got[4]["result"] == {}
     assert sorted(entered) == [1, 2]
+
+
+def test_completed_intraday_call_frees_slot_before_response(monkeypatch):
+    from io import BytesIO
+    from queue import Queue
+
+    from mcp_host import server
+
+    input_lines = Queue()
+    output_lines = Queue()
+    finish_second = threading.Event()
+    tried_replacement = threading.Event()
+    semaphore = threading.BoundedSemaphore(2)
+    attempts = 0
+
+    class TracedAdmission:
+        def acquire(self, *, blocking):
+            nonlocal attempts
+            admitted = semaphore.acquire(blocking=blocking)
+            attempts += 1
+            if attempts == 3:
+                tried_replacement.set()
+            return admitted
+
+        def release(self):
+            semaphore.release()
+
+    def hold_call(params):
+        probe = params["arguments"]["probe"]
+        if probe == 2:
+            assert finish_second.wait(5)
+        return {"content": []}
+
+    def submit(request_id):
+        input_lines.put((json.dumps(_intraday_request(request_id, probe=request_id)) + "\n").encode())
+
+    class Output(BytesIO):
+        def write(self, data):
+            message = json.loads(data)
+            output_lines.put(message)
+            if message["id"] == 1:
+                submit(3)
+                assert tried_replacement.wait(5)
+            return super().write(data)
+
+    monkeypatch.setattr(server.threading, "BoundedSemaphore", lambda _: TracedAdmission())
+    monkeypatch.setattr(server, "call_tool", hold_call)
+    submit(1)
+    submit(2)
+    t = threading.Thread(target=server.serve, args=(iter(input_lines.get, None), Output()), daemon=True)
+    t.start()
+    try:
+        results = {line["id"]: line for line in (output_lines.get(timeout=5), output_lines.get(timeout=5))}
+        assert results[3]["result"] == {"content": []}
+    finally:
+        finish_second.set()
+        input_lines.put(None)
+        t.join(5)
+    assert not t.is_alive()
