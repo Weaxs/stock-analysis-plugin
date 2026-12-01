@@ -1216,3 +1216,13 @@ def test_failed_append_preserves_valid_store(store):
     assert result.returncode == 0, result.stderr
     assert store.read_bytes() == original
     assert len(st._load_records(store, strict=True)) == 1
+
+
+def test_evaluate_reuses_successful_kline_across_same_symbol_signals(store, mock_run_tool):
+    st.cmd_record(_rec_args(store, symbol="600519", date="2026-09-01", horizon_days=3, target_price=12))
+    st.cmd_record(_rec_args(store, symbol="600519", date="2026-09-01", horizon_days=10, target_price=12))
+    mock_run_tool.return_value = [_bar("2026-09-01", 10, 10, 10), _bar("2026-09-02", 12.5, 10.0, 12.1)]
+    result = st.cmd_evaluate(Namespace(symbol=None, store=str(store)))
+    assert result["evaluated"] == 2
+    assert result["closed"] == 2
+    assert mock_run_tool.call_count == 1

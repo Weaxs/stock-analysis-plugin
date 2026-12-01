@@ -225,6 +225,42 @@ def error_message(exc: BaseException, limit: int = 300) -> str:
     return scrub_secrets(str(exc))[:limit]
 
 
+_http_local = threading.local()
+
+
+def http_request(method: str, url: str, **kwargs):
+    """Send an HTTP request via a thread-local requests.Session for Keep-Alive pooling.
+
+    If a caller/test has monkeypatched `requests.<method>` or `sys.modules['requests']`,
+    delegate to it so offline test stubs stay active.
+    """
+    import requests
+
+    try:
+        import requests.api as requests_api
+    except Exception:
+        requests_api = None
+    fn = getattr(requests, method)
+    if requests_api is None or fn is not getattr(requests_api, method, None):
+        return fn(url, **kwargs)
+    session = getattr(_http_local, "session", None)
+    if session is None:
+        session = requests.Session()
+        adapter = requests.adapters.HTTPAdapter(pool_connections=16, pool_maxsize=16)
+        session.mount("https://", adapter)
+        session.mount("http://", adapter)
+        _http_local.session = session
+    return session.request(method, url, **kwargs)
+
+
+def http_get(url: str, **kwargs):
+    return http_request("get", url, **kwargs)
+
+
+def http_post(url: str, **kwargs):
+    return http_request("post", url, **kwargs)
+
+
 def json_safe(obj):
     """Replace non-finite floats (inf/-inf/nan, e.g. an all-flat P&L profit_loss_ratio)
     with None so json.dumps never emits the non-standard Infinity/NaN tokens that

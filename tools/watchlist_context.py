@@ -14,11 +14,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _subproc import run_tool as _run_json  # noqa: E402
 from _subproc import scrub_secrets, utf8_stdio
-from anomaly_detect import detect_anomalies  # noqa: E402
 from gather import Collection
 from market_review import review_market
 from stock_data import detect_market  # noqa: E402
 from watchlist import analyze_watchlist, has_analysis_data
+
+
+def detect_anomalies(*args, **kwargs):
+    from anomaly_detect import detect_anomalies as _detect_anomalies
+
+    return _detect_anomalies(*args, **kwargs)
 
 
 def _suggest_next_tools(market: str, trend: str, anomalies: list, risk_level: str) -> list:
@@ -138,12 +143,22 @@ def build_context(symbols: list[str], include_market_review: bool = False, worke
         }
 
         if include_market_review:
+            from concurrent.futures import ThreadPoolExecutor
+
             markets = sorted({i.get("market") for i in items if i.get("market")})
             review = {}
-            for m in markets:
-                r = review_market(m, run=session.json)
-                if r and "error" not in r:
-                    review[m] = r
+            if len(markets) > 1:
+                with ThreadPoolExecutor(max_workers=len(markets)) as pool:
+                    futures = {m: pool.submit(review_market, m, run=session.json) for m in markets}
+                    for m, future in futures.items():
+                        r = future.result()
+                        if r and "error" not in r:
+                            review[m] = r
+            else:
+                for m in markets:
+                    r = review_market(m, run=session.json)
+                    if r and "error" not in r:
+                        review[m] = r
             output["market_review"] = review
 
         return output

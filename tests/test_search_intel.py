@@ -392,3 +392,28 @@ def test_extract_cli_validation_error_exits_nonzero():
 def test_extract_rejects_invalid_text_limit(limit):
     result = extract_article("https://example.com/story", max_chars=limit)
     assert "max_chars" in result["error"]
+
+
+def test_comprehensive_fans_out_remaining_dimensions_concurrently(monkeypatch):
+    import threading
+
+    monkeypatch.setenv("BOCHA_API_KEY", "fixture")
+    barrier = threading.Barrier(5, timeout=5)
+    calls = []
+    lock = threading.Lock()
+
+    def post(url, **kwargs):
+        query = kwargs["json"]["query"]
+        with lock:
+            calls.append(query)
+        if "最新消息" not in query:
+            barrier.wait()
+        return _mock_requests({"data": {"webPages": {"value": [{"name": query, "url": f"https://ex/{query}"}]}}}).post()
+
+    req = MagicMock()
+    req.post.side_effect = post
+    with patch.dict(sys.modules, {"requests": req}):
+        result = search_comprehensive("600519", "贵州茅台")
+    assert len(result["dimensions"]) == 6
+    assert len(calls) == 6
+    assert "最新消息" in calls[0]

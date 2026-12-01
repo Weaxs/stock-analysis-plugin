@@ -17,7 +17,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cache import DAY, cached
-from _subproc import error_message, scrub_secrets, socket_timeout, utf8_stdio
+from _subproc import error_message, http_get, http_post, scrub_secrets, socket_timeout, utf8_stdio
 from stock_data import (
     _A_INDEX_RE,
     _cn_code,
@@ -361,12 +361,11 @@ def index_valuation(args):
 
 
 def hk_board_meetings(board):
-    import requests
 
     url = f"https://www.hkex-is.hk/wwwroot/link/{'ebmn' if board == 'main' else 'ebmngem'}.htm"
 
     def fetch():
-        response = requests.get(url, timeout=20)
+        response = http_get(url, timeout=20)
         response.raise_for_status()
         frames = pd.read_html(StringIO(response.text), header=0, converters={"Code": str}, keep_default_na=False)
         frame = next((f for f in frames if {"BM Date", "Code", "Purpose", "Period"}.issubset(f.columns)), None)
@@ -531,10 +530,10 @@ def earnings_calendar(args):
 
 def hk_stock_connect() -> set[str]:
     """Return the union of both exchanges' buy-and-sell eligibility lists."""
-    import requests
+    from concurrent.futures import ThreadPoolExecutor
 
-    def fetch():
-        sh = requests.get(
+    def fetch_sh():
+        sh = http_get(
             "https://query.sse.com.cn/commonQuery.do",
             params={
                 "sqlId": "COMMON_SSE_JYFW_HGT_XXPL_BDZQQD_L",
@@ -552,9 +551,10 @@ def hk_stock_connect() -> set[str]:
         rows = payload.get("result") or []
         if payload.get("actionErrors") or not rows or len(rows) != payload.get("pageHelp", {}).get("total"):
             raise ValueError("incomplete SSE Stock Connect list")
-        sh_codes = [str(row.get("SECURITY_CODE", "")).strip() for row in rows]
+        return [str(row.get("SECURITY_CODE", "")).strip() for row in rows]
 
-        sz = requests.get(
+    def fetch_sz():
+        sz = http_get(
             "https://www.szse.cn/api/report/ShowReport",
             params={"SHOWTYPE": "xlsx", "CATALOGID": "SGT_GGTBDQD", "TABKEY": "tab1"},
             headers={"Referer": "https://www.szse.cn/szhk/hkbussiness/underlylist/"},
@@ -562,7 +562,14 @@ def hk_stock_connect() -> set[str]:
         )
         sz.raise_for_status()
         sz_sheet = pd.read_excel(BytesIO(sz.content), usecols=["证券代码"], dtype=str)
-        sz_codes = sz_sheet["证券代码"].astype(str).str.strip().tolist()
+        return sz_sheet["证券代码"].astype(str).str.strip().tolist()
+
+    def fetch():
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            sh_f = pool.submit(fetch_sh)
+            sz_f = pool.submit(fetch_sz)
+            sh_codes = sh_f.result()
+            sz_codes = sz_f.result()
         if not sz_codes or not all(re.fullmatch(r"[0-9]{1,5}", code) for code in sh_codes + sz_codes):
             raise ValueError("incomplete Stock Connect list: missing security codes")
         return sorted({code.zfill(5) for code in sh_codes + sz_codes})
@@ -803,7 +810,7 @@ def hk_dividend_ranking(report_date=""):
 
     def fetch():
         headers = {"Referer": "https://www.hkex.com.hk/", "User-Agent": "Mozilla/5.0"}
-        response = requests.get(
+        response = http_get(
             "https://www.hkex.com.hk/Listing/Sustainability/Shareholder-Value-in-Focus/Dividend-Yield-Ratio?sc_lang=en",
             headers=headers,
             timeout=20,
@@ -819,7 +826,7 @@ def hk_dividend_ranking(report_date=""):
         page = 1
         while total is None or len(rows) < total:
             try:
-                response = requests.get(
+                response = http_get(
                     "https://www1.hkex.com.hk/hkexwidget/data/getcapitalefficiencylist",
                     params={
                         "token": unquote(token_match.group(1)),
@@ -1505,7 +1512,6 @@ def hk_announcements(args, symbol):
 
 
 def announcements(args):
-    import requests
 
     if detect_market(args.symbol) == "US":
         import sec_edgar
@@ -1534,7 +1540,7 @@ def announcements(args):
         raise ValueError("start_date must not exceed end_date")
 
     def stock_list():
-        response = requests.get("https://www.cninfo.com.cn/new/data/szse_stock.json", timeout=20)
+        response = http_get("https://www.cninfo.com.cn/new/data/szse_stock.json", timeout=20)
         response.raise_for_status()
         return response.json()["stockList"]
 
@@ -1562,7 +1568,7 @@ def announcements(args):
     # shortcut: bounded 17-page query, narrow the date range for more than 500 disclosures.
     for page in range(1, (args.top + 29) // 30 + 1):
         payload["pageNum"] = page
-        response = requests.post(
+        response = http_post(
             "https://www.cninfo.com.cn/new/hisAnnouncement/query",
             data=payload,
             headers={"Referer": "https://www.cninfo.com.cn/"},

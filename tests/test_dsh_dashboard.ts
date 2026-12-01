@@ -97,7 +97,14 @@ function fakePython(options: { phase?: string; fail?: (script: string, args: str
         ? { error: "secret stderr at /private/provider.py" }
         : [{ date: "2026-01-01", close: 10, open: 9 }, { date: "2026-01-02", close: 11 }, { date: "2026-01-03", close: "bad" }]));
     }
-    if (script === "trading_calendar.py") return JSON.stringify({ market: args[1], phase: options.phase ?? "post_market", phase_label: "盘后" });
+    if (script === "trading_calendar.py") {
+      if (args[0] === "phases") {
+        return JSON.stringify(Object.fromEntries(
+          args[1].split(",").map(market => [market, { market, phase: options.phase ?? "post_market", phase_label: "盘后" }]),
+        ));
+      }
+      return JSON.stringify({ market: args[1], phase: options.phase ?? "post_market", phase_label: "盘后" });
+    }
     if (args[0] === "quote") return JSON.stringify({ symbol: args[1], name: `Name ${args[1]}`, price: 100, change_pct: 1.2, high: 101, low: 99 });
     if (args[0] === "market_indices") return JSON.stringify([{ code: "^HSI", name: "恒生指数", price: 20000, change_pct: -0.5 }]);
     if (args[0] === "sector_rankings") return JSON.stringify({ top: [{ name: "元件", change_pct: 5 }], bottom: [{ name: "白酒", change_pct: -3 }] });
@@ -310,18 +317,22 @@ try {
     await handler.tick();
     await handler.settle();
     assert(py.maxActive() <= 4, `python concurrency ${py.maxActive()} exceeded four`);
-    assert.equal(py.calls.filter(call => call.startsWith("stock_data.py:quotes ")).length, 1, "one process serves every due quote");
-    assert(py.calls.some(call => call.startsWith("stock_data.py:quotes ") && call.endsWith(" --watchlist")));
+    const quoteBatches = py.calls.filter(call => call.startsWith("stock_data.py:quotes "));
+    assert.equal(quoteBatches.length, 3, "one quote process per active watchlist region (cn, us, hk)");
+    assert(quoteBatches.every(call => call.endsWith(" --watchlist")));
+    const cnQuoteBatch = quoteBatches.find(call => call.includes("600519"));
+    assert(cnQuoteBatch && cnQuoteBatch.includes("sh000001") && !cnQuoteBatch.includes("AAPL"), "CN stock and indices share one batch separate from overseas symbols");
     for (const symbol of ["600519", "AAPL", "00700.HK", "sh000001"]) assert.equal(quoted(py.calls, symbol), 1, `missing quote ${symbol}`);
-    assert.equal(py.timeouts.get(py.calls.find(call => call.startsWith("stock_data.py:quotes "))!), 40_000, "the batch outlives the CLI's own 30 s per-row deadline");
+    assert(quoteBatches.every(call => py.timeouts.get(call) === 40_000), "the batch outlives the CLI's own 30 s per-row deadline");
     for (const expected of [
       "stock_data.py:market_indices --region hk",
       "stock_data.py:sector_rankings --top 5 --direction both --board-type industry",
       "stock_data.py:market_stats --market A",
       "stock_data.py:market_stats --market HK",
       "stock_data.py:market_stats --market US",
-      "trading_calendar.py:phase JP",
+      "trading_calendar.py:phases CN,HK,US,JP,KR,TW",
     ]) assert(py.calls.includes(expected), `missing ${expected}`);
+    assert.equal(py.calls.filter(call => call.startsWith("trading_calendar.py:")).length, 1, "one process serves every due market phase");
     assert(!py.calls.includes("stock_data.py:market_indices --region cn"), "A-share indices use direct quotes");
     assert.equal(py.timeouts.get("stock_data.py:market_stats --market US"), 60_000);
     const klines = py.calls.filter(call => call.startsWith("stock_data.py:klines "));
@@ -412,7 +423,7 @@ try {
     const failFile = join(temp, "fail", "watchlist.json");
     writeWatchlist(failFile, ["AAPL"]);
     let failing = false;
-    const flaky = fakePython({ fail: (_script, args) => failing && args[1] === "AAPL" });
+    const flaky = fakePython({ fail: (_script, args) => failing && (args[0] === "quote" || args[0] === "kline") && args[1] === "AAPL" });
     const failHandler = createDashboardHandler({ runPy: flaky.runPy, watchlistFile: failFile, webDir });
     await failHandler.tick();
     await failHandler.settle();
@@ -558,6 +569,12 @@ try {
     assert.equal(page.status(), 200);
     assert.match(page.body(), /股票仪表盘/);
     assert.match(page.headers()["content-type"] as string, /text\/html/);
+    assert(typeof page.headers().etag === "string", "static assets emit an ETag");
+    const cachedReq = get("/stock-analysis/");
+    cachedReq.headers["if-none-match"] = page.headers().etag as string;
+    const notModified = await call(handler, cachedReq);
+    assert.equal(notModified.status(), 304, "matching If-None-Match returns 304 without body");
+    assert.equal(notModified.body(), "");
     assert.match(page.body(), /<script src="\.\/app\.js"/, "the page loads the compiled bundle");
     assert.match((await call(handler, get("/stock-analysis/app.js"))).headers()["content-type"] as string, /javascript/);
     for (const asset of ["app.js", "style.css"]) assert.equal((await call(handler, get(`/stock-analysis/${asset}`))).status(), 200);

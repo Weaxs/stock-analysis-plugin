@@ -305,3 +305,29 @@ def test_run_tree_timeout_kills_grandchildren(tmp_path):
         time.sleep(0.05)
     os.kill(pid, 9)
     pytest.fail("grandchild survived the timeout")
+
+
+def test_http_get_reuses_thread_local_session_and_respects_monkeypatch(monkeypatch):
+    import requests
+
+    from tools import _subproc
+
+    sessions_seen = []
+
+    def fake_request(self, method, url, **kwargs):
+        sessions_seen.append((id(self), method, url))
+        return MagicMock(ok=True)
+
+    monkeypatch.setattr(_subproc, "_http_local", _subproc.threading.local())
+    monkeypatch.setattr(requests.Session, "request", fake_request)
+    _subproc.http_get("https://example.invalid/a")
+    _subproc.http_post("https://example.invalid/b")
+    assert len(sessions_seen) == 2
+    assert sessions_seen[0][0] == sessions_seen[1][0]
+    assert [row[1] for row in sessions_seen] == ["get", "post"]
+
+    # When requests.get is monkeypatched by a test, http_get delegates to the patch.
+    patched = []
+    monkeypatch.setattr(requests, "get", lambda url, **kw: patched.append(url) or MagicMock(ok=True))
+    _subproc.http_get("https://example.invalid/c")
+    assert patched == ["https://example.invalid/c"]

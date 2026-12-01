@@ -13,7 +13,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _subproc import command_timeout, json_safe, run_tool, utf8_stdio  # noqa: E402
 from risk_screening import screen_risk  # noqa: E402
 from stock_data import detect_market  # noqa: E402
-from technical import analyze_records  # noqa: E402
 
 
 def _run(script, args, timeout=None):
@@ -73,6 +72,8 @@ def _run_all(tasks: dict, symbol: str, *, session=None, with_risk=False) -> dict
     with ThreadPoolExecutor(max_workers=2) as continuations:
 
         def analyze():
+            from technical import analyze_records
+
             records = session.json(*tasks["kline"])
             return analyze_records(symbol, records) if records is not None else None
 
@@ -105,7 +106,7 @@ def gather_analysis(symbol: str, *, session=None) -> dict:
         "social_sentiment": ("search_intel.py", ["sentiment", symbol]),
     }
     if market == "A":
-        tasks["capital_flow"] = ("stock_data.py", ["capital_flow", symbol])
+        tasks["capital_flow"] = ("stock_data.py", ["capital_flow", symbol, "--mode", "detail"])
         tasks["chip_distribution"] = ("stock_data.py", ["chip_distribution", symbol])
     tasks["regime"] = ("market_regime.py", ["detect", market])
     supports_risk = market in ("A", "HK", "US")

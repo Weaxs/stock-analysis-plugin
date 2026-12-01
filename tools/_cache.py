@@ -39,11 +39,18 @@ def cached_values(namespace, ttl):
 def _prune(path, ttl):
     """Drop expired siblings of a fresh entry so date-scoped keys cannot grow the cache forever."""
     cutoff = time.time() - ttl
-    for old in CACHE_DIR.glob(f"{path.name.split('-', 1)[0]}-*"):
-        if old.stem != path.stem and old.suffix in (".json", ".lock"):
+    prefix = f"{path.name.split('-', 1)[0]}-"
+    stem = path.stem
+    with contextlib.suppress(OSError), os.scandir(CACHE_DIR) as entries:
+        for entry in entries:
+            name = entry.name
+            if not name.startswith(prefix) or not name.endswith((".json", ".lock")):
+                continue
+            if name[:-5] == stem:
+                continue
             with contextlib.suppress(OSError):
-                if old.stat().st_mtime < cutoff:
-                    old.unlink()
+                if entry.stat().st_mtime < cutoff:
+                    os.unlink(entry.path)
 
 
 @contextlib.contextmanager

@@ -441,6 +441,13 @@ def cmd_evaluate(args):
     evaluated = closed = 0
     changed = False
     deferred = 0
+    # Compute the max bar count needed per symbol so repeated open signals for the same symbol share one kline fetch.
+    max_count_by_symbol: dict[str, int] = {}
+    for rec in records:
+        if rec.get("status") == "open" and (not args.symbol or rec.get("symbol") == args.symbol):
+            sym = rec["symbol"]
+            max_count_by_symbol[sym] = max(max_count_by_symbol.get(sym, 0), _kline_count(rec))
+    cached_bars: dict[str, list] = {}
     for rec in records:
         if rec.get("status") != "open":
             continue
@@ -451,12 +458,18 @@ def cmd_evaluate(args):
             deferred += 1
             continue
         evaluated += 1
-        entry = {"id": rec.get("id"), "symbol": rec.get("symbol")}
-        bars = run_tool(
-            "stock_data.py",
-            ["kline", rec["symbol"], "--period", "daily", "--count", str(_kline_count(rec))],
-            timeout=min(command_timeout("stock_data.py", ["kline"]), remaining),
-        )
+        sym = rec["symbol"]
+        entry = {"id": rec.get("id"), "symbol": sym}
+        if sym in cached_bars:
+            bars = cached_bars[sym]
+        else:
+            bars = run_tool(
+                "stock_data.py",
+                ["kline", sym, "--period", "daily", "--count", str(max_count_by_symbol[sym])],
+                timeout=min(command_timeout("stock_data.py", ["kline"]), remaining),
+            )
+            if isinstance(bars, list) and bars:
+                cached_bars[sym] = bars
         if (
             not isinstance(bars, list)
             or not bars

@@ -172,7 +172,17 @@ def detect_regime(market: str = "A") -> dict:
         return {"error": f"Unsupported market: {market}. Use {'/'.join(INDEX_MAP)}"}
 
     code, name = INDEX_MAP[market]
-    klines = _get_index_kline(market)
+    sector_future = None
+    if market == "A":
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            kline_f = pool.submit(_get_index_kline, market)
+            sector_f = pool.submit(_detect_sector_heat, market)
+            klines = kline_f.result()
+            sector_future = sector_f
+    else:
+        klines = _get_index_kline(market)
     if not klines:
         return {"error": f"Failed to fetch index data for {name}"}
 
@@ -188,7 +198,7 @@ def detect_regime(market: str = "A") -> dict:
         return {"error": "Insufficient data to compute indicators"}
 
     regime, confidence, ma_arrangement = classify_regime(ind)
-    sector_heat = _detect_sector_heat(market)
+    sector_heat = sector_future.result() if sector_future is not None else _detect_sector_heat(market)
 
     skills = SKILL_RECOMMEND.get(regime, {"recommend": [], "avoid": []})
     recommended = list(skills["recommend"])

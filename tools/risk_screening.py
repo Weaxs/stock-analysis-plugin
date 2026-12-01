@@ -14,6 +14,8 @@ from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import _cache
+from _cache import DAY, cached
 from _subproc import run_tool as _run_tool
 from _subproc import utf8_stdio
 from stock_data import detect_market
@@ -159,7 +161,32 @@ def check_technical(symbol: str, *, ta=_UNSET) -> dict:
 # --------------- Check 3: Lock-up Expiry ---------------
 
 
+def _lockup_cache_key(symbol: str) -> str:
+    today = market_now("CN").strftime("%Y-%m-%d")
+    return f"lockup:v1:{symbol}:{today}"
+
+
+def _read_cached_lockup(symbol: str) -> dict | None:
+    import hashlib
+
+    key = _lockup_cache_key(symbol)
+    path = _cache.CACHE_DIR / f"{_cache._namespace_prefix('lockup')}-{hashlib.sha256(key.encode()).hexdigest()}.json"
+    entry = _cache._read(path, DAY)
+    data = entry.get("data") if isinstance(entry, dict) else None
+    if (
+        isinstance(data, dict)
+        and isinstance(data.get("upcoming_30d"), list)
+        and isinstance(data.get("flags"), list)
+        and data.get("available") is True
+    ):
+        return data
+    return None
+
+
 def check_lockup(symbol: str, *, run=None) -> dict:
+    hit = _read_cached_lockup(symbol)
+    if hit is not None:
+        return hit
     result = (run or _run_tool)("risk_screening.py", ["lockup", symbol], timeout=25)
     return (
         result
@@ -175,46 +202,52 @@ def check_lockup(symbol: str, *, run=None) -> dict:
 
 
 def _fetch_lockup(symbol: str) -> dict:
-    result = {"upcoming_30d": [], "flags": [], "available": False}
-    try:
-        import akshare as ak
+    unavailable = {"upcoming_30d": [], "flags": [], "available": False}
 
-        df = ak.stock_restricted_release_queue_em(symbol=symbol)
-        if df is None:
+    def fetch():
+        result = {"upcoming_30d": [], "flags": [], "available": False}
+        try:
+            import akshare as ak
+
+            df = ak.stock_restricted_release_queue_em(symbol=symbol)
+            if df is None:
+                return None
+            result["available"] = True
+            if df.empty:
+                return result
+
+            now = market_now("CN").replace(hour=0, minute=0, second=0, microsecond=0)
+            cutoff = now + timedelta(days=30)
+
+            date_col = None
+            for c in df.columns:
+                if "日期" in str(c) or "解禁" in str(c):
+                    date_col = c
+                    break
+            if date_col is None and len(df.columns) > 0:
+                date_col = df.columns[0]
+
+            if date_col:
+                import pandas as pd
+
+                df[date_col] = pd.to_datetime(df[date_col], errors="coerce")
+                upcoming = df[(df[date_col] >= now) & (df[date_col] <= cutoff)]
+                if not upcoming.empty:
+                    result["upcoming_30d"] = [str(d.date()) for d in upcoming[date_col].dropna()]
+                    result["flags"].append(
+                        {
+                            "category": "lockup",
+                            "severity": "medium",
+                            "description": f"未来30天有{len(upcoming)}批限售股解禁",
+                            "source": "data",
+                        }
+                    )
             return result
-        result["available"] = True
-        if df.empty:
-            return result
+        except Exception:
+            return None
 
-        now = market_now("CN").replace(hour=0, minute=0, second=0, microsecond=0)
-        cutoff = now + timedelta(days=30)
-
-        date_col = None
-        for c in df.columns:
-            if "日期" in str(c) or "解禁" in str(c):
-                date_col = c
-                break
-        if date_col is None and len(df.columns) > 0:
-            date_col = df.columns[0]
-
-        if date_col:
-            import pandas as pd
-
-            df[date_col] = pd.to_datetime(df[date_col], errors="coerce")
-            upcoming = df[(df[date_col] >= now) & (df[date_col] <= cutoff)]
-            if not upcoming.empty:
-                result["upcoming_30d"] = [str(d.date()) for d in upcoming[date_col].dropna()]
-                result["flags"].append(
-                    {
-                        "category": "lockup",
-                        "severity": "medium",
-                        "description": f"未来30天有{len(upcoming)}批限售股解禁",
-                        "source": "data",
-                    }
-                )
-    except Exception:
-        result["available"] = False
-    return result
+    data = cached(_lockup_cache_key(symbol), DAY, fetch)
+    return data if isinstance(data, dict) else unavailable
 
 
 # --------------- Check 4-7: News-based risks ---------------

@@ -9,7 +9,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cache import DAY, cached
+import _cache
+from _cache import DAY, WEEK, cached
 from _subproc import error_message, socket_timeout, utf8_stdio
 
 # Supported markets. argparse uses type=str.upper so lowercase input is accepted too.
@@ -70,13 +71,36 @@ def cn_trade_dates(year: int) -> set[str]:
     return _CN_TRADE_DATES.get((stamp, year), set())
 
 
-def _is_exchange_trading_day(exchange_code: str, date_str: str) -> bool:
-    import exchange_calendars as xcals
-    import pandas as pd
+_EXCHANGE_SESSIONS: dict[tuple[str, str, int], tuple[str, str, set[str]]] = {}
+_MARKET_SESSIONS: dict[tuple[str, str], tuple[ZoneInfo, list[tuple[str, str]]]] = {}
 
-    cal = xcals.get_calendar(exchange_code)
-    d = pd.Timestamp(date_str)
-    return cal.is_session(d)
+
+def _is_exchange_trading_day(exchange_code: str, date_str: str) -> bool:
+    year = int(date_str[:4])
+    cache_key = (str(_cache.CACHE_DIR), exchange_code, year)
+    memo = _EXCHANGE_SESSIONS.get(cache_key)
+    if memo is None:
+
+        def fetch():
+            import exchange_calendars as xcals
+
+            cal = xcals.get_calendar(exchange_code)
+            first = cal.first_session.date().isoformat()
+            last = cal.last_session.date().isoformat()
+            start = max(f"{year}-01-01", first)
+            end = min(f"{year}-12-31", last)
+            if start > end:
+                raise ValueError(f"{date_str} outside {exchange_code} bounds [{first}, {last}]")
+            sessions = [d.date().isoformat() for d in cal.sessions_in_range(start, end)]
+            return {"first": first, "last": last, "sessions": sessions}
+
+        data = cached(f"exchange-sessions:v1:{exchange_code}:{year}", WEEK, fetch)
+        memo = (data["first"], data["last"], set(data["sessions"]))
+        _EXCHANGE_SESSIONS[cache_key] = memo
+    first, last, sessions = memo
+    if date_str < first or date_str > last:
+        raise ValueError(f"{date_str} outside {exchange_code} bounds [{first}, {last}]")
+    return date_str in sessions
 
 
 # --------------- US holiday rules (fallback when exchange-calendars is unavailable) ---------------
@@ -304,23 +328,34 @@ _PHASE_CALENDAR = {"CN": "XSHG", "HK": "XHKG", "US": "XNYS", "JP": "XTKS", "KR":
 def _market_sessions(market: str):
     """(tz, [("HH:MM", "HH:MM"), ...]) for the market's current regular sessions,
     read off the exchange calendar. Markets without a lunch break get one session."""
-    import exchange_calendars as xcals
+    cache_key = (str(_cache.CACHE_DIR), market)
+    memo = _MARKET_SESSIONS.get(cache_key)
+    if memo is not None:
+        return memo
 
-    cal = xcals.get_calendar(_PHASE_CALENDAR[market])
-    open_t, close_t = cal.open_times[-1][1], cal.close_times[-1][1]
-    # break_start_times is None for never-broken calendars (XNYS), and its last
-    # entry carries None where the break was dropped (XKRX, 2000) — only a real
-    # time means lunch
-    breaks = cal.break_start_times
-    last_break = breaks[-1][1] if breaks else None
-    if last_break is not None:
-        sessions = [
-            (open_t.strftime("%H:%M"), last_break.strftime("%H:%M")),
-            (cal.break_end_times[-1][1].strftime("%H:%M"), close_t.strftime("%H:%M")),
-        ]
-    else:
-        sessions = [(open_t.strftime("%H:%M"), close_t.strftime("%H:%M"))]
-    return cal.tz, sessions
+    def fetch():
+        import exchange_calendars as xcals
+
+        cal = xcals.get_calendar(_PHASE_CALENDAR[market])
+        open_t, close_t = cal.open_times[-1][1], cal.close_times[-1][1]
+        # break_start_times is None for never-broken calendars (XNYS), and its last
+        # entry carries None where the break was dropped (XKRX, 2000) — only a real
+        # time means lunch
+        breaks = cal.break_start_times
+        last_break = breaks[-1][1] if breaks else None
+        if last_break is not None:
+            sessions = [
+                [open_t.strftime("%H:%M"), last_break.strftime("%H:%M")],
+                [cal.break_end_times[-1][1].strftime("%H:%M"), close_t.strftime("%H:%M")],
+            ]
+        else:
+            sessions = [[open_t.strftime("%H:%M"), close_t.strftime("%H:%M")]]
+        return {"tz": str(cal.tz), "sessions": sessions}
+
+    data = cached(f"market-sessions:v1:{market}", WEEK, fetch)
+    memo = (ZoneInfo(data["tz"]), [tuple(pair) for pair in data["sessions"]])
+    _MARKET_SESSIONS[cache_key] = memo
+    return memo
 
 
 def market_phase(market: str, at: str = None) -> dict:
@@ -390,6 +425,17 @@ def cmd_phase(args):
     return market_phase(args.market, args.at)
 
 
+def cmd_phases(args):
+    raw = args.markets or ",".join(MARKETS)
+    markets = [m.strip().upper() for m in raw.split(",") if m.strip()]
+    if not markets:
+        return {"error": "No markets specified"}
+    unknown = [m for m in markets if m not in _PHASE_CALENDAR]
+    if unknown:
+        return {"error": f"Unknown market: {', '.join(unknown)}"}
+    return {m: market_phase(m, args.at) for m in markets}
+
+
 def main():
     parser = argparse.ArgumentParser(description="Trading calendar")
     sub = parser.add_subparsers(dest="command")
@@ -412,14 +458,20 @@ def main():
     p_phase.add_argument("market", type=str.upper, choices=MARKETS)
     p_phase.add_argument("--at", default=None, help='Market-local time "YYYY-MM-DDTHH:MM:SS" (default: now)')
 
+    p_phases = sub.add_parser("phases", help="Batch trading phase query for multiple markets")
+    p_phases.add_argument("markets", nargs="?", default=",".join(MARKETS), help="Comma-separated markets")
+    p_phases.add_argument("--at", default=None, help='Market-local time "YYYY-MM-DDTHH:MM:SS" (default: now)')
+
     args = parser.parse_args()
     if not args.command:
         parser.print_help()
         sys.exit(1)
 
-    dispatch = {"check": cmd_check, "next": cmd_next, "prev": cmd_prev, "phase": cmd_phase}
+    dispatch = {"check": cmd_check, "next": cmd_next, "prev": cmd_prev, "phase": cmd_phase, "phases": cmd_phases}
     result = dispatch[args.command](args)
     print(json.dumps(result, ensure_ascii=False, default=str))
+    if isinstance(result, dict) and "error" in result:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

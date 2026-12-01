@@ -558,6 +558,122 @@ def test_quotes_batch_keeps_input_order_and_isolates_failures(monkeypatch):
     assert result[1] == {"error": "provider down"}
 
 
+def test_quotes_batch_prefetches_a_shares_in_one_tencent_http_call(monkeypatch):
+    from argparse import Namespace
+
+    from tools import stock_data
+
+    def fake_payload(code, name, price):
+        fields = [""] * 50
+        fields[1] = name
+        fields[2] = code[2:]
+        fields[3] = str(price)
+        fields[4] = str(price)
+        fields[5] = str(price)
+        fields[6] = "1000"
+        fields[30] = "20260918150000"
+        fields[31] = "0.0"
+        fields[32] = "0.0"
+        fields[33] = str(price)
+        fields[34] = str(price)
+        fields[37] = "100"
+        fields[39] = "20.0"
+        fields[45] = "1000"
+        fields[46] = "5.0"
+        return f'v_{code}="' + "~".join(fields) + '";'
+
+    http_calls = []
+
+    def fake_raw(codes):
+        http_calls.append(codes)
+        body = (
+            fake_payload("sh600519", "贵州茅台", 1500.0)
+            + "\n"
+            + fake_payload("sz000001", "平安银行", 11.5)
+            + "\n"
+            + fake_payload("sh000001", "上证指数", 3200.0)
+        )
+        return body.encode("gbk")
+
+    monkeypatch.setattr(stock_data, "_tencent_raw", fake_raw)
+    monkeypatch.setattr(stock_data, "_quote_stale_marker", lambda market: None)
+    monkeypatch.setattr(
+        "trading_calendar.market_phase",
+        lambda market: {"market": market, "date": "2026-09-18", "timezone": "Asia/Shanghai", "phase": "afternoon"},
+    )
+
+    rows = stock_data.cmd_quotes(Namespace(symbols="600519,000001,sh000001", watchlist=True))
+    assert [r["symbol"] for r in rows] == ["600519", "000001", "sh000001"]
+    assert [r["price"] for r in rows] == [1500.0, 11.5, 3200.0]
+    assert http_calls == ["sh600519,sz000001,sh000001"]
+
+
+def test_fundamental_context_sections_skips_unrequested_sources(monkeypatch):
+    from argparse import Namespace
+
+    import pandas as pd
+
+    from tools import stock_data
+
+    quote_calls = []
+    div_calls = []
+    monkeypatch.setattr(stock_data, "quote_a", lambda sym: quote_calls.append(sym) or {"pe": 10})
+    monkeypatch.setattr(
+        stock_data,
+        "_financials_a_frame",
+        lambda sym: pd.DataFrame(
+            [
+                {
+                    "日期": "2026-06-30",
+                    "净资产收益率(%)": 20.5,
+                    "销售毛利率(%)": 90.0,
+                    "销售净利率(%)": 50.0,
+                    "主营业务收入增长率(%)": 12.0,
+                    "净利润增长率(%)": 15.0,
+                },
+                {"日期": "2025-12-31"},
+            ]
+        ),
+    )
+    monkeypatch.setattr("akshare.stock_history_dividend_detail", lambda **kw: div_calls.append(kw))
+
+    result = stock_data.cmd_fundamental_context(Namespace(symbol="600519", sections="profitability,growth"))
+    assert result["profitability"]["roe"] == 20.5
+    assert result["growth"]["revenue_yoy"] == 12.0
+    assert "valuation" not in result
+    assert "dividends" not in result
+    assert quote_calls == []
+    assert div_calls == []
+
+
+def test_sector_rankings_caches_for_short_ttl(monkeypatch):
+    from argparse import Namespace
+
+    from tools import stock_data
+
+    fetches = []
+
+    def fake_em(board_type):
+        fetches.append(board_type)
+        return [{"name": "半导体", "change_pct": 3.5}, {"name": "白酒", "change_pct": -1.2}]
+
+    monkeypatch.setattr(stock_data, "_disk_cache_get", lambda key: None)
+    monkeypatch.setattr(stock_data, "_disk_cache_set", lambda key, data: None)
+    monkeypatch.setattr(stock_data, "_sector_rankings_em", fake_em)
+    monkeypatch.setattr(
+        stock_data, "_sector_rankings_ths", lambda: (_ for _ in ()).throw(AssertionError("unexpected ths"))
+    )
+    monkeypatch.setattr(
+        stock_data, "_sector_rankings_efinance", lambda: (_ for _ in ()).throw(AssertionError("unexpected efinance"))
+    )
+    first = stock_data.cmd_sector_rankings(Namespace(top=1, direction="both", board_type="industry", market="A"))
+    second = stock_data.cmd_sector_rankings(Namespace(top=2, direction="top", board_type="industry", market="A"))
+    assert first["top"][0]["name"] == "半导体"
+    assert first["bottom"][0]["name"] == "白酒"
+    assert [r["name"] for r in second] == ["半导体", "白酒"]
+    assert fetches == ["industry"]
+
+
 def test_klines_batch_passes_count_and_keeps_errors_per_row(monkeypatch):
     from argparse import Namespace
 

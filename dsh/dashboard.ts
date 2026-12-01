@@ -357,10 +357,12 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
   }
 
   function quoteJob(symbol: string, priority: number): Job {
+    const region = watchRegion(symbol);
     return {
-      key: `quote:${symbol}`, kind: "quote", region: watchRegion(symbol), priority, batched: true,
+      key: `quote:${symbol}`, kind: "quote", region, priority, batched: true,
+      // Per-region batches: slow overseas/fund/advisor quotes must not hold up A-share quotes.
       run: async () => {
-        const value = await batched("quotes", "all", symbol, priority) as Record<string, unknown> | null;
+        const value = await batched("quotes", region, symbol, priority) as Record<string, unknown> | null;
         if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("报价数据格式不正确");
         if (value.error) throw new Error(safeError(value.error, "报价暂不可用"));
         return { ...value, symbol };
@@ -382,16 +384,43 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
     };
   }
 
+  const pendingPhases: Array<{ market: string; resolve: (value: unknown) => void; reject: (error: unknown) => void }> = [];
+  let phasesScheduled = false;
+  function batchedPhase(region: Region): Promise<unknown> {
+    const market = region.toUpperCase();
+    return new Promise((resolve, reject) => {
+      pendingPhases.push({ market, resolve, reject });
+      if (!phasesScheduled) {
+        phasesScheduled = true;
+        queueMicrotask(flushPhases);
+      }
+    });
+  }
+  function flushPhases() {
+    phasesScheduled = false;
+    const batch = pendingPhases.splice(0);
+    const markets = batch.map(item => item.market).join(",");
+    limiter.run(0, () => py("trading_calendar.py", ["phases", markets], 10_000)).then(
+      map => {
+        if (!map || typeof map !== "object" || Array.isArray(map) || "error" in map) {
+          throw new Error("交易阶段暂不可用");
+        }
+        const record = map as Record<string, unknown>;
+        for (const item of batch) {
+          const value = record[item.market] as Record<string, unknown> | undefined;
+          if (!value || typeof value !== "object" || value.error) item.reject(new Error("交易阶段暂不可用"));
+          else item.resolve(value);
+        }
+      },
+    ).catch(error => batch.forEach(item => item.reject(error)));
+  }
+
   function jobs(symbols: string[]): Job[] {
     const list: Job[] = [];
     for (const region of REGIONS) {
       list.push({
-        key: `phase:${region}`, kind: "phase", region, priority: 0,
-        run: async () => {
-          const value = await py("trading_calendar.py", ["phase", region.toUpperCase()], 10_000) as Record<string, unknown>;
-          if (!value || typeof value !== "object" || value.error) throw new Error("交易阶段暂不可用");
-          return value;
-        },
+        key: `phase:${region}`, kind: "phase", region, priority: 0, batched: true,
+        run: () => batchedPhase(region),
       });
     }
     for (const symbol of symbols) list.push(quoteJob(symbol, 1));
@@ -482,8 +511,32 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
     return task;
   }
 
+  const assetCache = new Map<string, { ino: bigint; mtimeNs: bigint; size: bigint; body: Buffer; etag: string }>();
+  let watchlistCache: { ino: bigint; mtimeNs: bigint; size: bigint; symbols: string[] } | null = null;
+  function cachedWatchlist(): string[] {
+    let st;
+    try {
+      st = statSync(watchlistFile, { bigint: true });
+    } catch (error) {
+      watchlistCache = null;
+      if ((error as { code?: string }).code === "ENOENT") return [];
+      throw new Error("无法读取自选股文件");
+    }
+    if (watchlistCache && watchlistCache.ino === st.ino && watchlistCache.mtimeNs === st.mtimeNs && watchlistCache.size === st.size) {
+      return watchlistCache.symbols;
+    }
+    try {
+      const symbols = readWatchlist(watchlistFile);
+      watchlistCache = { ino: st.ino, mtimeNs: st.mtimeNs, size: st.size, symbols };
+      return symbols;
+    } catch (error) {
+      watchlistCache = null;
+      throw error;
+    }
+  }
+
   function currentSymbols(): string[] {
-    try { return readWatchlist(watchlistFile); } catch { return []; }
+    try { return cachedWatchlist(); } catch { return []; }
   }
 
   /** Start every due job; resolves when the jobs started by this tick finish. */
@@ -548,7 +601,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
   function snapshot(region: Region) {
     lastSeen = Date.now();
     viewedRegion = region;
-    const symbols = readWatchlist(watchlistFile);
+    const symbols = cachedWatchlist();
     kick();
     void checkLatest();
     return {
@@ -616,11 +669,12 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         return sendJson(res, 202, { ok: true, pending: limiter.queued });
       }
       if (rest === "/api/watchlist") {
-        if (req.method === "GET") return sendJson(res, 200, { symbols: readWatchlist(watchlistFile) });
+        if (req.method === "GET") return sendJson(res, 200, { symbols: cachedWatchlist() });
         if (req.method === "POST") {
           const body = await readJson(req);
           if (!body?.op) throw new HttpError(400, "必须指定 add 或 remove 操作");
           const saved = await updateWatchlist(watchlistFile, body.op, body.symbols);
+          watchlistCache = null;
           kick();
           return sendJson(res, 200, { symbols: saved });
         }
@@ -653,19 +707,32 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
       const asset = STATIC_FILES.get(rest as "/" | "/app.js" | "/style.css");
       if (!asset) return sendJson(res, 404, { error: "Not found" });
       const [file, contentType] = asset;
-      let body: Buffer;
+      const assetPath = join(webDir, file);
+      let entry = assetCache.get(file);
       try {
-        body = readFileSync(join(webDir, file));
+        const st = statSync(assetPath, { bigint: true });
+        if (!entry || entry.ino !== st.ino || entry.mtimeNs !== st.mtimeNs || entry.size !== st.size) {
+          const body = readFileSync(assetPath);
+          entry = { ino: st.ino, mtimeNs: st.mtimeNs, size: st.size, body, etag: `"${st.ino}-${st.mtimeNs}-${st.size}"` };
+          assetCache.set(file, entry);
+        }
       } catch {
+        assetCache.delete(file);
         return sendJson(res, 404, { error: "Not found" });
+      }
+      if (req.headers["if-none-match"] === entry.etag) {
+        res.writeHead(304, { etag: entry.etag, "cache-control": "no-cache" });
+        res.end();
+        return;
       }
       res.writeHead(200, {
         "content-type": contentType,
-        "content-length": body.length,
+        "content-length": entry.body.length,
+        etag: entry.etag,
         "cache-control": "no-cache",
         "x-content-type-options": "nosniff",
       });
-      res.end(req.method === "HEAD" ? undefined : body);
+      res.end(req.method === "HEAD" ? undefined : entry.body);
     } catch (error) {
       if (error instanceof HttpError) return sendJson(res, error.status, { error: error.message });
       const message = error instanceof Error && !/[/\\]/.test(error.message) ? error.message : "仪表盘服务暂时不可用";

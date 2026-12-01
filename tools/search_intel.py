@@ -3,16 +3,19 @@
 
 import argparse
 import contextlib
+import contextvars
 import json
 import os
 import re
 import sys
+import threading
 import time as _time
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _subproc import error_message, scrub_secrets, utf8_stdio
+from _subproc import error_message, http_get, http_post, scrub_secrets, utf8_stdio
 
 _SEARCH_STATE = ContextVar("search_budget", default=None)
 
@@ -23,6 +26,7 @@ def _search_budget(seconds):
     state = {
         "deadline": min(_time.monotonic() + seconds, parent["deadline"] if parent else float("inf")),
         "failed": parent["failed"] if parent else {},
+        "lock": parent["lock"] if parent else threading.Lock(),
     }
     token = _SEARCH_STATE.set(state)
     try:
@@ -66,9 +70,7 @@ def _tavily_search(query: str, max_results: int = 5) -> list[dict]:
     api_key = os.environ.get("TAVILY_API_KEY")
     if not api_key:
         return []
-    import requests
-
-    resp = requests.post(
+    resp = http_post(
         "https://api.tavily.com/search",
         json={
             "api_key": api_key,
@@ -96,9 +98,7 @@ def _brave_search(query: str, count: int = 5) -> list[dict]:
     api_key = os.environ.get("BRAVE_API_KEY")
     if not api_key:
         return []
-    import requests
-
-    resp = requests.get(
+    resp = http_get(
         "https://api.search.brave.com/res/v1/web/search",
         headers={"X-Subscription-Token": api_key, "Accept": "application/json"},
         params={"q": query, "count": count},
@@ -122,9 +122,7 @@ def _serpapi_search(query: str, num: int = 5) -> list[dict]:
     api_key = os.environ.get("SERPAPI_KEY")
     if not api_key:
         return []
-    import requests
-
-    resp = requests.get(
+    resp = http_get(
         "https://serpapi.com/search",
         params={
             "api_key": api_key,
@@ -152,9 +150,7 @@ def _bocha_search(query: str, max_results: int = 5) -> list[dict]:
     api_key = os.environ.get("BOCHA_API_KEY")
     if not api_key:
         return []
-    import requests
-
-    resp = requests.post(
+    resp = http_post(
         "https://api.bochaai.com/v1/web-search",
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
         json={"query": query, "count": max_results},
@@ -189,14 +185,13 @@ def _searxng_search(query: str, max_results: int = 5) -> list[dict]:
     base_urls = [u.strip().rstrip("/") for u in os.environ.get("SEARXNG_BASE_URLS", "").split(",") if u.strip()]
     if not base_urls:
         return []
-    import requests
 
     last_error = None
     last_exception = None
     responded = False
     for base in base_urls:
         try:
-            resp = requests.get(
+            resp = http_get(
                 f"{base}/search",
                 params={"q": query, "format": "json"},
                 headers={"Accept": "application/json"},
@@ -244,8 +239,10 @@ def search_news(query: str, max_results: int = 10, budget_seconds: int = 45) -> 
             ("searxng", _searxng_search),
         ]:
             engines_tried.append(name)
-            if name in state["failed"]:
-                engines_errors[name] = state["failed"][name]
+            with state["lock"]:
+                failed_reason = state["failed"].get(name)
+            if failed_reason is not None:
+                engines_errors[name] = failed_reason
                 continue
             if _time.monotonic() >= state["deadline"]:
                 engines_errors[name] = "Search time budget exhausted"
@@ -255,7 +252,8 @@ def search_news(query: str, max_results: int = 10, budget_seconds: int = 45) -> 
             except Exception as e:
                 engines_errors[name] = scrub_secrets(str(e))
                 if _unavailable(e):
-                    state["failed"][name] = engines_errors[name]
+                    with state["lock"]:
+                        state["failed"][name] = engines_errors[name]
                 continue
             if items:
                 engines_available.append(name)
@@ -308,11 +306,22 @@ def search_comprehensive(symbol: str, name: str = None) -> dict:
 
     results = {}
     engines_errors = {}
+    items = list(dimensions.items())
     with _search_budget(90):
-        for dim, query in dimensions.items():
-            data = search_news(query, max_results=3)
-            results[dim] = data.get("results", [])
-            engines_errors.update(data.get("engines_errors") or {})
+        # Probe the first dimension first so unavailable engines (401/403/429/5xx) are
+        # short-circuited before fanning out the remaining dimensions concurrently.
+        first_dim, first_query = items[0]
+        first_data = search_news(first_query, max_results=3)
+        results[first_dim] = first_data.get("results", [])
+        engines_errors.update(first_data.get("engines_errors") or {})
+
+        rest = items[1:]
+        with ThreadPoolExecutor(max_workers=len(rest)) as pool:
+            futures = {dim: pool.submit(contextvars.copy_context().run, search_news, query, 3) for dim, query in rest}
+            for dim, future in futures.items():
+                data = future.result()
+                results[dim] = data.get("results", [])
+                engines_errors.update(data.get("engines_errors") or {})
 
     return {"symbol": symbol, "name": label, "dimensions": results, "engines_errors": engines_errors}
 
@@ -323,9 +332,7 @@ def search_comprehensive(symbol: str, name: str = None) -> dict:
 def _eastmoney_guba_heat(symbol: str) -> dict:
     """东方财富股吧热度 (public API, no auth)."""
     try:
-        import requests
-
-        resp = requests.get(
+        resp = http_get(
             "https://guba.eastmoney.com/interface/GetData.aspx",
             params={"path": "newtopic/api", "type": "gethot", "code": symbol},
             headers={"Referer": "https://guba.eastmoney.com/"},
@@ -352,11 +359,9 @@ def _eastmoney_guba_heat(symbol: str) -> dict:
 def _xueqiu_heat(symbol: str) -> dict:
     """雪球讨论热度 (public API)."""
     try:
-        import requests
-
         xq_symbol = f"SH{symbol}" if symbol.startswith(("6", "9", "5")) else f"SZ{symbol}"
 
-        resp = requests.get(
+        resp = http_get(
             "https://stock.xueqiu.com/v5/stock/hot_stock/info.json",
             params={"symbol": xq_symbol},
             headers={"User-Agent": "Mozilla/5.0", "Cookie": "xq_a_token=placeholder"},
@@ -394,11 +399,13 @@ def get_social_sentiment(symbol: str) -> dict:
         market = "US"
 
     if market == "A":
-        guba = _eastmoney_guba_heat(symbol)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            guba_f = pool.submit(_eastmoney_guba_heat, symbol)
+            xueqiu_f = pool.submit(_xueqiu_heat, symbol)
+            guba = guba_f.result()
+            xueqiu = xueqiu_f.result()
         if guba:
             result["sources"]["eastmoney_guba"] = guba
-
-        xueqiu = _xueqiu_heat(symbol)
         if xueqiu:
             result["sources"]["xueqiu"] = xueqiu
     else:
@@ -406,17 +413,24 @@ def get_social_sentiment(symbol: str) -> dict:
         api_key = os.environ.get("SENTIMENT_API_KEY")
 
         try:
-            import requests
+            import requests  # noqa: F401 — verify requests is installed before fanning out
 
             headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+            sources = ["reddit", "twitter", "polymarket"]
 
-            for source in ["reddit", "twitter", "polymarket"]:
+            def fetch_source(source: str):
                 try:
-                    resp = requests.get(f"{api_url}/sentiment/{source}/{symbol}", headers=headers, timeout=10)
-                    if resp.ok:
-                        result["sources"][source] = resp.json()
+                    resp = http_get(f"{api_url}/sentiment/{source}/{symbol}", headers=headers, timeout=10)
+                    return resp.json() if resp.ok else None
                 except Exception:
-                    pass
+                    return None
+
+            with ThreadPoolExecutor(max_workers=len(sources)) as pool:
+                futures = {s: pool.submit(fetch_source, s) for s in sources}
+                for source, future in futures.items():
+                    data = future.result()
+                    if data is not None:
+                        result["sources"][source] = data
         except ImportError:
             result["error"] = "requests library not available"
 
@@ -447,17 +461,24 @@ def get_trending_sentiment() -> dict:
     result = {"trending": {}, "fetched_at": None}
 
     try:
-        import requests
+        import requests  # noqa: F401 — verify requests is installed before fanning out
 
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        sources = ["reddit", "twitter", "polymarket"]
 
-        for source in ["reddit", "twitter", "polymarket"]:
+        def fetch_source(source: str):
             try:
-                resp = requests.get(f"{api_url}/trending/{source}", headers=headers, timeout=10)
-                if resp.ok:
-                    result["trending"][source] = resp.json()
+                resp = http_get(f"{api_url}/trending/{source}", headers=headers, timeout=10)
+                return resp.json() if resp.ok else None
             except Exception:
-                pass
+                return None
+
+        with ThreadPoolExecutor(max_workers=len(sources)) as pool:
+            futures = {s: pool.submit(fetch_source, s) for s in sources}
+            for source, future in futures.items():
+                data = future.result()
+                if data is not None:
+                    result["trending"][source] = data
     except ImportError:
         result["error"] = "requests library not available"
 

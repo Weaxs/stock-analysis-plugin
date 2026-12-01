@@ -810,16 +810,23 @@ def calc_resonance(summaries: list) -> dict:
 
 
 def analyze_multi(symbol: str, period: str, count: int, periods: list) -> dict:
-    """analyze() across several periods: top level stays `period`, with a multi_period block added."""
-    result = analyze(symbol, period, count)
+    """analyze() across several periods concurrently: top level stays `period`, with a multi_period block added."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    targets = list(dict.fromkeys([period, *periods]))
+    if len(targets) > 1:
+        with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+            futures = {p: pool.submit(analyze, symbol, p, count) for p in targets}
+            results = {p: future.result() for p, future in futures.items()}
+    else:
+        results = {period: analyze(symbol, period, count)}
+    result = results[period]
     if "error" in result:
         return result
-    # periods is dupe-free (parse_periods_arg rejects repeats); only the main
-    # period can collide, so reuse it directly instead of a results dict.
-    summaries = []
-    for p in periods:
-        r = result if p == period else analyze(symbol, p, count)
-        summaries.append({"period": p, "error": r["error"]} if "error" in r else _period_summary(r))
+    summaries = [
+        {"period": p, "error": results[p]["error"]} if "error" in results[p] else _period_summary(results[p])
+        for p in periods
+    ]
     result["multi_period"] = {"periods": summaries, "resonance": calc_resonance(summaries)}
     return result
 
