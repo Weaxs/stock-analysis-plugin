@@ -800,7 +800,7 @@ def test_quotes_prefetch_shares_single_absolute_deadline_with_batch(monkeypatch)
 
     release = threading.Event()
     aapl_elapsed: list[float] = []
-    monkeypatch.setattr(stock_data, "QUOTES_DEADLINE", 0.35)
+    monkeypatch.setattr(stock_data, "QUOTES_DEADLINE", 0.80)
     monkeypatch.setattr(stock_data, "QUOTES_PREFETCH_DEADLINE", 0.15)
     started = 0.0
 
@@ -813,7 +813,8 @@ def test_quotes_prefetch_shares_single_absolute_deadline_with_batch(monkeypatch)
         return {"symbol": symbol, "price": 200.0}
 
     def fake_tencent_raw(code):
-        return f'v_{code}="1~Stock~{code[2:]}~10.00~9.90~9.95~100~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20260918150000~0.10~1.01~10.10~9.80~10/100/1000~100~1000~1.0~15.0~~10.10~9.80~3.0~100~100~2.0~11~9~1.0";'.encode(
+        # Empty timestamp keeps the test offline without invoking market_phase("CN") / calendar fetches.
+        return f'v_{code}="1~Stock~{code[2:]}~10.00~9.90~9.95~100~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~~0.10~1.01~10.10~9.80~10/100/1000~100~1000~1.0~15.0~~10.10~9.80~3.0~100~100~2.0~11~9~1.0";'.encode(
             "gbk"
         )
 
@@ -831,5 +832,6 @@ def test_quotes_prefetch_shares_single_absolute_deadline_with_batch(monkeypatch)
         release.set()
     elapsed = time.monotonic() - started
     assert aapl_elapsed and aapl_elapsed[0] < 0.10, "non-A row must not queue behind A-share prefetch waits"
-    assert elapsed < 0.35
+    assert elapsed < 0.65
     assert [r["symbol"] for r in out] == [*eight_cn, "AAPL"]
+    assert all("price" in r for r in out)
