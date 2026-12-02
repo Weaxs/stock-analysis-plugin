@@ -799,27 +799,34 @@ def test_quotes_prefetch_shares_single_absolute_deadline_with_batch(monkeypatch)
     from tools import stock_data
 
     release = threading.Event()
-    monkeypatch.setattr(stock_data, "QUOTES_DEADLINE", 0.25)
-    monkeypatch.setattr(stock_data, "QUOTES_PREFETCH_DEADLINE", 0.08)
+    aapl_elapsed: list[float] = []
+    monkeypatch.setattr(stock_data, "QUOTES_DEADLINE", 0.35)
+    monkeypatch.setattr(stock_data, "QUOTES_PREFETCH_DEADLINE", 0.15)
+    started = 0.0
 
     def slow_prefetch(codes):
         release.wait(2.0)
         return {}
 
-    def fake_batch(symbols_arg, one, label, *, deadline=None):
-        assert deadline is not None
-        # Remaining budget must be strictly less than a fresh QUOTES_DEADLINE because prefetch already elapsed.
-        remaining = deadline - time.monotonic()
-        assert 0 < remaining <= 0.20
-        return [{"symbol": s.strip(), "price": 1.0} for s in symbols_arg.split(",")]
+    def fake_quote_yf(symbol, **_kwargs):
+        aapl_elapsed.append(time.monotonic() - started)
+        return {"symbol": symbol, "price": 200.0}
+
+    def fake_tencent_raw(code):
+        return f'v_{code}="1~Stock~{code[2:]}~10.00~9.90~9.95~100~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~20260918150000~0.10~1.01~10.10~9.80~10/100/1000~100~1000~1.0~15.0~~10.10~9.80~3.0~100~100~2.0~11~9~1.0";'.encode(
+            "gbk"
+        )
 
     monkeypatch.setattr(stock_data, "_tencent_batch_fields", slow_prefetch)
-    monkeypatch.setattr(stock_data, "_batch", fake_batch)
+    monkeypatch.setattr(stock_data, "_tencent_raw", fake_tencent_raw)
+    monkeypatch.setattr(stock_data, "quote_yf", fake_quote_yf)
+    monkeypatch.setattr(stock_data, "_quote_stale_marker", lambda market, *a, **kw: None)
     started = time.monotonic()
     try:
-        out = stock_data.cmd_quotes(Namespace(symbols="600519,000001"))
+        out = stock_data.cmd_quotes(Namespace(symbols="600519,000001,AAPL"))
     finally:
         release.set()
     elapsed = time.monotonic() - started
-    assert elapsed < 0.25
-    assert [r["symbol"] for r in out] == ["600519", "000001"]
+    assert aapl_elapsed and aapl_elapsed[0] < 0.10, "non-A row must not wait on A-share Tencent prefetch"
+    assert elapsed < 0.35
+    assert [r["symbol"] for r in out] == ["600519", "000001", "AAPL"]

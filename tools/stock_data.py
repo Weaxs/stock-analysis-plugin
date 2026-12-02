@@ -388,15 +388,19 @@ def _tencent_raw(codes: str) -> bytes:
     return resp.content
 
 
-_TENCENT_PREFETCH: contextvars.ContextVar[dict[str, list[str]] | None] = contextvars.ContextVar(
+_TENCENT_PREFETCH: contextvars.ContextVar[tuple[frozenset[str], object] | None] = contextvars.ContextVar(
     "tencent_prefetch", default=None
 )
 
 
 def _tencent_fields(code: str) -> list:
-    prefetched = _TENCENT_PREFETCH.get()
-    if prefetched is not None and code in prefetched:
-        return list(prefetched[code])
+    prefetch = _TENCENT_PREFETCH.get()
+    if prefetch is not None:
+        codes, resolve = prefetch
+        if code in codes:
+            prefetched = resolve()
+            if prefetched is not None and code in prefetched:
+                return list(prefetched[code])
     body = _tencent_raw(code)
     if _A_PREFIXED_RE.fullmatch(code) and body.strip() == b'v_pv_none_match="1";':
         raise _QuoteMissing(f"tencent returned no quote for {code}")
@@ -1473,7 +1477,7 @@ _DEFAULT_QUOTE_TENCENT = _quote_tencent
 def cmd_quotes(args):
     watchlist = getattr(args, "watchlist", False)
     deadline = time.monotonic() + QUOTES_DEADLINE
-    prefetched = None
+    prefetch_handle = None
     if cmd_quote is _DEFAULT_CMD_QUOTE and _quote_tencent is _DEFAULT_QUOTE_TENCENT:
         symbols = [symbol.strip() for symbol in args.symbols.split(",") if symbol.strip()]
         if 0 < len(symbols) <= QUOTES_MAX:
@@ -1486,19 +1490,26 @@ def cmd_quotes(args):
             )
             if len(a_codes) >= 2:
                 box: list = []
+                done = threading.Event()
+                prefetch_deadline = min(deadline, time.monotonic() + QUOTES_PREFETCH_DEADLINE)
 
                 def _run_prefetch():
-                    with contextlib.suppress(Exception):
-                        box.append(_tencent_batch_fields(a_codes))
+                    try:
+                        with contextlib.suppress(Exception):
+                            box.append(_tencent_batch_fields(a_codes))
+                    finally:
+                        done.set()
 
-                prefetch_budget = min(QUOTES_PREFETCH_DEADLINE, max(0.0, deadline - time.monotonic()))
-                if prefetch_budget > 0:
-                    prefetch_thread = threading.Thread(target=_run_prefetch, daemon=True)
-                    prefetch_thread.start()
-                    prefetch_thread.join(prefetch_budget)
-                    if box:
-                        prefetched = box[0]
-    token = _TENCENT_PREFETCH.set(prefetched)
+                def _resolve_prefetch():
+                    remaining = prefetch_deadline - time.monotonic()
+                    if remaining > 0:
+                        done.wait(remaining)
+                    return box[0] if box else None
+
+                # Start prefetch asynchronously so non-A rows begin immediately without waiting on Tencent.
+                threading.Thread(target=_run_prefetch, daemon=True).start()
+                prefetch_handle = (frozenset(a_codes), _resolve_prefetch)
+    token = _TENCENT_PREFETCH.set(prefetch_handle)
     try:
         return _batch(
             args.symbols,

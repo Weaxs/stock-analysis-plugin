@@ -430,24 +430,18 @@ def get_social_sentiment(symbol: str) -> dict:
         api_key = os.environ.get("SENTIMENT_API_KEY")
 
         try:
-            import requests  # noqa: F401 — verify requests is installed before fanning out
+            import requests  # noqa: F401 — verify requests is installed before querying
 
             headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-            sources = ["reddit", "twitter", "polymarket"]
-
-            def fetch_source(source: str):
+            # Query the single configured sentiment endpoint serially over the pooled Keep-Alive
+            # session to reuse TCP/TLS without bursting against one bearer credential.
+            for source in ["reddit", "twitter", "polymarket"]:
                 try:
                     resp = http_get(f"{api_url}/sentiment/{source}/{symbol}", headers=headers, timeout=10)
-                    return resp.json() if resp.ok else None
+                    if resp.ok:
+                        result["sources"][source] = resp.json()
                 except Exception:
-                    return None
-
-            with ThreadPoolExecutor(max_workers=len(sources)) as pool:
-                futures = {s: pool.submit(fetch_source, s) for s in sources}
-                for source, future in futures.items():
-                    data = future.result()
-                    if data is not None:
-                        result["sources"][source] = data
+                    continue
         except ImportError:
             result["error"] = "requests library not available"
 
@@ -478,24 +472,18 @@ def get_trending_sentiment() -> dict:
     result = {"trending": {}, "fetched_at": None}
 
     try:
-        import requests  # noqa: F401 — verify requests is installed before fanning out
+        import requests  # noqa: F401 — verify requests is installed before querying
 
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-        sources = ["reddit", "twitter", "polymarket"]
-
-        def fetch_source(source: str):
+        # Query the single configured trending endpoint serially over the pooled Keep-Alive
+        # session to reuse TCP/TLS without bursting against one bearer credential.
+        for source in ["reddit", "twitter", "polymarket"]:
             try:
                 resp = http_get(f"{api_url}/trending/{source}", headers=headers, timeout=10)
-                return resp.json() if resp.ok else None
+                if resp.ok:
+                    result["trending"][source] = resp.json()
             except Exception:
-                return None
-
-        with ThreadPoolExecutor(max_workers=len(sources)) as pool:
-            futures = {s: pool.submit(fetch_source, s) for s in sources}
-            for source, future in futures.items():
-                data = future.result()
-                if data is not None:
-                    result["trending"][source] = data
+                continue
     except ImportError:
         result["error"] = "requests library not available"
 
