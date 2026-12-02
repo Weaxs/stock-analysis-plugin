@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -494,23 +494,31 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
     return task;
   }
 
-  const assetCache = new Map<string, { ino: bigint; mtimeNs: bigint; size: bigint; body: Buffer; etag: string }>();
-  let watchlistCache: { ino: bigint; mtimeNs: bigint; size: bigint; symbols: string[] } | null = null;
+  const assetCache = new Map<string, { ino: bigint; mtimeNs: bigint; ctimeNs: bigint; size: bigint; mode: bigint; body: Buffer; etag: string }>();
+  let watchlistCache: { ino: bigint; mtimeNs: bigint; ctimeNs: bigint; size: bigint; mode: bigint; symbols: string[] } | null = null;
   function cachedWatchlist(): string[] {
     let st;
     try {
+      accessSync(watchlistFile, constants.R_OK);
       st = statSync(watchlistFile, { bigint: true });
     } catch (error) {
       watchlistCache = null;
       if ((error as { code?: string }).code === "ENOENT") return [];
       throw new Error("无法读取自选股文件");
     }
-    if (watchlistCache && watchlistCache.ino === st.ino && watchlistCache.mtimeNs === st.mtimeNs && watchlistCache.size === st.size) {
+    if (
+      watchlistCache &&
+      watchlistCache.ino === st.ino &&
+      watchlistCache.mtimeNs === st.mtimeNs &&
+      watchlistCache.ctimeNs === st.ctimeNs &&
+      watchlistCache.size === st.size &&
+      watchlistCache.mode === st.mode
+    ) {
       return watchlistCache.symbols;
     }
     try {
       const symbols = readWatchlist(watchlistFile);
-      watchlistCache = { ino: st.ino, mtimeNs: st.mtimeNs, size: st.size, symbols };
+      watchlistCache = { ino: st.ino, mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs, size: st.size, mode: st.mode, symbols };
       return symbols;
     } catch (error) {
       watchlistCache = null;
@@ -702,11 +710,19 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
       const assetPath = join(webDir, file);
       let entry = assetCache.get(file);
       try {
+        accessSync(assetPath, constants.R_OK);
         const st = statSync(assetPath, { bigint: true });
-        if (!entry || entry.ino !== st.ino || entry.mtimeNs !== st.mtimeNs || entry.size !== st.size) {
+        if (
+          !entry ||
+          entry.ino !== st.ino ||
+          entry.mtimeNs !== st.mtimeNs ||
+          entry.ctimeNs !== st.ctimeNs ||
+          entry.size !== st.size ||
+          entry.mode !== st.mode
+        ) {
           const body = readFileSync(assetPath);
           const etag = `"${createHash("sha256").update(body).digest("base64url").slice(0, 16)}"`;
-          entry = { ino: st.ino, mtimeNs: st.mtimeNs, size: st.size, body, etag };
+          entry = { ino: st.ino, mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs, size: st.size, mode: st.mode, body, etag };
           assetCache.set(file, entry);
         }
       } catch {

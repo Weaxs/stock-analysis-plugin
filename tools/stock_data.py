@@ -1440,7 +1440,7 @@ QUOTES_PREFETCH_DEADLINE = 8  # Bound prefetch inside the same total deadline so
 QUOTES_MAX = 40
 
 
-def _batch(symbols_arg: str, one, label: str, *, deadline: float | None = None) -> list | dict:
+def _batch(symbols_arg: str, one, label: str, *, deadline: float | None = None, before_slot=None) -> list | dict:
     """Run `one(symbol)` for several symbols in one process for the dsh dashboard; rows follow input order,
     a failure or a row still running at the deadline stays per row."""
     symbols = [symbol.strip() for symbol in symbols_arg.split(",") if symbol.strip()]
@@ -1450,6 +1450,8 @@ def _batch(symbols_arg: str, one, label: str, *, deadline: float | None = None) 
     workers = threading.BoundedSemaphore(8)
 
     def run(index, symbol):
+        if before_slot is not None:
+            before_slot(symbol)
         with workers:
             try:
                 rows[index] = one(symbol)
@@ -1478,16 +1480,16 @@ def cmd_quotes(args):
     watchlist = getattr(args, "watchlist", False)
     deadline = time.monotonic() + QUOTES_DEADLINE
     prefetch_handle = None
+    before_slot = None
     if cmd_quote is _DEFAULT_CMD_QUOTE and _quote_tencent is _DEFAULT_QUOTE_TENCENT:
         symbols = [symbol.strip() for symbol in args.symbols.split(",") if symbol.strip()]
         if 0 < len(symbols) <= QUOTES_MAX:
-            a_codes = list(
-                dict.fromkeys(
-                    _cn_code(symbol)
-                    for symbol in symbols
-                    if not re.fullmatch(r"TIAA\d{6}", symbol, re.IGNORECASE) and detect_market(symbol) == "A"
-                )
-            )
+            a_symbols = {
+                symbol
+                for symbol in symbols
+                if not re.fullmatch(r"TIAA\d{6}", symbol, re.IGNORECASE) and detect_market(symbol) == "A"
+            }
+            a_codes = list(dict.fromkeys(_cn_code(symbol) for symbol in symbols if symbol in a_symbols))
             if len(a_codes) >= 2:
                 box: list = []
                 done = threading.Event()
@@ -1506,9 +1508,11 @@ def cmd_quotes(args):
                         done.wait(remaining)
                     return box[0] if box else None
 
-                # Start prefetch asynchronously so non-A rows begin immediately without waiting on Tencent.
+                # Start prefetch asynchronously and wait before acquiring worker slots so non-A rows
+                # never queue behind waiting A-share threads even when 8+ A-share symbols precede them.
                 threading.Thread(target=_run_prefetch, daemon=True).start()
                 prefetch_handle = (frozenset(a_codes), _resolve_prefetch)
+                before_slot = lambda symbol: _resolve_prefetch() if symbol in a_symbols else None  # noqa: E731
     token = _TENCENT_PREFETCH.set(prefetch_handle)
     try:
         return _batch(
@@ -1516,6 +1520,7 @@ def cmd_quotes(args):
             lambda symbol: cmd_quote(argparse.Namespace(symbol=symbol, watchlist=watchlist)),
             "quote",
             deadline=deadline,
+            before_slot=before_slot,
         )
     finally:
         _TENCENT_PREFETCH.reset(token)

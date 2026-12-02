@@ -821,12 +821,15 @@ def test_quotes_prefetch_shares_single_absolute_deadline_with_batch(monkeypatch)
     monkeypatch.setattr(stock_data, "_tencent_raw", fake_tencent_raw)
     monkeypatch.setattr(stock_data, "quote_yf", fake_quote_yf)
     monkeypatch.setattr(stock_data, "_quote_stale_marker", lambda market, *a, **kw: None)
+    # 8 A-share symbols precede AAPL (matching the 8-worker semaphore) so holding slots while waiting
+    # on prefetch would otherwise starve AAPL until QUOTES_PREFETCH_DEADLINE expires.
+    eight_cn = ["600519", "600036", "601318", "600900", "000001", "000858", "300750", "002594"]
     started = time.monotonic()
     try:
-        out = stock_data.cmd_quotes(Namespace(symbols="600519,000001,AAPL"))
+        out = stock_data.cmd_quotes(Namespace(symbols=",".join([*eight_cn, "AAPL"])))
     finally:
         release.set()
     elapsed = time.monotonic() - started
-    assert aapl_elapsed and aapl_elapsed[0] < 0.10, "non-A row must not wait on A-share Tencent prefetch"
+    assert aapl_elapsed and aapl_elapsed[0] < 0.10, "non-A row must not queue behind A-share prefetch waits"
     assert elapsed < 0.35
-    assert [r["symbol"] for r in out] == ["600519", "000001", "AAPL"]
+    assert [r["symbol"] for r in out] == [*eight_cn, "AAPL"]
