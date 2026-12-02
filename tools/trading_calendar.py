@@ -4,12 +4,15 @@
 import argparse
 import json
 import sys
+import threading
+import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _cache import DAY, cached
+import _cache
+from _cache import DAY, WEEK, cached
 from _subproc import error_message, socket_timeout, utf8_stdio
 
 # Supported markets. argparse uses type=str.upper so lowercase input is accepted too.
@@ -70,13 +73,58 @@ def cn_trade_dates(year: int) -> set[str]:
     return _CN_TRADE_DATES.get((stamp, year), set())
 
 
-def _is_exchange_trading_day(exchange_code: str, date_str: str) -> bool:
-    import exchange_calendars as xcals
-    import pandas as pd
+_EXCHANGE_SESSIONS: dict[tuple[str, str, str, int], tuple[float, tuple[str, str, set[str]]]] = {}
+_MARKET_SESSIONS: dict[tuple[str, str, str], tuple[float, tuple[ZoneInfo, list[tuple[str, str]]]]] = {}
+_XCALS_VERSION: str | None = None
 
-    cal = xcals.get_calendar(exchange_code)
-    d = pd.Timestamp(date_str)
-    return cal.is_session(d)
+
+def _xcals_version() -> str:
+    """Installed exchange-calendars version from dist metadata without importing pandas/xcals."""
+    global _XCALS_VERSION
+    if _XCALS_VERSION is None:
+        from importlib.metadata import PackageNotFoundError, version
+
+        try:
+            _XCALS_VERSION = version("exchange-calendars")
+        except PackageNotFoundError:
+            _XCALS_VERSION = "missing"
+    return _XCALS_VERSION
+
+
+def _is_exchange_trading_day(exchange_code: str, date_str: str) -> bool:
+    parsed = datetime.strptime(date_str, "%Y-%m-%d")
+    date_str = parsed.strftime("%Y-%m-%d")
+    year = parsed.year
+    ver = _xcals_version()
+    cache_key = (str(_cache.CACHE_DIR), ver, exchange_code, year)
+    now = time.monotonic()
+    cached_memo = _EXCHANGE_SESSIONS.get(cache_key)
+    if cached_memo is not None and now < cached_memo[0]:
+        memo = cached_memo[1]
+    else:
+
+        def fetch():
+            import exchange_calendars as xcals
+
+            cal = xcals.get_calendar(exchange_code)
+            first = cal.first_session.date().isoformat()
+            last = cal.last_session.date().isoformat()
+            start = max(f"{year}-01-01", first)
+            end = min(f"{year}-12-31", last)
+            if start > end:
+                raise ValueError(f"{date_str} outside {exchange_code} bounds [{first}, {last}]")
+            sessions = [d.date().isoformat() for d in cal.sessions_in_range(start, end)]
+            return {"first": first, "last": last, "sessions": sessions, "fetched_at": time.time()}
+
+        data = cached(f"exchange-sessions:v1:{ver}:{exchange_code}:{year}", WEEK, fetch)
+        memo = (data["first"], data["last"], set(data["sessions"]))
+        remaining = max(0.0, WEEK - max(0.0, time.time() - float(data.get("fetched_at", 0.0))))
+        if remaining > 0:
+            _EXCHANGE_SESSIONS[cache_key] = (now + remaining, memo)
+    first, last, sessions = memo
+    if date_str < first or date_str > last:
+        raise ValueError(f"{date_str} outside {exchange_code} bounds [{first}, {last}]")
+    return date_str in sessions
 
 
 # --------------- US holiday rules (fallback when exchange-calendars is unavailable) ---------------
@@ -152,6 +200,7 @@ def _us_holidays(year: int) -> set[tuple[int, int]]:
 def is_trading_day(market: str, date_str: str = None) -> dict:
     if date_str:
         d = datetime.strptime(date_str, "%Y-%m-%d")
+        date_str = d.strftime("%Y-%m-%d")
     else:
         d = market_now(market)
         date_str = d.strftime("%Y-%m-%d")
@@ -304,23 +353,38 @@ _PHASE_CALENDAR = {"CN": "XSHG", "HK": "XHKG", "US": "XNYS", "JP": "XTKS", "KR":
 def _market_sessions(market: str):
     """(tz, [("HH:MM", "HH:MM"), ...]) for the market's current regular sessions,
     read off the exchange calendar. Markets without a lunch break get one session."""
-    import exchange_calendars as xcals
+    ver = _xcals_version()
+    cache_key = (str(_cache.CACHE_DIR), ver, market)
+    now = time.monotonic()
+    cached_memo = _MARKET_SESSIONS.get(cache_key)
+    if cached_memo is not None and now < cached_memo[0]:
+        return cached_memo[1]
 
-    cal = xcals.get_calendar(_PHASE_CALENDAR[market])
-    open_t, close_t = cal.open_times[-1][1], cal.close_times[-1][1]
-    # break_start_times is None for never-broken calendars (XNYS), and its last
-    # entry carries None where the break was dropped (XKRX, 2000) — only a real
-    # time means lunch
-    breaks = cal.break_start_times
-    last_break = breaks[-1][1] if breaks else None
-    if last_break is not None:
-        sessions = [
-            (open_t.strftime("%H:%M"), last_break.strftime("%H:%M")),
-            (cal.break_end_times[-1][1].strftime("%H:%M"), close_t.strftime("%H:%M")),
-        ]
-    else:
-        sessions = [(open_t.strftime("%H:%M"), close_t.strftime("%H:%M"))]
-    return cal.tz, sessions
+    def fetch():
+        import exchange_calendars as xcals
+
+        cal = xcals.get_calendar(_PHASE_CALENDAR[market])
+        open_t, close_t = cal.open_times[-1][1], cal.close_times[-1][1]
+        # break_start_times is None for never-broken calendars (XNYS), and its last
+        # entry carries None where the break was dropped (XKRX, 2000) — only a real
+        # time means lunch
+        breaks = cal.break_start_times
+        last_break = breaks[-1][1] if breaks else None
+        if last_break is not None:
+            sessions = [
+                [open_t.strftime("%H:%M"), last_break.strftime("%H:%M")],
+                [cal.break_end_times[-1][1].strftime("%H:%M"), close_t.strftime("%H:%M")],
+            ]
+        else:
+            sessions = [[open_t.strftime("%H:%M"), close_t.strftime("%H:%M")]]
+        return {"tz": str(cal.tz), "sessions": sessions, "fetched_at": time.time()}
+
+    data = cached(f"market-sessions:v1:{ver}:{market}", WEEK, fetch)
+    memo = (ZoneInfo(data["tz"]), [tuple(pair) for pair in data["sessions"]])
+    remaining = max(0.0, WEEK - max(0.0, time.time() - float(data.get("fetched_at", 0.0))))
+    if remaining > 0:
+        _MARKET_SESSIONS[cache_key] = (now + remaining, memo)
+    return memo
 
 
 def market_phase(market: str, at: str = None) -> dict:
@@ -390,6 +454,40 @@ def cmd_phase(args):
     return market_phase(args.market, args.at)
 
 
+PHASES_DEADLINE = 7.0  # Stay below dsh/dashboard.ts's 10 s batch timeout so one slow market stays isolated.
+
+
+def cmd_phases(args):
+    raw = args.markets or ",".join(MARKETS)
+    markets = list(dict.fromkeys(m.strip().upper() for m in raw.split(",") if m.strip()))
+    if not markets:
+        return {"error": "No markets specified"}
+    unknown = [m for m in markets if m not in _PHASE_CALENDAR]
+    if unknown:
+        return {"error": f"Unknown market: {', '.join(unknown)}"}
+    if len(markets) == 1:
+        try:
+            return {markets[0]: market_phase(markets[0], args.at)}
+        except Exception as exc:
+            return {markets[0]: {"error": error_message(exc)}}
+    results = {m: {"error": "phase lookup timed out"} for m in markets}
+
+    def run(market: str):
+        try:
+            results[market] = market_phase(market, args.at)
+        except Exception as exc:
+            results[market] = {"error": error_message(exc)}
+
+    # Daemon threads: a slow cold calendar fetch cannot block or kill the other markets in the batch.
+    threads = [threading.Thread(target=run, args=(m,), daemon=True) for m in markets]
+    for thread in threads:
+        thread.start()
+    deadline = time.monotonic() + PHASES_DEADLINE
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    return dict(results)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Trading calendar")
     sub = parser.add_subparsers(dest="command")
@@ -412,14 +510,20 @@ def main():
     p_phase.add_argument("market", type=str.upper, choices=MARKETS)
     p_phase.add_argument("--at", default=None, help='Market-local time "YYYY-MM-DDTHH:MM:SS" (default: now)')
 
+    p_phases = sub.add_parser("phases", help="Batch trading phase query for multiple markets")
+    p_phases.add_argument("markets", nargs="?", default=",".join(MARKETS), help="Comma-separated markets")
+    p_phases.add_argument("--at", default=None, help='Market-local time "YYYY-MM-DDTHH:MM:SS" (default: now)')
+
     args = parser.parse_args()
     if not args.command:
         parser.print_help()
         sys.exit(1)
 
-    dispatch = {"check": cmd_check, "next": cmd_next, "prev": cmd_prev, "phase": cmd_phase}
+    dispatch = {"check": cmd_check, "next": cmd_next, "prev": cmd_prev, "phase": cmd_phase, "phases": cmd_phases}
     result = dispatch[args.command](args)
     print(json.dumps(result, ensure_ascii=False, default=str))
+    if isinstance(result, dict) and "error" in result:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

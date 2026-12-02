@@ -2383,3 +2383,39 @@ def test_symbol_based_cli_reuses_python_data_collection(command, make_kline_data
         assert result["events"][0]["windows"][0]["excess_return_pct"] == pytest.approx(0)
     else:
         assert len(result["datasets"][0]["folds"]) == 1
+
+
+def test_portfolio_correlation_constant_returns_on_common_subset_returns_none():
+    # A has exact 10% returns on Jan 1-4 and a large jump on Jan 5, so its full history
+    # passes float64 conditioning while the Jan 1-4 common subset has zero true variance.
+    code, result = invoke(
+        "portfolio",
+        {
+            "base_currency": "USD",
+            "cash": 0,
+            "positions": [{"symbol": s, "price": 100, "quantity": 1, "currency": "USD"} for s in ["A", "B"]],
+            "histories": [
+                {
+                    "symbol": "A",
+                    "prices": [
+                        {"date": "2026-01-01", "close": 1},
+                        {"date": "2026-01-02", "close": 1.1},
+                        {"date": "2026-01-03", "close": 1.21},
+                        {"date": "2026-01-04", "close": 1.331},
+                        {"date": "2026-01-05", "close": 2.662},
+                    ],
+                },
+                {
+                    "symbol": "B",
+                    "prices": [
+                        {"date": "2026-01-01", "close": 1},
+                        {"date": "2026-01-02", "close": 2},
+                        {"date": "2026-01-03", "close": 1},
+                        {"date": "2026-01-04", "close": 2},
+                    ],
+                },
+            ],
+        },
+    )
+    assert code == 0
+    assert result["correlations"][0]["correlation"] is None

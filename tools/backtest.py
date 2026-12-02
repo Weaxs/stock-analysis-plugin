@@ -312,22 +312,49 @@ def _condition_series(df: pd.DataFrame, cond: dict, cache: dict) -> tuple[np.nda
     return cache[cache_key], label
 
 
-def evaluate_conditions(df: pd.DataFrame, conditions: list, logic: str, idx: int, cache: dict) -> tuple[bool, str]:
-    results = []
-    reasons = []
-    for cond in conditions:
-        series, label = _condition_series(df, cond, cache)
-        op = cond["operator"]
-        val = _condition_value(cond)
-        hit = check_condition(series, op, val, idx)
-        results.append(hit)
-        if hit:
-            cur_val = round(float(series[idx]), 2)
-            reasons.append(f"{label} = {cur_val} {op} {val}")
+def _check_compiled(series: np.ndarray, operator: str, value: float, idx: int) -> bool:
+    if idx < 0 or idx >= len(series):
+        return False
+    cur = float(series[idx])
+    if operator == ">":
+        return cur > value
+    if operator == "<":
+        return cur < value
+    if operator == ">=":
+        return cur >= value
+    if operator == "<=":
+        return cur <= value
+    if operator == "==":
+        return abs(cur - value) < 1e-6
+    if idx == 0:
+        return False
+    prev = float(series[idx - 1])
+    if operator == "cross_above":
+        return prev <= value and cur > value
+    if operator == "cross_below":
+        return prev >= value and cur < value
+    return False
 
+
+def _evaluate_compiled(compiled: list, logic: str, idx: int) -> tuple[bool, str]:
+    if not compiled:
+        return logic == "all", ""
+    reasons = []
     if logic == "all":
-        return all(results), "; ".join(reasons)
-    return any(results), "; ".join(reasons)
+        for series, op, val, label in compiled:
+            if not _check_compiled(series, op, val, idx):
+                return False, ""
+            reasons.append(f"{label} = {round(float(series[idx]), 2)} {op} {val}")
+        return True, "; ".join(reasons)
+    for series, op, val, label in compiled:
+        if _check_compiled(series, op, val, idx):
+            reasons.append(f"{label} = {round(float(series[idx]), 2)} {op} {val}")
+    return bool(reasons), "; ".join(reasons)
+
+
+def evaluate_conditions(df: pd.DataFrame, conditions: list, logic: str, idx: int, cache: dict) -> tuple[bool, str]:
+    compiled = [(*_condition_series(df, cond, cache), cond["operator"], _condition_value(cond)) for cond in conditions]
+    return _evaluate_compiled([(s, op, val, label) for s, label, op, val in compiled], logic, idx)
 
 
 def _entry_warmup_warnings(df: pd.DataFrame, strategy: dict, start: str, execution: str) -> list[str]:
@@ -437,9 +464,16 @@ def simulate(
             raise ValueError(f"{side}.logic must be all or any")
 
     cache: dict = {}
-    for cond in entry_conditions + exit_conditions:
-        _condition_series(df, cond, cache)
-        _condition_value(cond)
+    entry_compiled = [
+        (series, cond["operator"], _condition_value(cond), label)
+        for cond in entry_conditions
+        for series, label in (_condition_series(df, cond, cache),)
+    ]
+    exit_compiled = [
+        (series, cond["operator"], _condition_value(cond), label)
+        for cond in exit_conditions
+        for series, label in (_condition_series(df, cond, cache),)
+    ]
     trades = []
     equity_curve = []
     holding = None
@@ -475,7 +509,7 @@ def simulate(
         signal_date = signal_dates[signal_idx]
 
         if holding is None:
-            hit, reason = evaluate_conditions(df, entry_conditions, entry_logic, signal_idx, cache)
+            hit, reason = _evaluate_compiled(entry_compiled, entry_logic, signal_idx)
             if pending:
                 if hit:
                     reason, signal_date = pending
@@ -535,8 +569,8 @@ def simulate(
                 )
             elif pnl_pct >= take_profit:
                 sell, reason = True, f"止盈触发 ({round(pnl_pct * 100, 1)}% >= {round(take_profit * 100, 1)}%)"
-            elif exit_conditions:
-                sell, reason = evaluate_conditions(df, exit_conditions, exit_logic, signal_idx, cache)
+            elif exit_compiled:
+                sell, reason = _evaluate_compiled(exit_compiled, exit_logic, signal_idx)
 
             if pending:
                 sell, reason, signal_date = True, pending[0], pending[1]

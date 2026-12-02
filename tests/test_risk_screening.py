@@ -4236,6 +4236,7 @@ def test_hk_sector_rankings_tradingview_and_etf_fallback(monkeypatch):
     assert "error" in bad
 
     # Fallback to HK ETF proxies when TradingView fails
+    monkeypatch.setattr(stock_data, "cached", lambda _k, _ttl, fetch: fetch())
     monkeypatch.setattr(stock_data, "_tradingview_scan", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("down")))
     idx = pd.to_datetime(["2026-10-01", "2026-10-02"])
     closes = pd.DataFrame({"3033.HK": [4.0, 4.2], "2800.HK": [20.0, 19.8]}, index=idx)
@@ -4246,3 +4247,31 @@ def test_hk_sector_rankings_tradingview_and_etf_fallback(monkeypatch):
     assert fb[0]["etf"] == "3033.HK"
     assert fb[0]["proxy"] == "HK Sector ETF"
     assert fb[0]["change_pct"] == 5.0
+
+
+def test_lockup_cache_skips_subprocess_on_warm_hit_and_never_caches_failures(monkeypatch):
+    import pandas as pd
+
+    today = risk_screening.market_now("CN").strftime("%Y-%m-%d")
+    ak_calls = []
+
+    def flaky_fetch(**kwargs):
+        ak_calls.append(kwargs["symbol"])
+        if len(ak_calls) == 1:
+            raise ConnectionError("offline")
+        return pd.DataFrame({"解禁日期": [today]})
+
+    monkeypatch.setattr("akshare.stock_restricted_release_queue_em", flaky_fetch)
+    # Failures are not cached — next call retries.
+    assert risk_screening._fetch_lockup("600519")["available"] is False
+    populated = risk_screening._fetch_lockup("600519")
+    assert populated["available"] is True
+    assert populated["upcoming_30d"] == [today]
+    assert len(ak_calls) == 2
+
+    # Warm disk cache hit in check_lockup avoids spawning the lockup subprocess.
+    subproc_calls = []
+    monkeypatch.setattr(risk_screening, "_run_tool", lambda *a, **kw: subproc_calls.append((a, kw)))
+    cached_result = risk_screening.check_lockup("600519")
+    assert cached_result == populated
+    assert subproc_calls == []

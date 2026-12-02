@@ -12,11 +12,9 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-import requests
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cache import DAY, WEEK, cached
-from _subproc import utf8_stdio
+from _subproc import http_get, utf8_stdio
 
 _last_request = 0.0
 SEC_MIN_INTERVAL = 0.5
@@ -35,7 +33,7 @@ def sec_get(url, as_json=True, stream=False):
     time.sleep(max(0, SEC_MIN_INTERVAL - (time.monotonic() - _last_request)))
     _last_request = time.monotonic()
     try:
-        response = requests.get(
+        response = http_get(
             url,
             headers={"User-Agent": agent, "Accept-Encoding": "gzip, deflate"},
             timeout=(10, 30) if stream else 20,

@@ -199,7 +199,11 @@ def _enrich_one(symbol: str, market: str, *, pool=None) -> dict:
     """Fetch raw L2 indicators for one candidate; missing factor sources just yield missing keys."""
     jobs = {
         "kline": ["kline", symbol, "--period", "daily", "--count", "250"],
-        "fundamental": ["fundamental_context" if market == "A" else "financials", symbol],
+        "fundamental": (
+            ["fundamental_context", symbol, "--sections", "profitability,growth"]
+            if market == "A"
+            else ["financials", symbol]
+        ),
     }
     if market == "A":
         jobs["flow"] = ["capital_flow", symbol, "--mode", "summary"]

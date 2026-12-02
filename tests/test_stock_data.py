@@ -558,6 +558,122 @@ def test_quotes_batch_keeps_input_order_and_isolates_failures(monkeypatch):
     assert result[1] == {"error": "provider down"}
 
 
+def test_quotes_batch_prefetches_a_shares_in_one_tencent_http_call(monkeypatch):
+    from argparse import Namespace
+
+    from tools import stock_data
+
+    def fake_payload(code, name, price):
+        fields = [""] * 50
+        fields[1] = name
+        fields[2] = code[2:]
+        fields[3] = str(price)
+        fields[4] = str(price)
+        fields[5] = str(price)
+        fields[6] = "1000"
+        fields[30] = "20260918150000"
+        fields[31] = "0.0"
+        fields[32] = "0.0"
+        fields[33] = str(price)
+        fields[34] = str(price)
+        fields[37] = "100"
+        fields[39] = "20.0"
+        fields[45] = "1000"
+        fields[46] = "5.0"
+        return f'v_{code}="' + "~".join(fields) + '";'
+
+    http_calls = []
+
+    def fake_raw(codes):
+        http_calls.append(codes)
+        body = (
+            fake_payload("sh600519", "贵州茅台", 1500.0)
+            + "\n"
+            + fake_payload("sz000001", "平安银行", 11.5)
+            + "\n"
+            + fake_payload("sh000001", "上证指数", 3200.0)
+        )
+        return body.encode("gbk")
+
+    monkeypatch.setattr(stock_data, "_tencent_raw", fake_raw)
+    monkeypatch.setattr(stock_data, "_quote_stale_marker", lambda market: None)
+    monkeypatch.setattr(
+        "trading_calendar.market_phase",
+        lambda market: {"market": market, "date": "2026-09-18", "timezone": "Asia/Shanghai", "phase": "afternoon"},
+    )
+
+    rows = stock_data.cmd_quotes(Namespace(symbols="600519,000001,sh000001", watchlist=True))
+    assert [r["symbol"] for r in rows] == ["600519", "000001", "sh000001"]
+    assert [r["price"] for r in rows] == [1500.0, 11.5, 3200.0]
+    assert http_calls == ["sh600519,sz000001,sh000001"]
+
+
+def test_fundamental_context_sections_skips_unrequested_sources(monkeypatch):
+    from argparse import Namespace
+
+    import pandas as pd
+
+    from tools import stock_data
+
+    quote_calls = []
+    div_calls = []
+    monkeypatch.setattr(stock_data, "quote_a", lambda sym: quote_calls.append(sym) or {"pe": 10})
+    monkeypatch.setattr(
+        stock_data,
+        "_financials_a_frame",
+        lambda sym: pd.DataFrame(
+            [
+                {
+                    "日期": "2026-06-30",
+                    "净资产收益率(%)": 20.5,
+                    "销售毛利率(%)": 90.0,
+                    "销售净利率(%)": 50.0,
+                    "主营业务收入增长率(%)": 12.0,
+                    "净利润增长率(%)": 15.0,
+                },
+                {"日期": "2025-12-31"},
+            ]
+        ),
+    )
+    monkeypatch.setattr("akshare.stock_history_dividend_detail", lambda **kw: div_calls.append(kw))
+
+    result = stock_data.cmd_fundamental_context(Namespace(symbol="600519", sections="profitability,growth"))
+    assert result["profitability"]["roe"] == 20.5
+    assert result["growth"]["revenue_yoy"] == 12.0
+    assert "valuation" not in result
+    assert "dividends" not in result
+    assert quote_calls == []
+    assert div_calls == []
+
+
+def test_sector_rankings_caches_for_short_ttl(monkeypatch):
+    from argparse import Namespace
+
+    from tools import stock_data
+
+    fetches = []
+
+    def fake_em(board_type):
+        fetches.append(board_type)
+        return [{"name": "半导体", "change_pct": 3.5}, {"name": "白酒", "change_pct": -1.2}]
+
+    monkeypatch.setattr(stock_data, "_disk_cache_get", lambda key: None)
+    monkeypatch.setattr(stock_data, "_disk_cache_set", lambda key, data: None)
+    monkeypatch.setattr(stock_data, "_sector_rankings_em", fake_em)
+    monkeypatch.setattr(
+        stock_data, "_sector_rankings_ths", lambda: (_ for _ in ()).throw(AssertionError("unexpected ths"))
+    )
+    monkeypatch.setattr(
+        stock_data, "_sector_rankings_efinance", lambda: (_ for _ in ()).throw(AssertionError("unexpected efinance"))
+    )
+    first = stock_data.cmd_sector_rankings(Namespace(top=1, direction="both", board_type="industry", market="A"))
+    second = stock_data.cmd_sector_rankings(Namespace(top=2, direction="top", board_type="industry", market="A"))
+    assert first["top"][0]["name"] == "半导体"
+    assert first["bottom"][0]["name"] == "白酒"
+    assert [r["name"] for r in second] == ["半导体", "白酒"]
+    assert fetches == ["industry"]
+
+
 def test_klines_batch_passes_count_and_keeps_errors_per_row(monkeypatch):
     from argparse import Namespace
 
@@ -673,3 +789,49 @@ stock_data.main()
     )
     assert result.returncode == 0, result.stderr[-300:]
     assert json.loads(result.stdout) == [{"symbol": "AAPL", "price": 1}, {"error": "quote timed out"}]
+
+
+def test_quotes_prefetch_shares_single_absolute_deadline_with_batch(monkeypatch):
+    import threading
+    import time
+    from argparse import Namespace
+
+    from tools import stock_data
+
+    release = threading.Event()
+    aapl_elapsed: list[float] = []
+    monkeypatch.setattr(stock_data, "QUOTES_DEADLINE", 0.80)
+    monkeypatch.setattr(stock_data, "QUOTES_PREFETCH_DEADLINE", 0.15)
+    started = 0.0
+
+    def slow_prefetch(codes):
+        release.wait(2.0)
+        return {}
+
+    def fake_quote_yf(symbol, **_kwargs):
+        aapl_elapsed.append(time.monotonic() - started)
+        return {"symbol": symbol, "price": 200.0}
+
+    def fake_tencent_raw(code):
+        # Empty timestamp keeps the test offline without invoking market_phase("CN") / calendar fetches.
+        return f'v_{code}="1~Stock~{code[2:]}~10.00~9.90~9.95~100~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~0~~0.10~1.01~10.10~9.80~10/100/1000~100~1000~1.0~15.0~~10.10~9.80~3.0~100~100~2.0~11~9~1.0";'.encode(
+            "gbk"
+        )
+
+    monkeypatch.setattr(stock_data, "_tencent_batch_fields", slow_prefetch)
+    monkeypatch.setattr(stock_data, "_tencent_raw", fake_tencent_raw)
+    monkeypatch.setattr(stock_data, "quote_yf", fake_quote_yf)
+    monkeypatch.setattr(stock_data, "_quote_stale_marker", lambda market, *a, **kw: None)
+    # 8 A-share symbols precede AAPL (matching the 8-worker semaphore) so holding slots while waiting
+    # on prefetch would otherwise starve AAPL until QUOTES_PREFETCH_DEADLINE expires.
+    eight_cn = ["600519", "600036", "601318", "600900", "000001", "000858", "300750", "002594"]
+    started = time.monotonic()
+    try:
+        out = stock_data.cmd_quotes(Namespace(symbols=",".join([*eight_cn, "AAPL"])))
+    finally:
+        release.set()
+    elapsed = time.monotonic() - started
+    assert aapl_elapsed and aapl_elapsed[0] < 0.10, "non-A row must not queue behind A-share prefetch waits"
+    assert elapsed < 0.65
+    assert [r["symbol"] for r in out] == [*eight_cn, "AAPL"]
+    assert all("price" in r for r in out)

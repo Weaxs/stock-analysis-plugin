@@ -469,3 +469,91 @@ class TestCnCalendarFallback:
         assert set(out["next_trading_days"][1:]) <= set(out["assumed_trading_days"])
         prev = tc.cmd_prev(argparse.Namespace(market="CN", count=1, date="2026-10-08"))
         assert prev == {"market": "CN", "prev_trading_days": ["2026-09-30"], "assumed_trading_days": []}
+
+
+class TestPhaseCachingAndBatch:
+    def test_phases_batch_cli_returns_requested_markets(self, trading_day_on):
+        import argparse
+
+        out = tc.cmd_phases(argparse.Namespace(markets="cn,us,jp", at="2026-09-18T10:30:00"))
+        assert set(out) == {"CN", "US", "JP"}
+        assert out["CN"]["phase"] == "morning"
+        assert out["US"]["phase"] == "intraday"
+        assert out["JP"]["phase"] == "morning"
+
+    def test_phases_batch_rejects_unknown_market(self):
+        import argparse
+
+        out = tc.cmd_phases(argparse.Namespace(markets="CN,XX", at=None))
+        assert "error" in out
+
+    def test_cached_sessions_and_exchange_days_skip_xcals_on_warm_hit(self, monkeypatch):
+        pytest.importorskip("exchange_calendars")
+        # Prime disk cache, then clear in-process memos and block exchange_calendars import.
+        first_phase = tc.market_phase("US", "2026-09-18T10:30:00")
+        assert first_phase["phase"] == "intraday"
+        assert first_phase["sessions"] == [("09:30", "16:00")]
+        first_day = tc.is_trading_day("US", "2026-09-18")
+        assert first_day["is_trading_day"] is True
+        assert first_day["source"] == "exchange-calendars"
+
+        monkeypatch.setattr(tc, "_MARKET_SESSIONS", {})
+        monkeypatch.setattr(tc, "_EXCHANGE_SESSIONS", {})
+        with patch.dict(sys.modules, {"exchange_calendars": None}):
+            warm_phase = tc.market_phase("US", "2026-09-18T10:30:00")
+            warm_day = tc.is_trading_day("US", "2026-09-18")
+        assert warm_phase == first_phase
+        assert warm_day == first_day
+
+    def test_unpadded_date_resolves_identically_to_iso_date(self):
+        pytest.importorskip("exchange_calendars")
+        padded = tc.is_trading_day("US", "2026-09-08")
+        unpadded = tc.is_trading_day("US", "2026-09-8")
+        assert unpadded == padded
+        assert unpadded["is_trading_day"] is True
+        assert tc._is_exchange_trading_day("XNYS", "2026-9-8") is True
+
+    def test_in_process_memo_inherits_remaining_disk_ttl(self, monkeypatch):
+        import time
+
+        monkeypatch.setattr(tc, "_MARKET_SESSIONS", {})
+        almost_expired = time.time() - (tc.WEEK - 60)
+        monkeypatch.setattr(
+            tc,
+            "cached",
+            lambda key, ttl, fetch: {
+                "tz": "America/New_York",
+                "sessions": [["09:30", "16:00"]],
+                "fetched_at": almost_expired,
+            },
+        )
+        before = time.monotonic()
+        tz, sessions = tc._market_sessions("US")
+        assert str(tz) == "America/New_York"
+        assert sessions == [("09:30", "16:00")]
+        expires_at = next(iter(tc._MARKET_SESSIONS.values()))[0]
+        assert 0 < expires_at - before <= 65
+
+    def test_phases_isolates_slow_or_failing_market(self, monkeypatch):
+        import argparse
+        import threading
+
+        release = threading.Event()
+        monkeypatch.setattr(tc, "PHASES_DEADLINE", 0.05)
+
+        def fake_phase(market, at=None):
+            if market == "CN":
+                release.wait(2.0)
+                return {"market": "CN", "phase": "morning"}
+            if market == "HK":
+                raise RuntimeError("hk boom")
+            return {"market": market, "phase": "intraday"}
+
+        monkeypatch.setattr(tc, "market_phase", fake_phase)
+        try:
+            out = tc.cmd_phases(argparse.Namespace(markets="CN,HK,US", at=None))
+        finally:
+            release.set()
+        assert out["US"] == {"market": "US", "phase": "intraday"}
+        assert "timed out" in out["CN"]["error"]
+        assert "error" in out["HK"]

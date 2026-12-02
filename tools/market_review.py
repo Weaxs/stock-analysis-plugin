@@ -149,11 +149,11 @@ def review_market(market: str = "A", *, run=None) -> dict:
 
 
 def review_all() -> list:
-    """Review all markets."""
-    results = []
-    for m in ["A", "HK", "US"]:
-        results.append(review_market(m))
-    return results
+    """Review all markets concurrently while keeping A/HK/US order."""
+    markets = ["A", "HK", "US"]
+    with ThreadPoolExecutor(max_workers=len(markets)) as pool:
+        futures = [pool.submit(review_market, m) for m in markets]
+        return [future.result() for future in futures]
 
 
 def _default_store() -> Path:

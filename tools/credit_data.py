@@ -14,11 +14,9 @@ from datetime import date, timedelta
 from pathlib import Path
 from statistics import median
 
-import requests
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cache import WEEK, cached
-from _subproc import error_message, scrub_secrets, utf8_stdio
+from _subproc import error_message, http_get, http_post, scrub_secrets, utf8_stdio
 from trading_calendar import market_now
 
 CN_LATEST = "https://www.chinamoney.com.cn/r/cms/www/chinamoney/data/bond/CDSIndex.json"
@@ -103,7 +101,7 @@ def cn_rows(name, start, end):
             "pageNum": page,
             "pageSize": PAGE_SIZE,
         }
-        response = requests.post(CN_HISTORY, params=params, headers=CN_HEADERS, timeout=20)
+        response = http_post(CN_HISTORY, params=params, headers=CN_HEADERS, timeout=20)
         response.raise_for_status()
         payload = response.json()
         if (payload.get("data") or {}).get("errorMessage"):
@@ -116,7 +114,7 @@ def cn_rows(name, start, end):
 
 
 def cn_index(start, end, query, tenor):
-    response = requests.post(CN_LATEST, headers=CN_HEADERS, timeout=20)
+    response = http_post(CN_LATEST, headers=CN_HEADERS, timeout=20)
     response.raise_for_status()
     records = response.json().get("records") or []
     wanted = set(pick([(record["cnName"], [record["cnName"], record.get("enName")]) for record in records], query))
@@ -186,7 +184,7 @@ def global_day(rows, day):
 
 
 def dtcc_day(path, day):
-    response = requests.get(path, timeout=30)
+    response = http_get(path, timeout=30)
     response.raise_for_status()
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
         text = archive.read(archive.namelist()[0]).decode("utf-8-sig")
@@ -194,8 +192,10 @@ def dtcc_day(path, day):
 
 
 def global_index(days, query):
+    import requests
+
     names = pick([(name, [name]) for name in GLOBAL_INDICES], query)
-    response = requests.get(DTCC_LISTING, timeout=20)
+    response = http_get(DTCC_LISTING, timeout=20)
     response.raise_for_status()
     listed = []
     for item in response.json().get("CFTC_CR") or []:

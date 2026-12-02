@@ -743,9 +743,12 @@ function renderRows(flash: Map<string, Direction>) {
     return;
   }
   if (!state.snap.watchlist.length) {
+    for (const key of sparkCache.keys()) if (key.startsWith("watch:")) sparkCache.delete(key);
     body.append(emptyRow());
     return;
   }
+  const activeWatchKeys = new Set(state.snap.watchlist.map(item => `watch:${item.symbol}`));
+  for (const key of sparkCache.keys()) if (key.startsWith("watch:") && !activeWatchKeys.has(key)) sparkCache.delete(key);
   for (const item of items!) {
     const quote = item.quote;
     const price = watchPrice(item);

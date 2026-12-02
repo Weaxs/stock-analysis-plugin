@@ -317,11 +317,19 @@ def rows(value, name, minimum=1, maximum=100):
     return value
 
 
-def prices(value):
+def prices(value, date_cache=None):
     result = {}
     for row in rows(value, "prices", 2, 20000):
-        day = date.fromisoformat(row["date"]).isoformat()
-        if day != row["date"] or day in result:
+        raw_date = row["date"]
+        if date_cache is not None and isinstance(raw_date, str) and raw_date in date_cache:
+            day = raw_date
+        else:
+            day = date.fromisoformat(raw_date).isoformat()
+            if day != raw_date:
+                raise ValueError("price dates must be unique YYYY-MM-DD")
+            if date_cache is not None:
+                date_cache.add(day)
+        if day in result:
             raise ValueError("price dates must be unique YYYY-MM-DD")
         result[day] = positive(row["close"], "close")
     return dict(sorted(result.items()))
@@ -479,32 +487,79 @@ def portfolio(p):
 
     correlations = []
     histories = {}
+    valid_dates = set()
     for row in rows(p.get("histories", []), "histories", 0):
         if row["symbol"] not in seen or row["symbol"] in histories:
             raise ValueError("history symbol must match a unique position")
-        histories[row["symbol"]] = prices(row["prices"])
+        histories[row["symbol"]] = prices(row["prices"], valid_dates)
     symbols = list(histories)
     returns_cache = {}
     history_data = {}
     if len(symbols) > 1:
         import numpy as np
 
+        ordinal_cache = {}
+
+        def _fast_return_stats(price_values):
+            # Use float64 directly only when prices and returns are well-conditioned;
+            # extreme magnitudes, huge integers, or tight cancellation fall back to exact Fraction.
+            floats = []
+            for v in price_values:
+                if isinstance(v, int) and abs(v) >= (1 << 50):
+                    return None
+                f = float(v)
+                if not (1e-100 < f < 1e100):
+                    return None
+                floats.append(f)
+            arr = np.asarray(floats, dtype=np.float64)
+            rets = (arr[1:] - arr[:-1]) / arr[:-1]
+            if not np.isfinite(rets).all():
+                return None
+            max_abs_ret = float(np.max(np.abs(rets)))
+            center = float(rets[0])
+            devs = rets - center
+            scale = float(np.max(np.abs(devs)))
+            if not (1e-6 <= scale <= 1e6) or scale < 1e-6 * max(1.0, max_abs_ret):
+                return None
+            raw_vector = devs / scale
+            centered = raw_vector - raw_vector.mean()
+            norm = float(np.linalg.norm(centered))
+            if not math.isfinite(norm) or norm <= float(np.max(np.abs(raw_vector))) * 1e-6:
+                return None
+            return center, scale, raw_vector, centered, norm, max(1.0, max_abs_ret / scale)
+
         for history in histories.values():
             days = list(history)
-            values = history_returns(history, days, returns_cache)
-            center = values[0]
-            deviations = [value - center for value in values]
-            scale = max((abs(value) for value in deviations), default=0)
-            raw_vector = np.array([float(value / scale) if scale else 0.0 for value in deviations])
-            centered = raw_vector - raw_vector.mean()
+            cal_key = tuple(days)
+            ordinals = ordinal_cache.get(cal_key)
+            if ordinals is None:
+                ordinals = np.array(days, dtype="datetime64[D]").astype(np.int64)
+                ordinal_cache[cal_key] = ordinals
+            fast = _fast_return_stats(history.values())
+            if fast is not None:
+                center, scale, raw_vector, centered, norm, noise_scale = fast
+                exact_ready = False
+            else:
+                values = history_returns(history, days, returns_cache)
+                center = values[0]
+                deviations = [value - center for value in values]
+                scale = max((abs(value) for value in deviations), default=0)
+                raw_vector = np.array([float(value / scale) if scale else 0.0 for value in deviations])
+                centered = raw_vector - raw_vector.mean()
+                norm = float(np.linalg.norm(centered))
+                noise_scale = 0.0
+                exact_ready = True
             history_data[id(history)] = {
                 "days": days,
-                "ordinals": np.array(days, dtype="datetime64[D]").astype(np.int64),
+                "cal_key": cal_key,
+                "ordinals": ordinals,
                 "center": center,
                 "scale": scale,
                 "raw": raw_vector,
                 "centered": centered,
-                "norm": np.linalg.norm(centered),
+                "norm": norm,
+                "noise_scale": noise_scale,
+                "exact_ready": exact_ready,
             }
 
         def scaled_vector(history, indices):
@@ -526,10 +581,12 @@ def portfolio(p):
             if scale == 0 or scale > 1000000 or scale < Fraction(1, 1000000):
                 return exact_common_vector()
             subset = data["raw"][indices[1:] - 1].copy()
+            center_exact = center if data["exact_ready"] else fraction_value(center)
+            scale_exact = scale if data["exact_ready"] else fraction_value(scale)
             for index in np.flatnonzero(np.diff(indices) != 1):
                 gap = history_returns(history, [days[indices[index]], days[indices[index + 1]]], returns_cache)[0]
                 try:
-                    gap_value = float((gap - center) / scale)
+                    gap_value = float((gap - center_exact) / scale_exact)
                 except OverflowError:
                     return exact_common_vector()
                 if not math.isfinite(gap_value):
@@ -542,13 +599,47 @@ def portfolio(p):
             if not np.isfinite(subset).all():
                 return exact_common_vector()
             norm = np.linalg.norm(subset)
-            noise_floor = pre_demean_max_abs * 1e-12
+            noise_floor = max(
+                pre_demean_max_abs * 1e-12,
+                data["noise_scale"] * math.sqrt(len(subset)) * 1e-11,
+            )
             if norm <= noise_floor or not math.isfinite(norm):
                 return exact_common_vector()
             return subset, norm
 
+        # Precompute correlation matrices for groups sharing the exact same date calendar via one BLAS GEMM.
+        groups = {}
+        for sym in symbols:
+            cal_key = history_data[id(histories[sym])]["cal_key"]
+            groups.setdefault(cal_key, []).append(sym)
+        shared_corrs = {}
+        for cal_key, group_syms in groups.items():
+            if len(group_syms) < 2 or len(cal_key) < 4:
+                continue
+            unit_rows = []
+            valid_mask = []
+            for sym in group_syms:
+                data = history_data[id(histories[sym])]
+                if data["norm"]:
+                    unit_rows.append(data["centered"] / data["norm"])
+                    valid_mask.append(True)
+                else:
+                    unit_rows.append(np.zeros_like(data["centered"]))
+                    valid_mask.append(False)
+            matrix = np.vstack(unit_rows)
+            dot_matrix = np.clip(matrix @ matrix.T, -1.0, 1.0)
+            sample_count = len(cal_key) - 1
+            for gi, sym_a in enumerate(group_syms):
+                va = valid_mask[gi]
+                for gj in range(gi + 1, len(group_syms)):
+                    corr_val = float(dot_matrix[gi, gj]) if (va and valid_mask[gj]) else None
+                    shared_corrs[(sym_a, group_syms[gj])] = (corr_val, sample_count)
+
         def correlation_row(pair):
             a, b = pair
+            pre = shared_corrs.get(pair)
+            if pre is not None:
+                return {"symbols": [a, b], "correlation": pre[0], "return_samples": pre[1]}
             _, a_indices, b_indices = np.intersect1d(
                 history_data[id(histories[a])]["ordinals"],
                 history_data[id(histories[b])]["ordinals"],

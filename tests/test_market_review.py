@@ -286,3 +286,16 @@ def test_failed_index_rows_and_empty_sectors_are_reported_as_partial(monkeypatch
     assert "partial_data" in result["data_quality"]["flags"]
     assert any("indices" in warning for warning in result["warnings"])
     assert any("sectors" in warning for warning in result["warnings"])
+
+
+def test_review_all_runs_markets_concurrently_in_order(monkeypatch):
+    import threading
+
+    barrier = threading.Barrier(3, timeout=5)
+
+    def fake_review(market):
+        barrier.wait()
+        return {"market": market}
+
+    monkeypatch.setattr(mr, "review_market", fake_review)
+    assert mr.review_all() == [{"market": "A"}, {"market": "HK"}, {"market": "US"}]

@@ -441,6 +441,16 @@ def cmd_evaluate(args):
     evaluated = closed = 0
     changed = False
     deferred = 0
+    # Compute the max bar count needed per symbol so repeated open signals for the same symbol share one kline fetch.
+    max_count_by_symbol: dict[str, int] = {}
+    need_by_record: dict[int, int] = {}
+    for rec in records:
+        if rec.get("status") == "open" and (not args.symbol or rec.get("symbol") == args.symbol):
+            sym = rec["symbol"]
+            need = _kline_count(rec)
+            need_by_record[id(rec)] = need
+            max_count_by_symbol[sym] = max(max_count_by_symbol.get(sym, 0), need)
+    cached_bars: dict[str, list] = {}
     for rec in records:
         if rec.get("status") != "open":
             continue
@@ -451,12 +461,21 @@ def cmd_evaluate(args):
             deferred += 1
             continue
         evaluated += 1
-        entry = {"id": rec.get("id"), "symbol": rec.get("symbol")}
-        bars = run_tool(
-            "stock_data.py",
-            ["kline", rec["symbol"], "--period", "daily", "--count", str(_kline_count(rec))],
-            timeout=min(command_timeout("stock_data.py", ["kline"]), remaining),
-        )
+        sym = rec["symbol"]
+        entry = {"id": rec.get("id"), "symbol": sym}
+        if sym in cached_bars:
+            raw_bars = cached_bars[sym]
+        else:
+            raw_bars = run_tool(
+                "stock_data.py",
+                ["kline", sym, "--period", "daily", "--count", str(max_count_by_symbol[sym])],
+                timeout=min(command_timeout("stock_data.py", ["kline"]), remaining),
+            )
+            if isinstance(raw_bars, list) and raw_bars:
+                cached_bars[sym] = raw_bars
+        # Slice back to each signal's own history window so invalid bars outside its window cannot disqualify it.
+        need = need_by_record[id(rec)]
+        bars = raw_bars[-need:] if isinstance(raw_bars, list) and need > 0 else raw_bars
         if (
             not isinstance(bars, list)
             or not bars
