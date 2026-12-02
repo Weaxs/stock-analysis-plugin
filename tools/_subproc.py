@@ -245,7 +245,11 @@ def http_request(method: str, url: str, **kwargs):
         return fn(url, **kwargs)
     session = getattr(_http_local, "session", None)
     if session is None:
+        from http.cookiejar import DefaultCookiePolicy
+
         session = requests.Session()
+        # Pool TCP/TLS connections without carrying response cookies across requests.
+        session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
         adapter = requests.adapters.HTTPAdapter(pool_connections=16, pool_maxsize=16)
         session.mount("https://", adapter)
         session.mount("http://", adapter)

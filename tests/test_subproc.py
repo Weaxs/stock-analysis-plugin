@@ -331,3 +331,39 @@ def test_http_get_reuses_thread_local_session_and_respects_monkeypatch(monkeypat
     monkeypatch.setattr(requests, "get", lambda url, **kw: patched.append(url) or MagicMock(ok=True))
     _subproc.http_get("https://example.invalid/c")
     assert patched == ["https://example.invalid/c"]
+
+
+def test_http_get_session_does_not_persist_response_cookies(monkeypatch):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from tools import _subproc
+
+    received_cookies = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            received_cookies.append(self.headers.get("Cookie"))
+            self.send_response(200)
+            self.send_header("Set-Cookie", "sid=leaked; Path=/")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.setattr(_subproc, "_http_local", _subproc.threading.local())
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = _subproc.threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        assert _subproc.http_get(f"http://127.0.0.1:{port}/one", timeout=5).text == "ok"
+        assert _subproc.http_get(f"http://127.0.0.1:{port}/two", timeout=5).text == "ok"
+    finally:
+        session = getattr(_subproc._http_local, "session", None)
+        if session is not None:
+            session.close()
+        server.shutdown()
+        server.server_close()
+    assert received_cookies == [None, None]
