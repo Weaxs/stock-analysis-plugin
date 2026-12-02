@@ -161,9 +161,9 @@ def check_technical(symbol: str, *, ta=_UNSET) -> dict:
 # --------------- Check 3: Lock-up Expiry ---------------
 
 
-def _lockup_cache_key(symbol: str) -> str:
-    today = market_now("CN").strftime("%Y-%m-%d")
-    return f"lockup:v1:{symbol}:{today}"
+def _lockup_cache_key(symbol: str, today: str | None = None) -> str:
+    day = today or market_now("CN").strftime("%Y-%m-%d")
+    return f"lockup:v1:{symbol}:{day}"
 
 
 def _read_cached_lockup(symbol: str) -> dict | None:
@@ -203,6 +203,10 @@ def check_lockup(symbol: str, *, run=None) -> dict:
 
 def _fetch_lockup(symbol: str) -> dict:
     unavailable = {"upcoming_30d": [], "flags": [], "available": False}
+    # Anchor both the cache key and the 30-day window to the same China date so midnight crossings stay consistent.
+    now = market_now("CN").replace(hour=0, minute=0, second=0, microsecond=0)
+    today = now.strftime("%Y-%m-%d")
+    cutoff = now + timedelta(days=30)
 
     def fetch():
         result = {"upcoming_30d": [], "flags": [], "available": False}
@@ -215,9 +219,6 @@ def _fetch_lockup(symbol: str) -> dict:
             result["available"] = True
             if df.empty:
                 return result
-
-            now = market_now("CN").replace(hour=0, minute=0, second=0, microsecond=0)
-            cutoff = now + timedelta(days=30)
 
             date_col = None
             for c in df.columns:
@@ -246,7 +247,7 @@ def _fetch_lockup(symbol: str) -> dict:
         except Exception:
             return None
 
-    data = cached(_lockup_cache_key(symbol), DAY, fetch)
+    data = cached(_lockup_cache_key(symbol, today), DAY, fetch)
     return data if isinstance(data, dict) else unavailable
 
 
