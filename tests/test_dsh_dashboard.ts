@@ -330,9 +330,9 @@ try {
       "stock_data.py:market_stats --market A",
       "stock_data.py:market_stats --market HK",
       "stock_data.py:market_stats --market US",
-      "trading_calendar.py:phases CN,HK,US,JP,KR,TW",
+      "trading_calendar.py:phase CN",
     ]) assert(py.calls.includes(expected), `missing ${expected}`);
-    assert.equal(py.calls.filter(call => call.startsWith("trading_calendar.py:")).length, 1, "one process serves every due market phase");
+    assert.equal(py.calls.filter(call => call.startsWith("trading_calendar.py:phase ")).length, 6, "each market phase runs in its own isolated process");
     assert(!py.calls.includes("stock_data.py:market_indices --region cn"), "A-share indices use direct quotes");
     assert.equal(py.timeouts.get("stock_data.py:market_stats --market US"), 60_000);
     const klines = py.calls.filter(call => call.startsWith("stock_data.py:klines "));
@@ -628,36 +628,25 @@ try {
     await resident.settle();
   }
 
-  // ---------- phase batch failure falls back to isolated per-market phase calls ----------
+  // ---------- per-market phase isolation and priority scheduling ----------
   {
-    const phaseFile = join(temp, "phase-fallback", "watchlist.json");
+    const phaseFile = join(temp, "phase-isolated", "watchlist.json");
     writeWatchlist(phaseFile, ["600519"]);
     const py = fakePython({
-      fail: (script, args) =>
-        script === "trading_calendar.py" && (args[0] === "phases" || (args[0] === "phase" && args[1] === "CN")),
+      fail: (script, args) => script === "trading_calendar.py" && args[0] === "phase" && args[1] === "CN",
     });
     const isolated = createDashboardHandler({ runPy: py.runPy, watchlistFile: phaseFile, webDir });
     await isolated.tick();
     const snap = (await call(isolated, get("/stock-analysis/api/snapshot"))).json();
     assert.equal(snap.phases.cn, null, "failing CN phase stays isolated");
-    assert.equal(snap.phases.us.phase, "post_market", "unaffected US phase still succeeds via per-market fallback");
-    assert.equal(snap.phases.hk.phase, "post_market", "unaffected HK phase still succeeds via per-market fallback");
-    assert(py.calls.some(c => c.startsWith("trading_calendar.py:phases ")), "attempts batched phases first");
-    assert(py.calls.includes("trading_calendar.py:phase US"), "falls back to isolated phase per market");
-    isolated.dispose();
-  }
-
-  // ---------- batched phases & quotes enter workers ahead of lower-priority overseas indices ----------
-  {
-    const prioFile = join(temp, "priority", "watchlist.json");
-    writeWatchlist(prioFile, ["600519"]);
-    const py = fakePython();
-    const prioritized = createDashboardHandler({ runPy: py.runPy, watchlistFile: prioFile, webDir });
-    await prioritized.tick();
+    assert.equal(snap.phases.us.phase, "post_market", "unaffected US phase still succeeds independently");
+    assert.equal(snap.phases.hk.phase, "post_market", "unaffected HK phase still succeeds independently");
     assert(py.maxActive() <= 4, "preserves the 4-process worker limit");
-    assert(py.calls[0].startsWith("trading_calendar.py:phases "), `expected phases first, got ${py.calls[0]}`);
-    assert(py.calls[1].startsWith("stock_data.py:quotes "), `expected quotes second, got ${py.calls[1]}`);
-    prioritized.dispose();
+    // Priority-0 phases (6) and priority-1 CN quotes must all start before priority-2 overseas indices.
+    const firstQuoteIdx = py.calls.findIndex(c => c.startsWith("stock_data.py:quotes "));
+    const firstIndexIdx = py.calls.findIndex(c => c.startsWith("stock_data.py:market_indices "));
+    assert(firstQuoteIdx >= 0 && firstIndexIdx > firstQuoteIdx, `expected quotes (${firstQuoteIdx}) before indices (${firstIndexIdx})`);
+    isolated.dispose();
   }
 
   // ---------- package manifest ----------

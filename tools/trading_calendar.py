@@ -114,11 +114,13 @@ def _is_exchange_trading_day(exchange_code: str, date_str: str) -> bool:
             if start > end:
                 raise ValueError(f"{date_str} outside {exchange_code} bounds [{first}, {last}]")
             sessions = [d.date().isoformat() for d in cal.sessions_in_range(start, end)]
-            return {"first": first, "last": last, "sessions": sessions}
+            return {"first": first, "last": last, "sessions": sessions, "fetched_at": time.time()}
 
         data = cached(f"exchange-sessions:v1:{ver}:{exchange_code}:{year}", WEEK, fetch)
         memo = (data["first"], data["last"], set(data["sessions"]))
-        _EXCHANGE_SESSIONS[cache_key] = (now + WEEK, memo)
+        remaining = max(0.0, WEEK - max(0.0, time.time() - float(data.get("fetched_at", 0.0))))
+        if remaining > 0:
+            _EXCHANGE_SESSIONS[cache_key] = (now + remaining, memo)
     first, last, sessions = memo
     if date_str < first or date_str > last:
         raise ValueError(f"{date_str} outside {exchange_code} bounds [{first}, {last}]")
@@ -375,11 +377,13 @@ def _market_sessions(market: str):
             ]
         else:
             sessions = [[open_t.strftime("%H:%M"), close_t.strftime("%H:%M")]]
-        return {"tz": str(cal.tz), "sessions": sessions}
+        return {"tz": str(cal.tz), "sessions": sessions, "fetched_at": time.time()}
 
     data = cached(f"market-sessions:v1:{ver}:{market}", WEEK, fetch)
     memo = (ZoneInfo(data["tz"]), [tuple(pair) for pair in data["sessions"]])
-    _MARKET_SESSIONS[cache_key] = (now + WEEK, memo)
+    remaining = max(0.0, WEEK - max(0.0, time.time() - float(data.get("fetched_at", 0.0))))
+    if remaining > 0:
+        _MARKET_SESSIONS[cache_key] = (now + remaining, memo)
     return memo
 
 

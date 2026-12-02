@@ -27,12 +27,23 @@ def _search_budget(seconds):
         "deadline": min(_time.monotonic() + seconds, parent["deadline"] if parent else float("inf")),
         "failed": parent["failed"] if parent else {},
         "lock": parent["lock"] if parent else threading.Lock(),
+        "engine_locks": parent["engine_locks"] if parent else {},
     }
     token = _SEARCH_STATE.set(state)
     try:
         yield state
     finally:
         _SEARCH_STATE.reset(token)
+
+
+def _engine_lock(state, name: str) -> threading.Lock:
+    """Per-provider lock so concurrent dimensions coordinate admission and failure state per provider."""
+    with state["lock"]:
+        lock = state["engine_locks"].get(name)
+        if lock is None:
+            lock = threading.Lock()
+            state["engine_locks"][name] = lock
+        return lock
 
 
 def _search_timeout():
@@ -239,22 +250,23 @@ def search_news(query: str, max_results: int = 10, budget_seconds: int = 45) -> 
             ("searxng", _searxng_search),
         ]:
             engines_tried.append(name)
-            with state["lock"]:
-                failed_reason = state["failed"].get(name)
-            if failed_reason is not None:
-                engines_errors[name] = failed_reason
-                continue
-            if _time.monotonic() >= state["deadline"]:
-                engines_errors[name] = "Search time budget exhausted"
-                continue
-            try:
-                items = fn(query, max_results)
-            except Exception as e:
-                engines_errors[name] = scrub_secrets(str(e))
-                if _unavailable(e):
-                    with state["lock"]:
-                        state["failed"][name] = engines_errors[name]
-                continue
+            with _engine_lock(state, name):
+                with state["lock"]:
+                    failed_reason = state["failed"].get(name)
+                if failed_reason is not None:
+                    engines_errors[name] = failed_reason
+                    continue
+                if _time.monotonic() >= state["deadline"]:
+                    engines_errors[name] = "Search time budget exhausted"
+                    continue
+                try:
+                    items = fn(query, max_results)
+                except Exception as e:
+                    engines_errors[name] = scrub_secrets(str(e))
+                    if _unavailable(e):
+                        with state["lock"]:
+                            state["failed"][name] = engines_errors[name]
+                    continue
             if items:
                 engines_available.append(name)
                 results.extend(items)

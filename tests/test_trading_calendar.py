@@ -513,6 +513,27 @@ class TestPhaseCachingAndBatch:
         assert unpadded["is_trading_day"] is True
         assert tc._is_exchange_trading_day("XNYS", "2026-9-8") is True
 
+    def test_in_process_memo_inherits_remaining_disk_ttl(self, monkeypatch):
+        import time
+
+        monkeypatch.setattr(tc, "_MARKET_SESSIONS", {})
+        almost_expired = time.time() - (tc.WEEK - 60)
+        monkeypatch.setattr(
+            tc,
+            "cached",
+            lambda key, ttl, fetch: {
+                "tz": "America/New_York",
+                "sessions": [["09:30", "16:00"]],
+                "fetched_at": almost_expired,
+            },
+        )
+        before = time.monotonic()
+        tz, sessions = tc._market_sessions("US")
+        assert str(tz) == "America/New_York"
+        assert sessions == [("09:30", "16:00")]
+        expires_at = next(iter(tc._MARKET_SESSIONS.values()))[0]
+        assert 0 < expires_at - before <= 65
+
     def test_phases_isolates_slow_or_failing_market(self, monkeypatch):
         import argparse
         import threading

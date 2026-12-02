@@ -397,49 +397,72 @@ def test_extract_rejects_invalid_text_limit(limit):
 def test_comprehensive_fans_out_remaining_dimensions_concurrently(monkeypatch):
     import threading
 
+    # Two configured providers: per-provider locking coordinates admission per engine
+    # while still allowing distinct providers to run concurrently across dimensions.
+    monkeypatch.setenv("TAVILY_API_KEY", "fixture")
     monkeypatch.setenv("BOCHA_API_KEY", "fixture")
     barrier = threading.Barrier(2, timeout=5)
     calls = []
-    active = 0
-    max_active = 0
+    per_provider_active = {"tavily": 0, "bocha": 0}
+    per_provider_max = {"tavily": 0, "bocha": 0}
+    total_active = 0
+    total_max = 0
     lock = threading.Lock()
-    entered_barrier = 0
+    entered_cross_provider = 0
 
     def post(url, **kwargs):
-        nonlocal active, max_active, entered_barrier
+        nonlocal total_active, total_max, entered_cross_provider
+        provider = "tavily" if "tavily" in url else "bocha"
         query = kwargs["json"]["query"]
         with lock:
-            calls.append(query)
-            active += 1
-            max_active = max(max_active, active)
-            should_wait = "最新消息" not in query and entered_barrier < 2
+            calls.append((provider, query))
+            per_provider_active[provider] += 1
+            per_provider_max[provider] = max(per_provider_max[provider], per_provider_active[provider])
+            total_active += 1
+            total_max = max(total_max, total_active)
+            # First remaining dim hits tavily (returns 1 item < max_results=3, then moves to bocha),
+            # while second remaining dim starts on tavily once first moves to bocha -> cross-provider overlap.
+            should_wait = "最新消息" not in query and (
+                (provider == "bocha" and entered_cross_provider < 2)
+                or (
+                    provider == "tavily"
+                    and entered_cross_provider < 2
+                    and len([c for c in calls if c[0] == "tavily"]) == 3
+                )
+            )
             if should_wait:
-                entered_barrier += 1
+                entered_cross_provider += 1
         try:
             if should_wait:
                 barrier.wait()
+            if provider == "tavily":
+                # Return 1 item (< max_results=3) so each dimension also queries bocha.
+                return _mock_requests(
+                    {"results": [{"title": query, "url": f"https://tv/{query}", "content": "ok"}]}
+                ).post()
             return _mock_requests(
-                {"data": {"webPages": {"value": [{"name": query, "url": f"https://ex/{query}"}]}}}
+                {"data": {"webPages": {"value": [{"name": query, "url": f"https://bc/{query}"}]}}}
             ).post()
         finally:
             with lock:
-                active -= 1
+                per_provider_active[provider] -= 1
+                total_active -= 1
 
     req = MagicMock()
     req.post.side_effect = post
     with patch.dict(sys.modules, {"requests": req}):
         result = search_comprehensive("600519", "贵州茅台")
     assert len(result["dimensions"]) == 6
-    assert len(calls) == 6
-    assert "最新消息" in calls[0]
-    assert max_active == 2
+    assert "最新消息" in calls[0][1]
+    assert per_provider_max["tavily"] == 1
+    assert per_provider_max["bocha"] == 1
+    assert total_max == 2
     assert result["engines_errors"] == {}
     for dim, items in result["dimensions"].items():
-        assert len(items) == 1, f"{dim} should return its expected search result"
-        assert items[0]["url"].startswith("https://ex/贵州茅台 ")
+        assert len(items) == 2, f"{dim} should return results from both providers"
 
 
-def test_comprehensive_bounded_fanout_short_circuits_queued_dims_on_mid_batch_429(monkeypatch):
+def test_comprehensive_per_provider_lock_prevents_extra_calls_on_mid_batch_429(monkeypatch):
     import threading
 
     monkeypatch.setenv("BOCHA_API_KEY", "fixture")
@@ -458,6 +481,6 @@ def test_comprehensive_bounded_fanout_short_circuits_queued_dims_on_mid_batch_42
     req.post.side_effect = post
     with patch.dict(sys.modules, {"requests": req}):
         result = search_comprehensive("600519", "贵州茅台")
-    # Probe (1) + at most COMPREHENSIVE_MAX_WORKERS (2) in-flight before 429 trips the circuit breaker.
-    assert len(calls) <= 3
+    # Per-provider lock ensures zero duplicate in-flight requests after 429: 1 probe + 1 failing call only.
+    assert len(calls) == 2
     assert "bocha" in result["engines_errors"]

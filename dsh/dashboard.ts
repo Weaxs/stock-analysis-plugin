@@ -392,71 +392,18 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
     };
   }
 
-  const pendingPhases: Array<{ market: string; resolve: (value: unknown) => void; reject: (error: unknown) => void }> = [];
-  let phasesScheduled = false;
-  function batchedPhase(region: Region): Promise<unknown> {
-    const market = region.toUpperCase();
-    return new Promise((resolve, reject) => {
-      pendingPhases.push({ market, resolve, reject });
-      if (!phasesScheduled) {
-        phasesScheduled = true;
-        queueMicrotask(flushPhases);
-      }
-    });
-  }
-  function runSinglePhase(item: { market: string; resolve: (value: unknown) => void; reject: (error: unknown) => void }) {
-    limiter.run(0, () => py("trading_calendar.py", ["phase", item.market], 10_000)).then(
-      value => {
-        if (!value || typeof value !== "object" || Array.isArray(value) || "error" in value) {
-          item.reject(new Error("交易阶段暂不可用"));
-        } else {
-          item.resolve(value);
-        }
-      },
-      error => item.reject(error),
-    );
-  }
-  function flushPhases() {
-    phasesScheduled = false;
-    const batch = pendingPhases.splice(0);
-    if (!batch.length) return;
-    if (disposed) {
-      batch.forEach(item => item.reject(new Error("仪表盘已停止")));
-      return;
-    }
-    if (batch.length === 1) {
-      runSinglePhase(batch[0]);
-      return;
-    }
-    const markets = batch.map(item => item.market).join(",");
-    limiter.run(0, () => py("trading_calendar.py", ["phases", markets], 10_000)).then(
-      map => {
-        if (!map || typeof map !== "object" || Array.isArray(map) || "error" in map) {
-          throw new Error("交易阶段暂不可用");
-        }
-        const record = map as Record<string, unknown>;
-        for (const item of batch) {
-          const value = record[item.market] as Record<string, unknown> | undefined;
-          if (!value || typeof value !== "object" || value.error) item.reject(new Error("交易阶段暂不可用"));
-          else item.resolve(value);
-        }
-      },
-    ).catch(error => {
-      if (disposed) {
-        batch.forEach(item => item.reject(error));
-        return;
-      }
-      // Process-level failure (timeout/crash): isolate each market with its own phase lookup.
-      for (const item of batch) runSinglePhase(item);
-    });
-  }
-
   function jobs(symbols: string[]): Job[] {
     const list: Job[] = [];
     for (const region of REGIONS) {
       list.push({
-        key: `phase:${region}`, kind: "phase", region, priority: 0, batched: true,
-        run: () => batchedPhase(region),
+        key: `phase:${region}`, kind: "phase", region, priority: 0,
+        run: async () => {
+          const value = await py("trading_calendar.py", ["phase", region.toUpperCase()], 10_000);
+          if (!value || typeof value !== "object" || Array.isArray(value) || "error" in value) {
+            throw new Error("交易阶段暂不可用");
+          }
+          return value;
+        },
       });
     }
     for (const symbol of symbols) list.push(quoteJob(symbol, 1));
@@ -585,9 +532,8 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
     const now = Date.now();
     const started = limiter.hold(() => {
       const tasks = list.filter(job => due(job, now)).sort((a, b) => a.priority - b.priority).map(start);
-      // Submit queued phase/quote/kline batches before releasing limiter dispatch so priority-0 phases
-      // and priority-1 quotes enter workers ahead of priority-2 overseas index jobs.
-      flushPhases();
+      // Submit queued quote/kline batches before releasing limiter dispatch so priority-1 quotes
+      // enter workers ahead of priority-2 overseas index jobs.
       for (const key of [...pendingBatches.keys()]) {
         flushBatch(key.startsWith("quotes:") ? "quotes" : "klines", key);
       }
