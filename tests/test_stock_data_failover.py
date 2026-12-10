@@ -636,7 +636,7 @@ class TestSectorFlowFailover:
             {
                 "行业": ["酿酒行业", "银行"],
                 "行业-涨跌幅": [1.2, 0.3],
-                "净额": [5e8, 2e8],
+                "净额": [5.0, 2.0],  # 亿元
             }
         )
         mock_ak.stock_fund_flow_industry.return_value = sina_df
@@ -651,8 +651,11 @@ class TestSectorFlowFailover:
         with patch.dict(sys.modules, {"akshare": mock_ak}):
             result = cmd_capital_flow(Namespace(symbol=None, mode="sector_flow"))
         assert result[0]["source"] == "sina"
-        assert result[0]["name"] == "酿酒行业" and result[0]["main_net_inflow"] == 5e8
+        assert result[0]["name"] == "酿酒行业"
+        # Sina 净额 is total net inflow in 亿元 -> surfaced as net_inflow in 元.
+        assert result[0]["net_inflow"] == 5.0 * 1e8
         # Sina has no 主力/超大单 split; those keys must not be fabricated.
+        assert "main_net_inflow" not in result[0]
         assert "super_large_net" not in result[0]
 
     def test_both_fail_returns_error(self, monkeypatch):

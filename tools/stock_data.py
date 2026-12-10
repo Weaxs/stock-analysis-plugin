@@ -1599,8 +1599,11 @@ def _sector_flow_em() -> list:
 def _sector_flow_sina() -> list:
     """Sina industry fund flow (即时) as the eastmoney fallback.
 
-    Sina exposes 净额 (net inflow) and 行业-涨跌幅 but no 主力/超大单/大单 split,
-    so those keys stay absent rather than fabricated."""
+    Sina's 净额 is the TOTAL net inflow (流入资金-流出资金, in 亿元), not
+    eastmoney's 主力净流入 (main-force only, in 元). To avoid presenting a
+    semantically different number under the same key, sina rows use a distinct
+    `net_inflow` key (converted to 元) and leave `main_net_inflow` /
+    `main_pct` / `super_large_net` / `large_net` absent rather than fabricated."""
     import akshare as ak
     import pandas as pd
 
@@ -1610,16 +1613,17 @@ def _sector_flow_sina() -> list:
     col_map = {
         "行业": "name",
         "行业-涨跌幅": "change_pct",
-        "净额": "main_net_inflow",
+        "净额": "net_inflow",
     }
     df = df.rename(columns=col_map)
     keep = [c for c in col_map.values() if c in df.columns]
     df = df[keep]
-    for c in ("change_pct", "main_net_inflow"):
+    for c in ("change_pct", "net_inflow"):
         if c in df.columns:
             df[c] = pd.to_numeric(df[c], errors="coerce")
-    if "main_net_inflow" in df.columns:
-        df = df.sort_values("main_net_inflow", ascending=False)
+    if "net_inflow" in df.columns:
+        df["net_inflow"] = df["net_inflow"] * 1e8  # 亿元 -> 元, matching eastmoney's unit
+        df = df.sort_values("net_inflow", ascending=False)
     return [_clean_row(r) for r in df.head(20).to_dict("records")]
 
 
