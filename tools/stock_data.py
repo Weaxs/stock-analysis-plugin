@@ -159,7 +159,13 @@ def _failover(sources: list, label: str, evidence: bool = False):
                 return result
         except Exception as e:
             misses += isinstance(e, _QuoteMissing)
-            errors.append(f"{name}: {type(e).__name__}: {scrub_secrets(str(e))}")
+            # Bound each provider's message before joining: cmd handlers run the
+            # aggregate through error_message (300-char cap), so an unbounded first
+            # error would truncate away the later providers' diagnostics entirely.
+            detail = scrub_secrets(str(e))
+            if len(detail) > 140:
+                detail = detail[:137] + "..."
+            errors.append(f"{name}: {type(e).__name__}: {detail}")
     if errors:
         error_type = _ExchangeQuoteMissing if misses == len(sources) else RuntimeError
         raise error_type(f"{label}: {'; '.join(errors)}")
@@ -1576,27 +1582,77 @@ def _capital_flow_efinance(symbol: str) -> list:
     return [_clean_row(r) for r in df.to_dict("records")]
 
 
+def _sector_flow_em() -> list:
+    """Eastmoney sector fund-flow ranking via akshare (今日 行业资金流)."""
+    import akshare as ak
+
+    fetch = getattr(ak, "stock_fund_flow_sector_rank_em", None) or getattr(ak, "stock_sector_fund_flow_rank", None)
+    if fetch is None:
+        raise ValueError("akshare eastmoney sector fund flow endpoint unavailable")
+    df = _akshare_retry(fetch)
+    if df is None or df.empty:
+        raise ValueError("eastmoney sector fund flow returned empty")
+    col_map = {
+        "名称": "name",
+        "今日涨跌幅": "change_pct",
+        "今日主力净流入-净额": "main_net_inflow",
+        "今日主力净流入-净占比": "main_pct",
+        "今日超大单净流入-净额": "super_large_net",
+        "今日大单净流入-净额": "large_net",
+    }
+    df = df.rename(columns=col_map)
+    keep = [c for c in col_map.values() if c in df.columns]
+    return [_clean_row(r) for r in df[keep].head(20).to_dict("records")]
+
+
+def _sector_flow_industry() -> list:
+    """Industry fund flow (即时) as the eastmoney fallback.
+
+    Backed by akshare's industry fund-flow endpoint: `stock_fund_flow_industry`
+    (sina) on older releases, renamed to `stock_fund_flow_industry_ths`
+    (同花顺) from ~1.20.54. Both return identical columns (行业/行业-涨跌幅/净额).
+
+    The 净额 here is the TOTAL net inflow (流入资金-流出资金, in 亿元), not
+    eastmoney's 主力净流入 (main-force only, in 元). To avoid presenting a
+    semantically different number under the same key, these rows use a distinct
+    `net_inflow` key (converted to 元) and leave `main_net_inflow` /
+    `main_pct` / `super_large_net` / `large_net` absent rather than fabricated."""
+    import akshare as ak
+    import pandas as pd
+
+    fetch = getattr(ak, "stock_fund_flow_industry", None) or getattr(ak, "stock_fund_flow_industry_ths", None)
+    if fetch is None:
+        raise ValueError("akshare industry fund flow endpoint unavailable")
+    df = _akshare_retry(fetch, symbol="即时")
+    if df is None or df.empty:
+        raise ValueError("industry fund flow returned empty")
+    col_map = {
+        "行业": "name",
+        "行业-涨跌幅": "change_pct",
+        "净额": "net_inflow",
+    }
+    df = df.rename(columns=col_map)
+    keep = [c for c in col_map.values() if c in df.columns]
+    df = df[keep]
+    for c in ("change_pct", "net_inflow"):
+        if c in df.columns:
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+    if "net_inflow" in df.columns:
+        df["net_inflow"] = df["net_inflow"] * 1e8  # 亿元 -> 元, matching eastmoney's unit
+        df = df.sort_values("net_inflow", ascending=False)
+    return [_clean_row(r) for r in df.head(20).to_dict("records")]
+
+
 def cmd_capital_flow(args):
     mode = getattr(args, "mode", "detail")
 
     if mode == "sector_flow":
+        sources = [
+            _sourced("eastmoney", _sector_flow_em),
+            _sourced("industry_flow", _sector_flow_industry),
+        ]
         try:
-            import akshare as ak
-
-            df = _akshare_retry(getattr(ak, "stock_fund_flow_sector_rank_em", None) or ak.stock_sector_fund_flow_rank)
-            if df is None or df.empty:
-                return {"error": "Sector fund flow data unavailable"}
-            col_map = {
-                "名称": "name",
-                "今日涨跌幅": "change_pct",
-                "今日主力净流入-净额": "main_net_inflow",
-                "今日主力净流入-净占比": "main_pct",
-                "今日超大单净流入-净额": "super_large_net",
-                "今日大单净流入-净额": "large_net",
-            }
-            df = df.rename(columns=col_map)
-            keep = [c for c in col_map.values() if c in df.columns]
-            return [_clean_row(r) for r in df[keep].head(20).to_dict("records")]
+            return _failover(sources, label="sector_flow")
         except Exception as e:
             return {"error": error_message(e)}
 
@@ -3511,6 +3567,43 @@ def _market_stats_a() -> dict:
         "top5_losers": losers,
         "limit_up_samples": zt_samples,
         "limit_down_samples": dt_samples,
+        "source": "eastmoney",
+    }
+
+
+def _market_stats_a_legu() -> dict:
+    """Legu (乐咕) A-share breadth as the eastmoney fallback (issue #115).
+
+    Provides up/down/flat and limit-up/down counts only; median, turnover and
+    per-stock mover/limit samples are eastmoney-only and stay null here."""
+    import akshare as ak
+
+    df = _akshare_retry(ak.stock_market_activity_legu)
+    if df is None or df.empty:
+        raise ValueError("legu market activity returned empty")
+    activity = {str(r["item"]).strip(): _parse_float(r["value"]) for _, r in df.iterrows()}
+
+    def count(key):
+        v = activity.get(key)
+        return int(v) if v is not None else 0
+
+    up, down, flat = count("上涨"), count("下跌"), count("平盘")
+    if up + down + flat <= 0:
+        raise ValueError("legu market activity has no breadth counts")
+    return {
+        "total_stocks": up + down + flat,
+        "up_count": up,
+        "down_count": down,
+        "flat_count": flat,
+        "limit_up_count": count("涨停"),
+        "limit_down_count": count("跌停"),
+        "median_change_pct": None,
+        "total_turnover": None,
+        "top5_gainers": [],
+        "top5_losers": [],
+        "limit_up_samples": [],
+        "limit_down_samples": [],
+        "source": "legu",
     }
 
 
@@ -3619,8 +3712,13 @@ def cmd_market_stats(args):
                     [("eastmoney", lambda: _market_stats_clist("HK")), ("tradingview", _market_stats_tradingview_hk)],
                     label="market_stats_hk",
                 )
+            elif market == "A":
+                stats = _failover(
+                    [("eastmoney", _market_stats_a), ("legu", _market_stats_a_legu)],
+                    label="market_stats_a",
+                )
             else:
-                stats = _market_stats_a() if market == "A" else _market_stats_clist(market)
+                stats = _market_stats_clist(market)
         # The mean needs every stock's change; the key stays for the JSON contract.
         return _clean_row({"avg_change_pct": None, **stats})
     except Exception as e:
