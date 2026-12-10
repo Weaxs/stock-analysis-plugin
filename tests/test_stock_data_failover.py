@@ -607,7 +607,7 @@ class TestCmdCapitalFlowFailover:
 
 
 class TestSectorFlowFailover:
-    """Issue #115: sector_flow degrades from eastmoney to the sina industry flow."""
+    """Issue #115: sector_flow degrades from eastmoney to the industry fund flow."""
 
     def test_eastmoney_primary(self, monkeypatch):
         import pandas as pd
@@ -628,35 +628,57 @@ class TestSectorFlowFailover:
         assert result[0]["name"] == "半导体" and result[0]["source"] == "eastmoney"
         assert result[0]["main_net_inflow"] == 1e9
 
-    def test_falls_back_to_sina_when_eastmoney_fails(self, monkeypatch):
+    def test_falls_back_to_industry_flow_when_eastmoney_fails(self, monkeypatch):
         import pandas as pd
 
         mock_ak = MagicMock()
-        sina_df = pd.DataFrame(
+        industry_df = pd.DataFrame(
             {
                 "行业": ["酿酒行业", "银行"],
                 "行业-涨跌幅": [1.2, 0.3],
                 "净额": [5.0, 2.0],  # 亿元
             }
         )
-        mock_ak.stock_fund_flow_industry.return_value = sina_df
+        mock_ak.stock_fund_flow_industry.return_value = industry_df
 
         def fake_retry(fn, *a, **k):
-            # The eastmoney leg raises; the sina industry-flow leg returns data.
+            # The eastmoney leg raises; the industry-flow leg returns data.
             if fn is mock_ak.stock_fund_flow_industry:
-                return sina_df
+                return industry_df
             raise ConnectionError("eastmoney rate-limited")
 
         monkeypatch.setattr("tools.stock_data._akshare_retry", fake_retry)
         with patch.dict(sys.modules, {"akshare": mock_ak}):
             result = cmd_capital_flow(Namespace(symbol=None, mode="sector_flow"))
-        assert result[0]["source"] == "sina"
+        assert result[0]["source"] == "industry_flow"
         assert result[0]["name"] == "酿酒行业"
-        # Sina 净额 is total net inflow in 亿元 -> surfaced as net_inflow in 元.
+        # 净额 is total net inflow in 亿元 -> surfaced as net_inflow in 元.
         assert result[0]["net_inflow"] == 5.0 * 1e8
-        # Sina has no 主力/超大单 split; those keys must not be fabricated.
+        # No 主力/超大单 split on this source; those keys must not be fabricated.
         assert "main_net_inflow" not in result[0]
         assert "super_large_net" not in result[0]
+
+    def test_fallback_uses_ths_name_when_sina_removed(self, monkeypatch):
+        """Newer akshare (>=1.20.54) removes stock_fund_flow_industry; the
+        industry flow is exported as stock_fund_flow_industry_ths instead."""
+        import pandas as pd
+
+        mock_ak = MagicMock(spec=[])  # no attributes by default
+        industry_df = pd.DataFrame({"行业": ["半导体"], "行业-涨跌幅": [1.84], "净额": [24.16]})
+        mock_ak.stock_fund_flow_industry_ths = MagicMock(return_value=industry_df)
+        # stock_fund_flow_industry is absent on this mock (spec=[]), so getattr
+        # returns None and the _ths name must be picked up.
+
+        def fake_retry(fn, *a, **k):
+            if fn is mock_ak.stock_fund_flow_industry_ths:
+                return industry_df
+            raise ConnectionError("eastmoney rate-limited")
+
+        monkeypatch.setattr("tools.stock_data._akshare_retry", fake_retry)
+        with patch.dict(sys.modules, {"akshare": mock_ak}):
+            result = cmd_capital_flow(Namespace(symbol=None, mode="sector_flow"))
+        assert result[0]["source"] == "industry_flow"
+        assert result[0]["name"] == "半导体" and result[0]["net_inflow"] == 24.16 * 1e8
 
     def test_both_fail_returns_error(self, monkeypatch):
         monkeypatch.setattr("tools.stock_data._akshare_retry", MagicMock(side_effect=ConnectionError("down")))

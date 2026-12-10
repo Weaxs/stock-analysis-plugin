@@ -1580,7 +1580,10 @@ def _sector_flow_em() -> list:
     """Eastmoney sector fund-flow ranking via akshare (今日 行业资金流)."""
     import akshare as ak
 
-    df = _akshare_retry(getattr(ak, "stock_fund_flow_sector_rank_em", None) or ak.stock_sector_fund_flow_rank)
+    fetch = getattr(ak, "stock_fund_flow_sector_rank_em", None) or getattr(ak, "stock_sector_fund_flow_rank", None)
+    if fetch is None:
+        raise ValueError("akshare eastmoney sector fund flow endpoint unavailable")
+    df = _akshare_retry(fetch)
     if df is None or df.empty:
         raise ValueError("eastmoney sector fund flow returned empty")
     col_map = {
@@ -1596,20 +1599,27 @@ def _sector_flow_em() -> list:
     return [_clean_row(r) for r in df[keep].head(20).to_dict("records")]
 
 
-def _sector_flow_sina() -> list:
-    """Sina industry fund flow (即时) as the eastmoney fallback.
+def _sector_flow_industry() -> list:
+    """Industry fund flow (即时) as the eastmoney fallback.
 
-    Sina's 净额 is the TOTAL net inflow (流入资金-流出资金, in 亿元), not
+    Backed by akshare's industry fund-flow endpoint: `stock_fund_flow_industry`
+    (sina) on older releases, renamed to `stock_fund_flow_industry_ths`
+    (同花顺) from ~1.20.54. Both return identical columns (行业/行业-涨跌幅/净额).
+
+    The 净额 here is the TOTAL net inflow (流入资金-流出资金, in 亿元), not
     eastmoney's 主力净流入 (main-force only, in 元). To avoid presenting a
-    semantically different number under the same key, sina rows use a distinct
+    semantically different number under the same key, these rows use a distinct
     `net_inflow` key (converted to 元) and leave `main_net_inflow` /
     `main_pct` / `super_large_net` / `large_net` absent rather than fabricated."""
     import akshare as ak
     import pandas as pd
 
-    df = _akshare_retry(ak.stock_fund_flow_industry, symbol="即时")
+    fetch = getattr(ak, "stock_fund_flow_industry", None) or getattr(ak, "stock_fund_flow_industry_ths", None)
+    if fetch is None:
+        raise ValueError("akshare industry fund flow endpoint unavailable")
+    df = _akshare_retry(fetch, symbol="即时")
     if df is None or df.empty:
-        raise ValueError("sina industry fund flow returned empty")
+        raise ValueError("industry fund flow returned empty")
     col_map = {
         "行业": "name",
         "行业-涨跌幅": "change_pct",
@@ -1633,7 +1643,7 @@ def cmd_capital_flow(args):
     if mode == "sector_flow":
         sources = [
             _sourced("eastmoney", _sector_flow_em),
-            _sourced("sina", _sector_flow_sina),
+            _sourced("industry_flow", _sector_flow_industry),
         ]
         try:
             return _failover(sources, label="sector_flow")
