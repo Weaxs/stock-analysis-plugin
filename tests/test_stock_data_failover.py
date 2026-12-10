@@ -606,6 +606,62 @@ class TestCmdCapitalFlowFailover:
         assert "error" in result
 
 
+class TestSectorFlowFailover:
+    """Issue #115: sector_flow degrades from eastmoney to the sina industry flow."""
+
+    def test_eastmoney_primary(self, monkeypatch):
+        import pandas as pd
+
+        df = pd.DataFrame(
+            {
+                "名称": ["半导体"],
+                "今日涨跌幅": [2.5],
+                "今日主力净流入-净额": [1e9],
+                "今日主力净流入-净占比": [5.0],
+                "今日超大单净流入-净额": [6e8],
+                "今日大单净流入-净额": [4e8],
+            }
+        )
+        monkeypatch.setattr("tools.stock_data._akshare_retry", lambda *a, **k: df)
+        with patch.dict(sys.modules, {"akshare": MagicMock()}):
+            result = cmd_capital_flow(Namespace(symbol=None, mode="sector_flow"))
+        assert result[0]["name"] == "半导体" and result[0]["source"] == "eastmoney"
+        assert result[0]["main_net_inflow"] == 1e9
+
+    def test_falls_back_to_sina_when_eastmoney_fails(self, monkeypatch):
+        import pandas as pd
+
+        mock_ak = MagicMock()
+        sina_df = pd.DataFrame(
+            {
+                "行业": ["酿酒行业", "银行"],
+                "行业-涨跌幅": [1.2, 0.3],
+                "净额": [5e8, 2e8],
+            }
+        )
+        mock_ak.stock_fund_flow_industry.return_value = sina_df
+
+        def fake_retry(fn, *a, **k):
+            # The eastmoney leg raises; the sina industry-flow leg returns data.
+            if fn is mock_ak.stock_fund_flow_industry:
+                return sina_df
+            raise ConnectionError("eastmoney rate-limited")
+
+        monkeypatch.setattr("tools.stock_data._akshare_retry", fake_retry)
+        with patch.dict(sys.modules, {"akshare": mock_ak}):
+            result = cmd_capital_flow(Namespace(symbol=None, mode="sector_flow"))
+        assert result[0]["source"] == "sina"
+        assert result[0]["name"] == "酿酒行业" and result[0]["main_net_inflow"] == 5e8
+        # Sina has no 主力/超大单 split; those keys must not be fabricated.
+        assert "super_large_net" not in result[0]
+
+    def test_both_fail_returns_error(self, monkeypatch):
+        monkeypatch.setattr("tools.stock_data._akshare_retry", MagicMock(side_effect=ConnectionError("down")))
+        with patch.dict(sys.modules, {"akshare": MagicMock()}):
+            result = cmd_capital_flow(Namespace(symbol=None, mode="sector_flow"))
+        assert "error" in result
+
+
 class TestCmdCapitalFlowSummary:
     def _run_summary(self, monkeypatch, df):
         monkeypatch.setattr("tools.stock_data._akshare_retry", lambda *args, **kwargs: df)
@@ -1482,8 +1538,37 @@ class TestMarketStats:
         assert len(fake.calls) < 30  # two binary searches over 1000 ranks, not 10 full pages
 
     def test_provider_failure_is_clean_error(self, monkeypatch):
+        """Both eastmoney and the legu fallback failing yields an aggregated error."""
         monkeypatch.setattr("tools.stock_data._get_json", MagicMock(side_effect=ConnectionError("blocked")))
-        assert cmd_market_stats(Namespace(market="A")) == {"error": "blocked"}
+        mock_ak = MagicMock()
+        mock_ak.stock_market_activity_legu.side_effect = ConnectionError("legu blocked")
+        with patch.dict(sys.modules, {"akshare": mock_ak}):
+            result = cmd_market_stats(Namespace(market="A"))
+        assert "blocked" in result["error"] and "legu" in result["error"]
+
+    def test_a_share_falls_back_to_legu_when_eastmoney_fails(self, monkeypatch):
+        """Issue #115: eastmoney breadth failure degrades to legu up/down/limit counts."""
+        import pandas as pd
+
+        monkeypatch.setattr("tools.stock_data._get_json", MagicMock(side_effect=ConnectionError("blocked")))
+        legu = pd.DataFrame(
+            [
+                {"item": "上涨", "value": 4362.0},
+                {"item": "下跌", "value": 747.0},
+                {"item": "平盘", "value": 113.0},
+                {"item": "涨停", "value": 62.0},
+                {"item": "跌停", "value": 6.0},
+            ]
+        )
+        mock_ak = MagicMock()
+        mock_ak.stock_market_activity_legu.return_value = legu
+        with patch.dict(sys.modules, {"akshare": mock_ak}):
+            stats = cmd_market_stats(Namespace(market="A"))
+        assert stats["source"] == "legu"
+        assert (stats["up_count"], stats["down_count"], stats["flat_count"]) == (4362, 747, 113)
+        assert (stats["limit_up_count"], stats["limit_down_count"]) == (62, 6)
+        assert stats["total_stocks"] == 4362 + 747 + 113
+        assert stats["median_change_pct"] is None and stats["total_turnover"] is None
 
     @pytest.mark.parametrize("bad_rank", [None, {}, {"f3": None}, {"f3": "unavailable"}])
     def test_hk_breadth_does_not_count_invalid_rank_responses_as_flat(self, monkeypatch, bad_rank):
