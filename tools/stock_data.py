@@ -159,7 +159,13 @@ def _failover(sources: list, label: str, evidence: bool = False):
                 return result
         except Exception as e:
             misses += isinstance(e, _QuoteMissing)
-            errors.append(f"{name}: {type(e).__name__}: {scrub_secrets(str(e))}")
+            # Bound each provider's message before joining: cmd handlers run the
+            # aggregate through error_message (300-char cap), so an unbounded first
+            # error would truncate away the later providers' diagnostics entirely.
+            detail = scrub_secrets(str(e))
+            if len(detail) > 140:
+                detail = detail[:137] + "..."
+            errors.append(f"{name}: {type(e).__name__}: {detail}")
     if errors:
         error_type = _ExchangeQuoteMissing if misses == len(sources) else RuntimeError
         raise error_type(f"{label}: {'; '.join(errors)}")

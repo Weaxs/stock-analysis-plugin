@@ -686,6 +686,24 @@ class TestSectorFlowFailover:
             result = cmd_capital_flow(Namespace(symbol=None, mode="sector_flow"))
         assert "error" in result
 
+    def test_long_primary_error_keeps_fallback_diagnostic(self, monkeypatch):
+        """A 300-char eastmoney error must not truncate away the industry_flow
+        diagnostic when the aggregate is bounded to 300 chars (PR #116 review)."""
+        long_msg = "eastmoney push2 rate limited " + ("x" * 300)
+        mock_ak = MagicMock()
+
+        def fake_retry(fn, *a, **k):
+            # eastmoney primary resolves to stock_fund_flow_sector_rank_em on the mock.
+            if fn is mock_ak.stock_fund_flow_sector_rank_em:
+                raise ConnectionError(long_msg)
+            raise ConnectionError("industry flow also down")
+
+        monkeypatch.setattr("tools.stock_data._akshare_retry", fake_retry)
+        with patch.dict(sys.modules, {"akshare": mock_ak}):
+            result = cmd_capital_flow(Namespace(symbol=None, mode="sector_flow"))
+        assert "industry_flow" in result["error"]
+        assert "industry flow also down" in result["error"]
+
 
 class TestCmdCapitalFlowSummary:
     def _run_summary(self, monkeypatch, df):
