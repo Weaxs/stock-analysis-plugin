@@ -18,6 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import trading_calendar
 from _subproc import command_timeout, error_message, utf8_stdio
 from _subproc import run_tool as _run_tool
 from signal_tracker import _append_record, _load_records, _store_lock
@@ -76,6 +77,52 @@ def calc_temperature(stats: dict, indices: list) -> dict:
     return {"score": round(temperature, 1), "level": level, "signal": signal}
 
 
+def _cn_breadth_session() -> str | None:
+    phase = trading_calendar.market_phase("CN")
+    day, state, reason = phase.get("date"), phase.get("phase"), phase.get("trading_day_reason")
+    if not day:
+        return None
+    if (state == "closed" and reason in ("holiday", "weekend")) or (state == "pre_market" and reason == "trading_day"):
+        assumed = []
+        prior = trading_calendar.prev_trading_days("CN", count=1, from_date=day, assumed=assumed)
+        return prior[0] if prior and not assumed else None
+    if reason == "trading_day" and state in ("morning", "lunch_break", "afternoon", "intraday", "post_market"):
+        return day
+    return None
+
+
+def market_temperature(market: str, stats: dict | None, indices: list | None) -> tuple[dict, list[str]]:
+    """For A-shares, only compare breadth from the applicable confirmed trading session."""
+    if market != "A":
+        return calc_temperature(stats, indices), []
+
+    warnings = []
+    usable_indices = [row for row in indices if _index_change(row) is not None] if isinstance(indices, list) else []
+    if any(not row.get("data_as_of") for row in usable_indices):
+        warnings.append("Index quote timestamps unavailable; index freshness is not verified")
+    if not isinstance(stats, dict) or not stats or "error" in stats:
+        return calc_temperature(None, indices), warnings
+
+    trade_date = stats.get("trade_date")
+    if not trade_date:
+        reason = "breadth trade date is unknown"
+    else:
+        try:
+            session = _cn_breadth_session()
+        except Exception:
+            session = None
+        if trade_date == session:
+            return calc_temperature(stats, indices), warnings
+        reason = (
+            f"breadth trade date {trade_date} does not match session {session}"
+            if session
+            else "session date is unconfirmed"
+        )
+    fallback = "using index-only sentiment" if usable_indices else "no usable index changes"
+    warnings.append(f"A-share breadth excluded: {reason}; {fallback}")
+    return calc_temperature(None, indices), warnings
+
+
 def _signal_to_stance(signal: str) -> str | None:
     return {"green": "offensive", "yellow": "balanced", "red": "defensive"}.get(signal)
 
@@ -114,7 +161,7 @@ def review_market(market: str = "A", *, run=None) -> dict:
             except Exception:
                 results[key] = None
 
-    temperature = calc_temperature(results.get("stats"), results.get("indices"))
+    temperature, sentiment_warnings = market_temperature(market, results.get("stats"), results.get("indices"))
     warnings = [
         f"{key} data unavailable"
         for key, value in results.items()
@@ -129,6 +176,7 @@ def review_market(market: str = "A", *, run=None) -> dict:
             )
         )
     ]
+    warnings.extend(sentiment_warnings)
     if temperature["score"] is None:
         warnings.append("Insufficient market data to determine temperature or strategy stance")
 

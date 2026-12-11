@@ -104,6 +104,28 @@ class TestMarketPhase:
         assert r["sessions"] == [("09:30", "16:00")]
         assert r["timezone"] == "America/New_York"
 
+    @pytest.mark.parametrize(
+        "market, at, phase, sessions",
+        [
+            ("US", "2026-11-27T14:00:00", "post_market", [("09:30", "13:00")]),
+            ("US", "2026-11-27T13:00:01", "post_market", [("09:30", "13:00")]),
+            ("US", "2026-11-30T14:00:00", "intraday", [("09:30", "16:00")]),
+            ("HK", "2026-12-24T14:00:00", "post_market", [("09:30", "12:00")]),
+        ],
+    )
+    def test_phase_uses_dated_exchange_session(self, market, at, phase, sessions):
+        result = tc.market_phase(market, at)
+        assert result["phase"] == phase
+        assert result["sessions"] == sessions
+        assert result["trading_day_reason"] == "trading_day"
+        assert result["sessions_estimated"] is False
+
+    def test_out_of_coverage_session_hours_are_estimated(self, trading_day_on):
+        result = tc.market_phase("US", "2099-11-30T14:00:00")
+        assert result["phase"] == "intraday"
+        assert result["sessions"] == [("09:30", "16:00")]
+        assert result["sessions_estimated"] is True
+
     def test_jp_lunch_break(self, trading_day_on):
         assert tc.market_phase("JP", "2026-09-18T12:00:00")["phase"] == "lunch_break"
         # XTKS closes at 15:30 (TSE extended its close from 15:00 in 2024-11)
@@ -490,9 +512,9 @@ class TestPhaseCachingAndBatch:
     def test_cached_sessions_and_exchange_days_skip_xcals_on_warm_hit(self, monkeypatch):
         pytest.importorskip("exchange_calendars")
         # Prime disk cache, then clear in-process memos and block exchange_calendars import.
-        first_phase = tc.market_phase("US", "2026-09-18T10:30:00")
-        assert first_phase["phase"] == "intraday"
-        assert first_phase["sessions"] == [("09:30", "16:00")]
+        first_phase = tc.market_phase("US", "2026-11-27T14:00:00")
+        assert first_phase["phase"] == "post_market"
+        assert first_phase["sessions"] == [("09:30", "13:00")]
         first_day = tc.is_trading_day("US", "2026-09-18")
         assert first_day["is_trading_day"] is True
         assert first_day["source"] == "exchange-calendars"
@@ -500,7 +522,7 @@ class TestPhaseCachingAndBatch:
         monkeypatch.setattr(tc, "_MARKET_SESSIONS", {})
         monkeypatch.setattr(tc, "_EXCHANGE_SESSIONS", {})
         with patch.dict(sys.modules, {"exchange_calendars": None}):
-            warm_phase = tc.market_phase("US", "2026-09-18T10:30:00")
+            warm_phase = tc.market_phase("US", "2026-11-27T14:00:00")
             warm_day = tc.is_trading_day("US", "2026-09-18")
         assert warm_phase == first_phase
         assert warm_day == first_day

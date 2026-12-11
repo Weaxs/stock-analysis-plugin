@@ -1810,7 +1810,7 @@
       "type": "object",
       "properties": {
         "limit": {
-          "type": "number",
+          "type": "integer",
           "description": "返回条数，默认 10"
         }
       }

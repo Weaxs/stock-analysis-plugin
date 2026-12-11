@@ -224,6 +224,34 @@ def test_tools_call_runs_python_cli():
     assert payload and "error" not in payload
 
 
+def test_review_history_limit_uses_integer_value_not_json_number_spelling(tmp_path, monkeypatch):
+    store = tmp_path / "reviews.jsonl"
+    records = [{"review_date": f"2025-01-{day:02d}"} for day in range(1, 12)]
+    store.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+    monkeypatch.setenv("STOCK_REVIEW_STORE", str(store))
+
+    got = _by_id(
+        INIT,
+        INITIALIZED,
+        *(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "method": "tools/call",
+                "params": {"name": "get_review_history", "arguments": args},
+            }
+            for request_id, args in enumerate(({}, {"limit": 1}, {"limit": 1.0}, {"limit": 1.5}), start=2)
+        ),
+    )
+    for request_id, expected in ((2, records[-10:][::-1]), (3, records[-1:]), (4, records[-1:])):
+        result = got[request_id]["result"]
+        assert result["isError"] is False, result
+        assert json.loads(result["content"][0]["text"]) == {"count": len(expected), "records": expected}
+    error = got[5]["result"]
+    assert error["isError"] is True
+    assert json.loads(error["content"][0]["text"]) == {"error": "limit must be an integer"}
+
+
 def test_errors_are_json_rpc_errors_or_tool_error_results():
     got = _by_id(
         INIT,

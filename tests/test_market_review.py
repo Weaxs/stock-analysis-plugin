@@ -77,7 +77,44 @@ class TestSignalToStance:
         assert _signal_to_stance("unknown") is None
 
 
+@pytest.fixture
+def saturday_after_cn_session(monkeypatch):
+    import trading_calendar
+
+    monkeypatch.setattr(
+        trading_calendar,
+        "market_phase",
+        lambda market: {"date": "2026-12-12", "phase": "closed", "trading_day_reason": "weekend"},
+    )
+    monkeypatch.setattr(
+        trading_calendar,
+        "is_trading_day",
+        lambda market, day: {"is_trading_day": day == "2026-12-11", "reason": "trading_day"},
+    )
+
+
 class TestReviewMarket:
+    @pytest.mark.parametrize(("trade_date", "score"), [("2026-12-11", 79.2), ("2026-12-10", 50.0), (None, 50.0)])
+    def test_review_cli_uses_last_session_breadth_on_weekend(
+        self, monkeypatch, capsys, saturday_after_cn_session, trade_date, score
+    ):
+        stats = {
+            "trade_date": trade_date,
+            "up_count": 190,
+            "down_count": 10,
+            "limit_up_count": 19,
+            "limit_down_count": 1,
+        }
+        responses = {"market_stats": stats, "market_indices": [{"change_pct": 0.0}]}
+        monkeypatch.setattr(mr, "_run_tool", lambda script, args, timeout: responses.get(args[0], {"ok": True}))
+        monkeypatch.setattr(sys, "argv", ["market_review.py", "review", "--market", "A"])
+        mr.main()
+        result = json.loads(capsys.readouterr().out)
+        assert result["stats"] == stats
+        assert result["temperature"]["score"] == score
+        assert any("index-only" in warning for warning in result["warnings"]) == (score == 50.0)
+        assert any("index quote timestamps" in warning.lower() for warning in result["warnings"])
+
     @patch("tools.market_review._run_tool")
     @pytest.mark.parametrize("failure", [None, {"error": "provider unavailable"}])
     def test_missing_market_data_has_no_temperature_or_stance(self, mock_run, failure):
@@ -133,10 +170,16 @@ class TestReviewMarket:
         assert "error" in result
 
     @patch("tools.market_review._run_tool")
-    def test_with_real_data(self, mock_run):
+    def test_with_real_data(self, mock_run, saturday_after_cn_session):
         def side_effect(script, args, timeout=30):
             if "market_stats" in args:
-                return {"up_count": 3000, "down_count": 1500, "limit_up_count": 40, "limit_down_count": 8}
+                return {
+                    "trade_date": "2026-12-11",
+                    "up_count": 3000,
+                    "down_count": 1500,
+                    "limit_up_count": 40,
+                    "limit_down_count": 8,
+                }
             if "market_indices" in args:
                 return [{"change_pct": 1.2}, {"change_pct": 0.8}]
             return None
@@ -270,10 +313,12 @@ class TestReviewArchive:
         {"code": "sh000001", "change_pct": None},
     ],
 )
-def test_failed_index_rows_and_empty_sectors_are_reported_as_partial(monkeypatch, failed_index):
+def test_failed_index_rows_and_empty_sectors_are_reported_as_partial(
+    monkeypatch, failed_index, saturday_after_cn_session
+):
     def fetch(script, args, *a, **kw):
         if args[0] == "market_stats":
-            return {"up_count": 90, "down_count": 10}
+            return {"trade_date": "2026-12-11", "up_count": 90, "down_count": 10}
         if args[0] == "market_indices":
             return [failed_index]
         if args[0] == "sector_rankings":

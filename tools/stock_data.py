@@ -2227,19 +2227,22 @@ def _snapshot_xuangu(filters: dict):
 def _snapshot_tencent(filters: dict):
     """Non-eastmoney A-share leg (issue #25): Tencent's board rank sorted by market cap."""
     floor = filters.get("market_cap_min") or 0
-    rows, total = [], None
-    while len(rows) < _SNAPSHOT_MAX_ROWS:
+    rows, total, offset = [], None, 0
+    while offset < _SNAPSHOT_MAX_ROWS:
+        count = min(200, _SNAPSHOT_MAX_ROWS - offset)
         params = {"_appver": "11.17.0", "board_code": "aStock", "sort_type": "marketValue", "direct": "down"}
         body = _get_json(
             "https://proxy.finance.qq.com/cgi/cgi-bin/rank/hs/getBoardRankList",
-            {**params, "offset": len(rows), "count": 200},
+            {**params, "offset": offset, "count": count},
         )
         data = body.get("data") or {}
-        total, ranked = data.get("total"), data.get("rank_list") or []
+        total, ranked = data.get("total"), (data.get("rank_list") or [])[:count]
         for item in ranked:
             cap = _parse_float(item.get("zsz"))  # 亿元
-            if cap is None or cap * 1e8 < floor:
-                return total, rows
+            if cap is None or not math.isfinite(cap):
+                continue
+            if cap * 1e8 < floor:
+                return total, rows, "Tencent", False
             turnover = _parse_float(item.get("turnover"))  # 万元
             row = {
                 "symbol": str(item.get("code", ""))[2:],
@@ -2256,11 +2259,12 @@ def _snapshot_tencent(filters: dict):
                 "volume_ratio": _parse_float(item.get("lb")),
             }
             rows.append(_clean_row(row))
-        if len(ranked) < 200:
+        offset += len(ranked)
+        if len(ranked) < count:
             break
     if not rows and not total:
         raise ValueError("tencent rank returned empty data")
-    return total, rows
+    return total, rows, "Tencent", offset >= _SNAPSHOT_MAX_ROWS
 
 
 # HK/US keep their historical column set: adding turnover_rate/volume_ratio (or US pb) would
@@ -2452,11 +2456,11 @@ def cmd_market_snapshot(args):
         else:
             return {"error": f"Unknown market: {market}"}
         with socket_timeout(25):
-            total, rows, *source = _failover(legs, label=f"snapshot_{market.lower()}")
+            total, rows, *metadata = _failover(legs, label=f"snapshot_{market.lower()}")
         result = {"market": market, "total_stocks": total, "rows": rows[:_SNAPSHOT_MAX_ROWS]}
-        if source:
-            result["source"] = source[0]
-        if len(rows) >= _SNAPSHOT_MAX_ROWS:
+        if metadata:
+            result["source"] = metadata[0]
+        if len(rows) >= _SNAPSHOT_MAX_ROWS or (len(metadata) > 1 and metadata[1]):
             result["truncated"] = True
         return result
     except Exception as e:
@@ -3523,36 +3527,64 @@ def _limit_samples(endpoint: str, sort: str, trade_date: str) -> list:
     ]
 
 
+def _breadth_trade_date(value) -> str | None:
+    # Eastmoney returns YYYYMMDD; LeGu embeds YYYY-MM-DD in display text.
+    dates = re.findall(r"(?<!\d)(?:\d{4}-\d{2}-\d{2}|\d{8})(?!\d)", str(value))
+    if len(dates) != 1:
+        return None
+    day = dates[0]
+    if len(day) == 8:
+        day = f"{day[:4]}-{day[4:6]}-{day[6:]}"
+    try:
+        return date.fromisoformat(day).isoformat()
+    except ValueError:
+        return None
+
+
 def _market_stats_a() -> dict:
     """A-share breadth from eastmoney's 涨跌分布 (buckets ±11 are limit moves) — no per-stock rows."""
     from concurrent.futures import ThreadPoolExecutor
 
+    def optional(future, default):
+        try:
+            return future.result()
+        except Exception:
+            return default
+
+    turnover_secids = ["1.000001", "0.399001", "0.899050"]
     with ThreadPoolExecutor(max_workers=4) as pool:
         fenbu_f = pool.submit(_get_json, "https://push2ex.eastmoney.com/getTopicZDFenBu", _EM_LIMIT_POOL)
-        index_f = pool.submit(_em_ulist, ["1.000001", "0.399001", "0.899050"], "f6")
+        index_f = pool.submit(_em_ulist, turnover_secids, "f6")
         gainers_f = pool.submit(_movers, "A", True)
         losers_f = pool.submit(_movers, "A", False)
         body = fenbu_f.result().get("data") or {}
         buckets = {int(k): int(v) for item in body.get("fenbu") or [] for k, v in item.items()}
         if not buckets:
             raise ValueError("eastmoney breadth distribution unavailable")
-        index_rows = index_f.result()
-        total, gainers = gainers_f.result()
-        _, losers = losers_f.result()
+        index_rows = optional(index_f, [])
+        gainers_total, gainers = optional(gainers_f, (0, []))
+        losers_total, losers = optional(losers_f, (0, []))
+        total = gainers_total or losers_total
 
     up = sum(v for k, v in buckets.items() if k > 0)
     down = sum(v for k, v in buckets.items() if k < 0)
     flat = buckets.get(0, 0)
-    trade_date = str(body.get("qdate") or "")
+    trade_date = _breadth_trade_date(body.get("qdate"))
     turnovers = [_parse_float(r.get("f6")) for r in index_rows]
+    complete_turnover = len(turnovers) == len(turnover_secids) and all(
+        value is not None and math.isfinite(value) for value in turnovers
+    )
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        median_f = pool.submit(_median_change, "A", total, up, flat, up + down + flat)
-        zt_f = pool.submit(_limit_samples, "getTopicZTPool", "fbt:asc", trade_date)
-        dt_f = pool.submit(_limit_samples, "getTopicDTPool", "fund:asc", trade_date)
-        median_change = median_f.result()
-        zt_samples = zt_f.result()
-        dt_samples = dt_f.result()
+        median_f = pool.submit(_median_change, "A", total, up, flat, up + down + flat) if total else None
+        zt_samples, dt_samples = [], []
+        if trade_date:
+            pool_date = trade_date.replace("-", "")
+            zt_f = pool.submit(_limit_samples, "getTopicZTPool", "fbt:asc", pool_date)
+            dt_f = pool.submit(_limit_samples, "getTopicDTPool", "fund:asc", pool_date)
+            zt_samples = optional(zt_f, [])
+            dt_samples = optional(dt_f, [])
+        median_change = optional(median_f, None) if median_f else None
 
     return {
         "total_stocks": up + down + flat,
@@ -3562,12 +3594,13 @@ def _market_stats_a() -> dict:
         "limit_up_count": buckets.get(11, 0),
         "limit_down_count": buckets.get(-11, 0),
         "median_change_pct": median_change,
-        "total_turnover": round(sum(turnovers), 0) if turnovers and None not in turnovers else None,
+        "total_turnover": round(sum(turnovers), 0) if complete_turnover else None,
         "top5_gainers": gainers,
         "top5_losers": losers,
         "limit_up_samples": zt_samples,
         "limit_down_samples": dt_samples,
         "source": "eastmoney",
+        "trade_date": trade_date,
     }
 
 
@@ -3581,10 +3614,10 @@ def _market_stats_a_legu() -> dict:
     df = _akshare_retry(ak.stock_market_activity_legu)
     if df is None or df.empty:
         raise ValueError("legu market activity returned empty")
-    activity = {str(r["item"]).strip(): _parse_float(r["value"]) for _, r in df.iterrows()}
+    activity = {str(r["item"]).strip(): r["value"] for _, r in df.iterrows()}
 
     def count(key):
-        v = activity.get(key)
+        v = _parse_float(activity.get(key))
         return int(v) if v is not None else 0
 
     up, down, flat = count("上涨"), count("下跌"), count("平盘")
@@ -3604,6 +3637,7 @@ def _market_stats_a_legu() -> dict:
         "limit_up_samples": [],
         "limit_down_samples": [],
         "source": "legu",
+        "trade_date": _breadth_trade_date(activity.get("统计日期")),
     }
 
 

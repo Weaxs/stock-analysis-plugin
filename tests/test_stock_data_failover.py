@@ -1296,10 +1296,37 @@ class TestMarketSnapshot:
         ]
         fake = FakeEastmoney(getBoardRankList={"data": {"total": 5580, "rank_list": rank}})
         monkeypatch.setattr("tools.stock_data._get_json", fake)
-        total, rows = _snapshot_tencent(self.FILTERS)
+        total, rows, source, truncated = _snapshot_tencent(self.FILTERS)
+        assert source == "Tencent" and not truncated
         assert total == 5580 and len(rows) == 1 and len(fake.calls) == 1
         assert rows[0]["symbol"] == "601398" and rows[0]["turnover"] == 3132810000 and rows[0]["pe_basis"] == "ttm"
         assert rows[0]["market_cap"] == pytest.approx(3.229041e12)
+
+    @pytest.mark.parametrize(("scan_cap", "end_code", "offsets"), [(200, 600200, [0]), (3000, 600201, [0, 200])])
+    def test_tencent_cli_skips_unknown_caps_and_advances_by_raw_rows(
+        self, monkeypatch, capsys, scan_cap, end_code, offsets
+    ):
+        from tools import stock_data
+
+        monkeypatch.setattr(stock_data, "_SNAPSHOT_MAX_ROWS", scan_cap)
+        caps = ["--", "nan", "inf"] + ["99"] * 198
+        feed = [{"code": f"sh{600000 + i}", "zsz": cap} for i, cap in enumerate(caps)]
+        fake = FakeEastmoney(
+            xuangu={"result": None},
+            getBoardRankList=lambda params: {
+                "data": {"total": len(feed), "rank_list": feed[params["offset"] : params["offset"] + params["count"]]}
+            },
+        )
+        monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr(
+            sys, "argv", ["stock_data.py", "market_snapshot", "--market", "A", "--filters", json.dumps(self.FILTERS)]
+        )
+        stock_data.main()
+        result = json.loads(capsys.readouterr().out)
+        assert result["total_stocks"] == 201
+        assert [row["symbol"] for row in result["rows"]] == [str(code) for code in range(600003, end_code)]
+        assert [params["offset"] for _, params in fake.calls if "offset" in params] == offsets
+        assert result.get("truncated", False) == (scan_cap == 200)
 
     @pytest.mark.parametrize(
         ("market", "code", "symbol"), [("HK", "700", "00700.HK"), ("US", "BRK_B", "BRK-B"), ("US", "AAPL", "AAPL")]
@@ -1556,12 +1583,37 @@ class TestMarketStats:
         stats = cmd_market_stats(Namespace(market="A"))
         assert (stats["up_count"], stats["down_count"], stats["flat_count"], stats["total_stocks"]) == (5, 10, 2, 17)
         assert (stats["limit_up_count"], stats["limit_down_count"]) == (3, 1)
+        assert stats["trade_date"] == "2026-11-17"
         assert stats["median_change_pct"] == -1.0 and stats["avg_change_pct"] is None
         assert stats["total_turnover"] == 3.01e11
         assert stats["limit_up_samples"] == [{"symbol": "002451", "name": "摩恩电气", "change_pct": 10.03}]
         assert stats["limit_down_samples"] == []
         assert next(p for u, p in fake.calls if "ZTPool" in u)["date"] == "20261117"
         assert len(fake.calls) == 7
+
+    def test_a_share_cli_keeps_breadth_and_other_fields_when_limit_samples_fail(self, monkeypatch, capsys):
+        from tools import stock_data
+
+        def unavailable(_):
+            raise ConnectionError("limit-up samples unavailable")
+
+        fake = FakeEastmoney(
+            ZDFenBu={"data": {"qdate": "20261211", "fenbu": [{"11": 1}, {"0": 1}, {"-11": 1}]}},
+            ZTPool=unavailable,
+            DTPool={"data": {"pool": [{"c": "600001", "n": "Falling", "zdp": -10.0}]}},
+            **{"ulist.np": {"data": {"diff": [{"f6": 10}, {"f6": 20}, {"f6": 30}]}}, "clist": _ranked([10, 0, -10])},
+        )
+        monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr(sys, "argv", ["stock_data.py", "market_stats", "--market", "A"])
+        no_legu = MagicMock(stock_market_activity_legu=MagicMock(return_value=None))
+        with patch.dict(sys.modules, {"akshare": no_legu}):
+            stock_data.main()
+        stats = json.loads(capsys.readouterr().out)
+        assert stats["source"] == "eastmoney"
+        assert (stats["up_count"], stats["down_count"], stats["flat_count"]) == (1, 1, 1)
+        assert stats["median_change_pct"] == 0 and stats["total_turnover"] == 60
+        assert stats["limit_up_samples"] == []
+        assert stats["limit_down_samples"] == [{"symbol": "600001", "name": "Falling", "change_pct": -10.0}]
 
     @pytest.mark.parametrize("market", ["HK", "US"])
     def test_hk_us_breadth_by_binary_search(self, monkeypatch, market):
@@ -1589,7 +1641,10 @@ class TestMarketStats:
             result = cmd_market_stats(Namespace(market="A"))
         assert "blocked" in result["error"] and "legu" in result["error"]
 
-    def test_a_share_falls_back_to_legu_when_eastmoney_fails(self, monkeypatch):
+    @pytest.mark.parametrize(
+        ("provider_date", "trade_date"), [("统计日期：2026-12-10 15:00:00", "2026-12-10"), ("未知", None)]
+    )
+    def test_a_share_falls_back_to_legu_when_eastmoney_fails(self, monkeypatch, provider_date, trade_date):
         """Issue #115: eastmoney breadth failure degrades to legu up/down/limit counts."""
         import pandas as pd
 
@@ -1601,13 +1656,14 @@ class TestMarketStats:
                 {"item": "平盘", "value": 113.0},
                 {"item": "涨停", "value": 62.0},
                 {"item": "跌停", "value": 6.0},
+                {"item": "统计日期", "value": provider_date},
             ]
         )
         mock_ak = MagicMock()
         mock_ak.stock_market_activity_legu.return_value = legu
         with patch.dict(sys.modules, {"akshare": mock_ak}):
             stats = cmd_market_stats(Namespace(market="A"))
-        assert stats["source"] == "legu"
+        assert stats["source"] == "legu" and stats["trade_date"] == trade_date
         assert (stats["up_count"], stats["down_count"], stats["flat_count"]) == (4362, 747, 113)
         assert (stats["limit_up_count"], stats["limit_down_count"]) == (62, 6)
         assert stats["total_stocks"] == 4362 + 747 + 113

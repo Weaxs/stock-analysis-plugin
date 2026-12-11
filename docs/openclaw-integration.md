@@ -23,11 +23,11 @@ cd <installPath> && node scripts/setup-python.mjs
 
 OpenClaw 安装 npm 插件时带 `--ignore-scripts`，不会执行 `postinstall`，需要手动运行一次 `scripts/setup-python.mjs`：
 
-1. 查找系统中的 `python3`（需 >= 3.10）
-2. 在插件目录下创建 `.venv` 虚拟环境
+1. 查找系统中的 Python（需 >= 3.10）
+2. 在安装目录下的 `node_modules/.stock-analysis-python/.venv` 创建虚拟环境
 3. 安装 `tools/requirements.txt` 中的 Python 依赖
 
-没有 `.venv` 时插件会回退系统 `python3`，缺依赖的工具会报错。
+找不到受管环境时，独立安装的插件通常会回退到系统 Python（macOS/Linux 为 `python3`，Windows 为 `python`），缺少依赖的工具会报错。
 
 ### 方式二：通过 ClawHub 安装
 
@@ -35,7 +35,7 @@ OpenClaw 安装 npm 插件时带 `--ignore-scripts`，不会执行 `postinstall`
 openclaw plugins install clawhub:@weaxs/openclaw-stock-analysis
 ```
 
-ClawHub 上只有 scoped 名。ClawHub 发布目前不稳定，可能落后于 npm 版本。装完同样检查 `.venv`，没有就按方式一运行 `setup-python.mjs`。
+ClawHub 上只有 scoped 名。ClawHub 发布目前不稳定，可能落后于 npm 版本。安装或升级后同样按方式一运行 `scripts/setup-python.mjs`。
 
 ### 方式三：源码 / 内置 plugin
 
@@ -78,16 +78,21 @@ OpenClaw 应会调用 `get_quote` 工具并返回行情数据。
 
 ### Python 依赖安装失败
 
-如果 `setup-python.mjs` 创建 Python 环境失败（常见于 CI 镜像缺 `python3`），手动恢复：
+先用 `openclaw plugins inspect stock-analysis --runtime --json` 找到 `installPath`，进入该目录。安装 Python 3.10+ 并解决报错后，优先重跑 `node scripts/setup-python.mjs`。若需要手动恢复，请在插件实际读取的位置创建环境，不要在安装目录根下新建 `.venv`。
+
+macOS / Linux：
 
 ```bash
-cd <plugin-install-dir>
-python3 -m venv .venv
-.venv/bin/python -m pip install -r tools/requirements.txt          # macOS / Linux
-# .venv\Scripts\python.exe -m pip install -r tools/requirements.txt  # Windows
+python3 -m venv node_modules/.stock-analysis-python/.venv
+node_modules/.stock-analysis-python/.venv/bin/python3 -m pip install -r tools/requirements.txt
 ```
 
-插件目录看 `openclaw plugins inspect stock-analysis --runtime --json` 的 `installPath`：npm / ClawHub 安装在 OpenClaw 托管的 npm 项目里，本地压缩包装在 `~/.openclaw/extensions/` 下。
+Windows（PowerShell）：
+
+```powershell
+python -m venv node_modules\.stock-analysis-python\.venv
+.\node_modules\.stock-analysis-python\.venv\Scripts\python.exe -m pip install -r .\tools\requirements.txt
+```
 
 ### `pluginApi` 版本不兼容
 

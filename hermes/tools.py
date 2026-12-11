@@ -411,7 +411,9 @@ def render_market_report(args: dict, **kwargs) -> str:
 
 def get_review_history(args: dict, **kwargs) -> str:
     limit = args.get("limit", 10)
-    return _run("market_review.py", ["history", "--limit", str(limit)])
+    if type(limit) is not int and not (isinstance(limit, float) and limit.is_integer()):
+        return json.dumps({"error": "limit must be an integer"})
+    return _run("market_review.py", ["history", "--limit", str(int(limit))])
 
 
 def build_watchlist_context(args: dict, **kwargs) -> str:
