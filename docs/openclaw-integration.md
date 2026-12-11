@@ -43,7 +43,7 @@ ClawHub 上只有 scoped 名。ClawHub 发布目前不稳定，可能落后于 n
 
 ```bash
 git clone git@github.com:Weaxs/stock-analysis-plugin.git extensions/stock-analysis
-cd extensions/stock-analysis/openclaw
+cd extensions/stock-analysis
 npm install
 ```
 

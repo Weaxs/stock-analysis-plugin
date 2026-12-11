@@ -1161,28 +1161,33 @@ def _em_secid(symbol: str) -> str:
     return f"{1 if code[:2] == 'sh' else 0}.{code[2:]}"
 
 
+def _eastmoney_data(body: dict, label: str):
+    if not isinstance(body, dict) or body.get("rc") not in (None, 0, "0"):
+        raise ValueError(f"Eastmoney {label} unavailable")
+    return body.get("data")
+
+
 def _em_ulist(secids: list, fields: str) -> list:
     body = _get_json("ulist.np/get", {"fltt": 2, "invt": 2, "secids": ",".join(secids), "fields": fields})
-    if body.get("rc") not in (None, 0, "0"):
-        raise ValueError("Eastmoney quote list unavailable")
-    return (body.get("data") or {}).get("diff") or []
+    return (_eastmoney_data(body, "quote list") or {}).get("diff") or []
 
 
 def _em_clist(market: str, fid: str, fields: str, page: int = 1, size: int = _EM_PAGE, desc: bool = True):
     """One ranked page of a market list → (universe total, rows); pn is a page index of size pz."""
     params = {"np": 1, "fltt": 2, "invt": 2, "fs": _EM_FS[market], "fid": fid, "po": int(desc), "pn": page, "pz": size}
     body = _get_json("clist/get", {**params, "fields": fields})
-    data = body.get("data")
-    if market == "A" and fid == "f3":  # Breadth: missing ranked data must not look like a successful empty list.
-        if body.get("rc") not in (None, 0, "0") or not isinstance(data, dict) or "total" not in data:
+    if market == "A" and fid == "f3":  # The breadth consumers distinguish failed fields from empty ones.
+        data = _eastmoney_data(body, "A-share change ranks")
+        if not isinstance(data, dict) or "total" not in data:
             raise ValueError("Eastmoney A-share change ranks unavailable")
         rows = data.get("diff")
         reported_total = int(data["total"] or 0)
-        if not isinstance(rows, list) and not (rows is None and reported_total == 0):
-            raise ValueError("invalid Eastmoney A-share change ranks")
-        if page == 1 and reported_total > 0 and not rows:
-            raise ValueError("empty Eastmoney A-share change ranks despite reported results")
-    data = data or {}
+        if rows is None and reported_total == 0:
+            rows = []
+        if not isinstance(rows, list) or (page == 1 and len(rows) != min(size, reported_total)):
+            raise ValueError("incomplete Eastmoney A-share change ranks")
+        return reported_total, rows
+    data = body.get("data") or {}
     return int(data.get("total") or 0), data.get("diff") or []
 
 
@@ -3517,7 +3522,8 @@ def _clist_change_at(market: str, rank: int, desc: bool = True):
     _, rows = _em_clist(market, "f3", "f3", page=rank, size=1, desc=desc)
     if market == "HK" and len(rows) != 1:
         raise ValueError("Eastmoney HK change rank unavailable")
-    return _clist_change(market, rows[0]) if rows else None
+    change = _clist_change(market, rows[0]) if rows else None
+    return None if market == "A" and change is not None and not math.isfinite(change) else change
 
 
 def _leading_count(market: str, total: int, desc: bool) -> int:
@@ -3560,9 +3566,9 @@ _EM_LIMIT_POOL = {"ut": "7eea3edcaed734bea9cbfc24409ed989", "dpt": "wz.ztzt"}
 def _limit_samples(endpoint: str, sort: str, trade_date: str) -> list:
     params = {**_EM_LIMIT_POOL, "Pageindex": 0, "pagesize": 5, "sort": sort, "date": trade_date}
     body = _get_json(f"https://push2ex.eastmoney.com/{endpoint}", params)
-    if body.get("rc") not in (None, 0, "0") or "data" not in body:
+    data = _eastmoney_data(body, "limit samples")
+    if "data" not in body:
         raise ValueError("Eastmoney limit samples unavailable")
-    data = body["data"]
     pool = [] if data is None else data.get("pool")
     reported_total = _parse_float(data.get("tc")) if data is not None else None
     if pool is None and reported_total == 0:
@@ -3615,7 +3621,7 @@ def _market_stats_a() -> dict:
         index_f = pool.submit(_em_ulist, turnover_secids, "f6")
         gainers_f = pool.submit(_movers, "A", True)
         losers_f = pool.submit(_movers, "A", False)
-        body = fenbu_f.result().get("data") or {}
+        body = _eastmoney_data(fenbu_f.result(), "breadth distribution") or {}
         buckets = {int(k): int(v) for item in body.get("fenbu") or [] for k, v in item.items()}
         if not buckets:
             raise ValueError("eastmoney breadth distribution unavailable")

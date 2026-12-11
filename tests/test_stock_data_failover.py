@@ -1707,16 +1707,26 @@ class TestMarketStats:
         assert stats["warnings"] == ["limit_up_samples unavailable"]
 
     @pytest.mark.parametrize("turnover_issue", [None, "malformed-row", "provider-error"])
-    @pytest.mark.parametrize("contradictory_empty", [False, True])
-    def test_a_share_cli_discloses_bad_auxiliary_payloads(
-        self, monkeypatch, capsys, turnover_issue, contradictory_empty
-    ):
+    @pytest.mark.parametrize("rank_issue", ["status", "empty", "short"])
+    def test_a_share_cli_discloses_bad_auxiliary_payloads(self, monkeypatch, capsys, turnover_issue, rank_issue):
         from tools import stock_data
 
         failure = {"rc": 1, "data": None}
-        bad_samples = {"rc": 0, "data": {"tc": 1, "pool": []}} if contradictory_empty else failure
-        bad_ranks = {"rc": 0, "data": {"total": 3, "diff": []}} if contradictory_empty else failure
+        bad_samples = failure if rank_issue == "status" else {"rc": 0, "data": {"tc": 1, "pool": []}}
         ranked = _ranked([10, 8, -10])
+
+        def response(params):
+            if params["pz"] == 1:
+                if rank_issue == "short":
+                    return {"data": {"total": 3, "diff": [{"f3": "NaN"}]}}
+                return failure
+            if not params["po"]:
+                return ranked(params)
+            if rank_issue == "status":
+                return failure
+            rows = [{"f12": "600001", "f3": 10}] if rank_issue == "short" else []
+            return {"data": {"total": 3, "diff": rows}}
+
         turnover = [None if turnover_issue == "malformed-row" else {"f6": 1}, {"f6": 1}, {"f6": 1}]
         fake = FakeEastmoney(
             ZDFenBu={"data": {"qdate": "20261211", "fenbu": [{"11": 1}, {"2": 1}, {"-11": 1}]}},
@@ -1724,7 +1734,7 @@ class TestMarketStats:
             DTPool={"rc": 0, "data": {"tc": 0, "pool": []}},
             **{
                 "ulist.np": {"rc": 1 if turnover_issue == "provider-error" else 0, "data": {"diff": turnover}},
-                "clist": lambda params: bad_ranks if params["po"] or params["pz"] == 1 else ranked(params),
+                "clist": response,
             },
         )
         monkeypatch.setattr(stock_data, "_get_json", fake)
@@ -1776,11 +1786,17 @@ class TestMarketStats:
     @pytest.mark.parametrize(
         ("provider_date", "trade_date"), [("统计日期：2026-12-10 15:00:00", "2026-12-10"), ("未知", None)]
     )
-    def test_a_share_falls_back_to_legu_when_eastmoney_fails(self, monkeypatch, provider_date, trade_date):
+    @pytest.mark.parametrize("provider_error_with_data", [False, True])
+    def test_a_share_falls_back_to_legu_when_eastmoney_fails(
+        self, monkeypatch, provider_date, trade_date, provider_error_with_data
+    ):
         """Issue #115: eastmoney breadth failure degrades to legu up/down/limit counts."""
         import pandas as pd
 
-        monkeypatch.setattr("tools.stock_data._get_json", MagicMock(side_effect=ConnectionError("blocked")))
+        failing_fetch = MagicMock(side_effect=ConnectionError("blocked"))
+        if provider_error_with_data:
+            failing_fetch = FakeEastmoney(ZDFenBu={"rc": 1, "data": {"qdate": "20261210", "fenbu": [{"1": 42}]}})
+        monkeypatch.setattr("tools.stock_data._get_json", failing_fetch)
         legu = pd.DataFrame(
             [
                 {"item": "上涨", "value": 4362.0},
