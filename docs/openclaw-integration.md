@@ -80,7 +80,7 @@ OpenClaw 应会调用 `get_quote` 工具并返回行情数据。
 
 **源码检出**：安装 Python 3.10+ 并解决报错后，从本仓库根目录（不是 `openclaw/`）运行 `node scripts/setup-python.mjs`。它会使用根目录下的 `tools/requirements.txt`，并把环境建在仓库根目录的 `.venv`。
 
-**已安装的 npm / ClawHub / 压缩包**：先用 `openclaw plugins inspect stock-analysis --runtime --json` 找到 `installPath`，进入该目录。优先重跑 `node scripts/setup-python.mjs`。仅当需要手动恢复时，使用下面的托管路径，不要在安装目录根下新建 `.venv`。
+**已安装的 npm / ClawHub / 压缩包**：先用 `openclaw plugins inspect stock-analysis --runtime --json` 找到 `installPath`，进入该目录。优先重跑 `node scripts/setup-python.mjs`。仅当需要手动恢复时，先确认用于创建环境的解释器是 Python 3.10 或以上（检查 `python3 --version` 或 `python --version`，版本过低就换用已安装的新版本解释器），再使用下面的托管路径，不要在安装目录根下新建 `.venv`。
 
 macOS / Linux：
 
