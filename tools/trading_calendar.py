@@ -415,7 +415,9 @@ def market_phase(market: str, at: str = None) -> dict:
     day_status = is_trading_day(market, date_str)
     is_td = bool(day_status.get("is_trading_day"))
     sessions_estimated = False
-    if is_td:
+    if not is_td:
+        sessions = []
+    else:
         try:
             actual = _exchange_day_sessions(_PHASE_CALENDAR[market], local.date())
         except Exception:

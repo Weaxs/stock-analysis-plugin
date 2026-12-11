@@ -1329,6 +1329,35 @@ class TestMarketSnapshot:
         assert result.get("truncated", False) == (scan_cap == 200)
 
     @pytest.mark.parametrize(
+        ("caps", "exit_code"),
+        [(["--", "nan", "inf"], 1), (["40"], 0), (["--", "40"], 0)],
+        ids=["all-unusable", "all-below-floor", "unusable-before-below-floor"],
+    )
+    def test_tencent_cli_distinguishes_unavailable_caps_from_no_matches(self, monkeypatch, capsys, caps, exit_code):
+        from tools import stock_data
+
+        feed = [{"code": f"sh{600000 + i}", "zsz": cap} for i, cap in enumerate(caps)]
+        fake = FakeEastmoney(
+            xuangu={"result": None}, getBoardRankList={"data": {"total": len(feed), "rank_list": feed}}
+        )
+        monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr(stock_data, "_disk_cache_get", lambda _key: None)
+        monkeypatch.setattr(stock_data, "_disk_cache_set", lambda _key, _value: None)
+        monkeypatch.setattr(
+            sys, "argv", ["stock_data.py", "market_snapshot", "--market", "A", "--filters", json.dumps(self.FILTERS)]
+        )
+        if exit_code:
+            with pytest.raises(SystemExit) as exc:
+                stock_data.main()
+            assert exc.value.code == exit_code
+            result = json.loads(capsys.readouterr().out)
+            assert "Tencent rank returned no usable market caps" in result["error"]
+        else:
+            assert stock_data.main() is None
+            result = json.loads(capsys.readouterr().out)
+            assert result == {"market": "A", "total_stocks": len(feed), "rows": [], "source": "Tencent"}
+
+    @pytest.mark.parametrize(
         ("market", "code", "symbol"), [("HK", "700", "00700.HK"), ("US", "BRK_B", "BRK-B"), ("US", "AAPL", "AAPL")]
     )
     def test_hk_us_walk_largest_caps_only(self, monkeypatch, market, code, symbol):
@@ -1588,6 +1617,7 @@ class TestMarketStats:
         assert stats["total_turnover"] == 3.01e11
         assert stats["limit_up_samples"] == [{"symbol": "002451", "name": "摩恩电气", "change_pct": 10.03}]
         assert stats["limit_down_samples"] == []
+        assert "warnings" not in stats  # A successful empty sample response is not an outage.
         assert next(p for u, p in fake.calls if "ZTPool" in u)["date"] == "20261117"
         assert len(fake.calls) == 7
 
@@ -1614,6 +1644,7 @@ class TestMarketStats:
         assert stats["median_change_pct"] == 0 and stats["total_turnover"] == 60
         assert stats["limit_up_samples"] == []
         assert stats["limit_down_samples"] == [{"symbol": "600001", "name": "Falling", "change_pct": -10.0}]
+        assert stats["warnings"] == ["limit_up_samples unavailable"]
 
     @pytest.mark.parametrize("market", ["HK", "US"])
     def test_hk_us_breadth_by_binary_search(self, monkeypatch, market):
@@ -1753,12 +1784,15 @@ class TestMarketStats:
 
 class TestCnIndices:
     def test_eastmoney_rows_map_to_codes(self, monkeypatch):
-        diff = [{"f12": "000001", "f13": 1, "f14": "上证指数", "f2": 3584.58, "f3": -0.5}]
+        diff = [{"f12": "000001", "f13": 1, "f14": "上证指数", "f2": 3584.58, "f3": -0.5, "f124": 1796972340}]
         diff.append({"f12": "399001", "f13": 0, "f14": "深证成指", "f2": "-"})
-        monkeypatch.setattr("tools.stock_data._get_json", FakeEastmoney(**{"ulist.np": {"data": {"diff": diff}}}))
+        fake = FakeEastmoney(**{"ulist.np": {"data": {"diff": diff}}})
+        monkeypatch.setattr("tools.stock_data._get_json", fake)
         rows = cmd_market_indices(Namespace(region="cn"))
+        assert "f124" in fake.calls[0][1]["fields"].split(",")
         assert rows[0] == {
             "code": "sh000001",
+            "data_as_of": "2026-12-11T06:59:00+00:00",
             "name": "上证指数",
             "price": 3584.58,
             "change_pct": -0.5,
@@ -1771,12 +1805,14 @@ class TestCnIndices:
         monkeypatch.setattr(stock_data, "_cn_indices_eastmoney", MagicMock(side_effect=ConnectionError("blocked")))
         fields = [""] * 50
         fields[1], fields[3], fields[32], fields[37] = "上证指数", "3584.58", "-0.50", "69051464"
+        fields[30] = "20261211145900"
         body = 'v_sh000001="' + "~".join(fields) + '";\n'
         response = MagicMock(content=body.encode("gbk"))
         with patch("requests.get", return_value=response) as get:
             rows = cmd_market_indices(Namespace(region="cn"))
         get.assert_called_once()
         assert rows[0]["price"] == 3584.58 and rows[0]["turnover"] == 690514640000.0
+        assert rows[0]["data_as_of"] == "2026-12-11T14:59:00+08:00"
         assert rows[2] == {"code": "sz399006", "name": "创业板指", "note": "data unavailable"}
 
 

@@ -66,6 +66,7 @@ interface IndexRow {
 }
 
 interface Stats {
+  trade_date?: string | null;
   up_count?: Numeric;
   down_count?: Numeric;
   flat_count?: Numeric;
@@ -922,7 +923,10 @@ function indexPanel(market: Snapshot["market"], phase: Phase | null | undefined)
 
 function statsPanel(region: Region, slot: Slot<Stats> | undefined): HTMLDivElement {
   const stats = slot?.value;
-  const node = panel("涨跌分布", slot?.updatedAt ? `统计于 ${clock(slot.updatedAt)}` : "");
+  const aShare = region === "cn";
+  const tradeDate = aShare && stats ? (stats.trade_date ? `交易日 ${stats.trade_date}` : "日期未知") : "";
+  const updated = slot?.updatedAt ? `更新于 ${clock(slot.updatedAt)}` : "";
+  const node = panel("涨跌分布", [tradeDate, updated].filter(Boolean).join(" · "));
   if (!stats) {
     node.append(el("p", "panel-note", slot?.error && !slot.loading ? slot.error : "正在统计全市场涨跌…"));
     return node;
@@ -934,7 +938,6 @@ function statsPanel(region: Region, slot: Slot<Stats> | undefined): HTMLDivEleme
   wide.append(breadthBar(up, flat, down), legend);
   const list = el("dl", "stats");
   // HK/US have no price limits and no turnover total; their rows are dropped rather than shown as blanks.
-  const aShare = region === "cn";
   const rows: Array<[string, string | number, string]> = [
     ...(aShare ? [["涨停", num(stats.limit_up_count) ?? "—", "up"], ["跌停", num(stats.limit_down_count) ?? "—", "down"]] as Array<[string, string | number, string]> : []),
     ["涨幅中位数", fmtPct(stats.median_change_pct), dir(stats.median_change_pct)],

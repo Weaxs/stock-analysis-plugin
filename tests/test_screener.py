@@ -213,12 +213,16 @@ class TestComputeSentiment:
         assert result["multiplier"] == 1.0
 
     @staticmethod
-    def _fetch(stats, index_change):
+    def _fetch(stats, index_change, data_as_of=None):
         calls = []
 
         def fetch(args, timeout=30):
             calls.append(args)
-            return stats if args[0] == "market_stats" else [{"code": "sh000001", "change_pct": index_change}]
+            return (
+                stats
+                if args[0] == "market_stats"
+                else [{"code": "sh000001", "change_pct": index_change, "data_as_of": data_as_of}]
+            )
 
         return calls, fetch
 
@@ -235,13 +239,14 @@ class TestComputeSentiment:
             "limit_up_count": 30,
             "limit_down_count": 10,
         }
-        calls, fetch = self._fetch(stats, 2.0)
+        calls, fetch = self._fetch(stats, 2.0, "2026-12-11T07:00:00Z")
         monkeypatch.setattr(screener, "_fetch_json", fetch)
         result = compute_sentiment("A")
         assert ["market_stats", "--market", "A"] in calls
         if phase_reason != "trading_day":
-            assert result["score"] == 74.0  # index-only
-            assert any("index-only" in warning for warning in result["warnings"])
+            assert result["score"] is None
+            assert result["multiplier"] == 1.0
+            assert any("session date is unconfirmed" in warning for warning in result["warnings"])
             return
         # breadth 80 (w .45) + index 74 (w .35) + limit 75 (w .20) = 76.9
         assert result["score"] == 76.9
@@ -249,8 +254,19 @@ class TestComputeSentiment:
         assert result["signal"] == "green"
         assert result["multiplier"] == round(0.8 + 76.9 / 100 * 0.4, 3)
 
-    @pytest.mark.parametrize("indices", [[{"change_pct": 0.0}], []])
-    def test_a_share_screener_cli_excludes_stale_breadth(self, monkeypatch, capsys, indices):
+    @pytest.mark.parametrize(
+        ("trade_date", "indices", "score", "multiplier", "warning"),
+        [
+            ("2026-12-10", [{"change_pct": 0.0}], 50.0, 1.0, "using index-only sentiment"),
+            ("2026-12-10", [], None, 1.0, "A-share breadth excluded"),
+            ("2026-12-11", [], 95.0, 1.18, "using breadth-only sentiment"),
+            ("2026-12-11", {"error": "provider unavailable"}, 95.0, 1.18, "using breadth-only sentiment"),
+            ("2026-12-11", [{"error": "provider unavailable"}], 95.0, 1.18, "using breadth-only sentiment"),
+        ],
+    )
+    def test_a_share_screener_cli_scores_available_confirmed_data(
+        self, monkeypatch, capsys, trade_date, indices, score, multiplier, warning
+    ):
         import sys
 
         monkeypatch.setattr(
@@ -258,7 +274,7 @@ class TestComputeSentiment:
             lambda market: {"date": "2026-12-11", "phase": "afternoon", "trading_day_reason": "trading_day"},
         )
         stats = {
-            "trade_date": "2026-12-10",
+            "trade_date": trade_date,
             "up_count": 190,
             "down_count": 10,
             "limit_up_count": 19,
@@ -269,9 +285,9 @@ class TestComputeSentiment:
         monkeypatch.setattr(sys, "argv", ["screener.py", "screen", "--market", "A"])
         screener.main()
         result = json.loads(capsys.readouterr().out)["market_sentiment"]
-        assert result["score"] == (50.0 if indices else None)
-        assert result["multiplier"] == 1.0
-        assert any("A-share breadth excluded" in warning for warning in result["warnings"])
+        assert result["score"] == score
+        assert result["multiplier"] == multiplier
+        assert any(warning in item for item in result["warnings"])
 
     def test_us_indices_only_when_stats_fail(self, monkeypatch):
         _, fetch = self._fetch({"error": "provider down"}, 1.0)

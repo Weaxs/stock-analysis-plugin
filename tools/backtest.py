@@ -8,6 +8,7 @@ import math
 import os
 import re
 import sys
+from bisect import bisect_left, bisect_right
 from datetime import date, datetime, timedelta
 
 import numpy as np
@@ -1755,6 +1756,12 @@ def run_backtest(strategy_path: str, symbol: str, start: str | None, end: str | 
                 )
         execution = (strategy.get("simulation") or {}).get("execution", "next_open")
         sim = simulate_portfolio(datasets, strategy, capital, start=actual_start)
+        session_dates = [row["date"] for row in sim["equity_curve"]]
+        for sym, item in coverage.items():
+            span = bisect_right(session_dates, item["end"]) - bisect_left(session_dates, item["start"])
+            missing = span - item["bars"]
+            if missing > 0:
+                warnings.append(f"{sym} has {missing} missing sessions within its data coverage")
         for holding in sim["final_holdings"]:
             if holding["price_date"] < actual_end:
                 warnings.append(f"{holding['symbol']} uses a stale final mark from {holding['price_date']}")

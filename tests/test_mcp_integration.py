@@ -240,10 +240,17 @@ def test_review_history_limit_uses_integer_value_not_json_number_spelling(tmp_pa
                 "method": "tools/call",
                 "params": {"name": "get_review_history", "arguments": args},
             }
-            for request_id, args in enumerate(({}, {"limit": 1}, {"limit": 1.0}, {"limit": 1.5}), start=2)
+            for request_id, args in enumerate(
+                ({}, {"limit": 1}, {"limit": 1.0}, {"limit": 1.5}, {"limit": None}), start=2
+            )
         ),
     )
-    for request_id, expected in ((2, records[-10:][::-1]), (3, records[-1:]), (4, records[-1:])):
+    for request_id, expected in (
+        (2, records[-10:][::-1]),
+        (3, records[-1:]),
+        (4, records[-1:]),
+        (6, records[-10:][::-1]),
+    ):
         result = got[request_id]["result"]
         assert result["isError"] is False, result
         assert json.loads(result["content"][0]["text"]) == {"count": len(expected), "records": expected}

@@ -113,7 +113,8 @@ class TestMarketPhase:
             ("HK", "2026-12-24T14:00:00", "post_market", [("09:30", "12:00")]),
         ],
     )
-    def test_phase_uses_dated_exchange_session(self, market, at, phase, sessions):
+    def test_phase_uses_dated_exchange_session(self, market, at, phase, sessions, monkeypatch):
+        monkeypatch.setattr(tc, "cn_trade_dates", lambda year: set())  # Never reach Sina on a calendar miss.
         result = tc.market_phase(market, at)
         assert result["phase"] == phase
         assert result["sessions"] == sessions
@@ -146,6 +147,7 @@ class TestMarketPhase:
         assert r["phase"] == "closed"
         assert r["phase_label"] == "休市"
         assert r["is_trading_day"] is False
+        assert r["sessions"] == []
 
     def test_lowercase_market(self, trading_day_on):
         assert tc.market_phase("cn", "2026-09-18T10:30:00")["market"] == "CN"

@@ -182,7 +182,7 @@ def compute_sentiment(market: str) -> dict:
         temp, warnings = market_temperature(market, stats, indices)
         details = {"warnings": warnings} if warnings else {}
         score = temp.get("score")
-        if not isinstance(indices, list) or not indices or not isinstance(score, (int, float)):
+        if not isinstance(score, (int, float)) or (market != "A" and (not isinstance(indices, list) or not indices)):
             return {**fallback, **details}
         return {
             "score": score,

@@ -14,7 +14,10 @@ import math
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -91,36 +94,74 @@ def _cn_breadth_session() -> str | None:
     return None
 
 
+def _cn_index_trade_date(value: str | None) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        # Python 3.10's fromisoformat does not accept the UTC `Z` suffix.
+        stamp = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+        if stamp.tzinfo is not None:
+            stamp = stamp.astimezone(ZoneInfo("Asia/Shanghai"))
+        return stamp.date().isoformat()  # Naive CN quotes already use exchange-local time.
+    except (ValueError, OverflowError):
+        return None
+
+
 def market_temperature(market: str, stats: dict | None, indices: list | None) -> tuple[dict, list[str]]:
-    """For A-shares, only compare breadth from the applicable confirmed trading session."""
+    """Combine A-share inputs only when both dates match the confirmed trading session."""
     if market != "A":
         return calc_temperature(stats, indices), []
 
-    warnings = []
-    usable_indices = [row for row in indices if _index_change(row) is not None] if isinstance(indices, list) else []
-    if any(not row.get("data_as_of") for row in usable_indices):
-        warnings.append("Index quote timestamps unavailable; index freshness is not verified")
-    if not isinstance(stats, dict) or not stats or "error" in stats:
-        return calc_temperature(None, indices), warnings
+    if not isinstance(stats, dict) or "error" in stats:
+        stats = None
+    try:
+        trade_date = date.fromisoformat(stats.get("trade_date")).isoformat() if stats else None
+    except (TypeError, ValueError):
+        trade_date = None
 
-    trade_date = stats.get("trade_date")
-    if not trade_date:
-        reason = "breadth trade date is unknown"
-    else:
-        try:
+    dated, undated = [], []
+    for row in indices if isinstance(indices, list) else []:
+        if _index_change(row) is None or "error" in row:
+            continue
+        quote_date = _cn_index_trade_date(row.get("data_as_of"))
+        if quote_date:
+            dated.append((quote_date, row))
+        else:
+            undated.append(row)
+
+    session = None
+    if trade_date or dated:
+        with suppress(Exception):  # Do not treat a guessed session as confirmed.
             session = _cn_breadth_session()
-        except Exception:
-            session = None
-        if trade_date == session:
-            return calc_temperature(stats, indices), warnings
+
+    confirmed_breadth = stats if session and trade_date == session else None
+    confirmed_indices = [row for quote_date, row in dated if quote_date == session]
+    use_undated = not (confirmed_breadth or confirmed_indices)
+    scored_indices = undated if use_undated else confirmed_indices
+    warnings = []
+    if undated:
+        limitation = "using index-only sentiment" if use_undated else "excluded from sentiment"
+        warnings.append(f"Index quote timestamps unavailable or invalid; {limitation}; freshness is not verified")
+    off_session = sorted({quote_date for quote_date, _ in dated if quote_date != session})
+    if off_session:
         reason = (
-            f"breadth trade date {trade_date} does not match session {session}"
+            f"quote trade date(s) {', '.join(off_session)} does not match session {session}"
             if session
             else "session date is unconfirmed"
         )
-    fallback = "using index-only sentiment" if usable_indices else "no usable index changes"
-    warnings.append(f"A-share breadth excluded: {reason}; {fallback}")
-    return calc_temperature(None, indices), warnings
+        warnings.append(f"A-share indices excluded: {reason}")
+    if stats and not confirmed_breadth:
+        if not trade_date:
+            reason = "breadth trade date is unknown"
+        elif not session:
+            reason = "session date is unconfirmed"
+        else:
+            reason = f"breadth trade date {trade_date} does not match session {session}"
+        fallback = "using index-only sentiment" if scored_indices else "no usable index changes"
+        warnings.append(f"A-share breadth excluded: {reason}; {fallback}")
+    elif confirmed_breadth and not confirmed_indices:
+        warnings.append("No confirmed A-share index changes; using breadth-only sentiment")
+    return calc_temperature(confirmed_breadth, scored_indices), warnings
 
 
 def _signal_to_stance(signal: str) -> str | None:
@@ -176,6 +217,9 @@ def review_market(market: str = "A", *, run=None) -> dict:
             )
         )
     ]
+    stats = results.get("stats")
+    if isinstance(stats, dict):
+        warnings.extend(stats.get("warnings", []))
     warnings.extend(sentiment_warnings)
     if temperature["score"] is None:
         warnings.append("Insufficient market data to determine temperature or strategy stance")
@@ -242,7 +286,7 @@ def main():
     p_review.add_argument("--market", default="A", choices=["A", "HK", "US", "all"])
 
     p_hist = sub.add_parser("history", help="Read archived market reviews (newest first)")
-    p_hist.add_argument("--limit", type=int, default=10, help="Max archived entries to return (default 10)")
+    p_hist.add_argument("--limit", default="10", help="Max archived entries to return (default 10)")
     p_hist.add_argument("--store", default=None, help="JSONL store path override")
 
     args = parser.parse_args()
@@ -253,6 +297,11 @@ def main():
     if args.command == "review":
         result = review_all() if args.market == "all" else review_market(args.market)
     else:  # history
+        try:
+            args.limit = int(args.limit)
+        except ValueError:
+            print(json.dumps({"error": "limit must be an integer"}))
+            sys.exit(2)
         result = cmd_history(args)
     print(json.dumps(result, ensure_ascii=False, default=str))
 

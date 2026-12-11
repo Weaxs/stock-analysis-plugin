@@ -2262,8 +2262,8 @@ def _snapshot_tencent(filters: dict):
         offset += len(ranked)
         if len(ranked) < count:
             break
-    if not rows and not total:
-        raise ValueError("tencent rank returned empty data")
+    if not rows:
+        raise ValueError("Tencent rank returned no usable market caps")
     return total, rows, "Tencent", offset >= _SNAPSHOT_MAX_ROWS
 
 
@@ -2526,10 +2526,13 @@ _EM_INDEX_FIELDS = (
 def _cn_indices_eastmoney() -> dict:
     secids = {f"{1 if code[:2] == 'sh' else 0}.{code[2:]}": code for code, _ in _CN_INDICES}
     quotes = {}
-    for row in _em_ulist(list(secids), "f2,f3,f4,f5,f6,f12,f13,f14,f15,f16,f17,f18"):
+    for row in _em_ulist(list(secids), "f2,f3,f4,f5,f6,f12,f13,f14,f15,f16,f17,f18,f124"):
         code = secids.get(f"{row.get('f13')}.{row.get('f12')}")
         if code and _parse_float(row.get("f2")) is not None:
-            quotes[code] = {"name": row.get("f14")} | {key: _parse_float(row.get(col)) for key, col in _EM_INDEX_FIELDS}
+            quotes[code] = {
+                "name": row.get("f14"),
+                "data_as_of": _unix_quote_time(_parse_float(row.get("f124"))),
+            } | {key: _parse_float(row.get(col)) for key, col in _EM_INDEX_FIELDS}
     return quotes
 
 
@@ -2539,7 +2542,19 @@ def _cn_indices_tencent() -> dict:
     for code, fields in _tencent_batch_fields([code for code, _ in _CN_INDICES]).items():
         if _parse_float(fields[3]):
             row = _tencent_payload_row(fields, code)
-            keys = ("name", "price", "change", "change_pct", "volume", "turnover", "high", "low", "open", "prev_close")
+            keys = (
+                "name",
+                "price",
+                "change",
+                "change_pct",
+                "volume",
+                "turnover",
+                "high",
+                "low",
+                "open",
+                "prev_close",
+                "data_as_of",
+            )
             quotes[code] = {key: row[key] for key in keys}
     return quotes
 
@@ -3545,10 +3560,13 @@ def _market_stats_a() -> dict:
     """A-share breadth from eastmoney's 涨跌分布 (buckets ±11 are limit moves) — no per-stock rows."""
     from concurrent.futures import ThreadPoolExecutor
 
-    def optional(future, default):
+    warnings = []
+
+    def optional(future, field, default):
         try:
             return future.result()
         except Exception:
+            warnings.append(f"{field} unavailable")
             return default
 
     turnover_secids = ["1.000001", "0.399001", "0.899050"]
@@ -3561,19 +3579,21 @@ def _market_stats_a() -> dict:
         buckets = {int(k): int(v) for item in body.get("fenbu") or [] for k, v in item.items()}
         if not buckets:
             raise ValueError("eastmoney breadth distribution unavailable")
-        index_rows = optional(index_f, [])
-        gainers_total, gainers = optional(gainers_f, (0, []))
-        losers_total, losers = optional(losers_f, (0, []))
+        index_rows = optional(index_f, "total_turnover", None)
+        gainers_total, gainers = optional(gainers_f, "top5_gainers", (0, []))
+        losers_total, losers = optional(losers_f, "top5_losers", (0, []))
         total = gainers_total or losers_total
 
     up = sum(v for k, v in buckets.items() if k > 0)
     down = sum(v for k, v in buckets.items() if k < 0)
     flat = buckets.get(0, 0)
     trade_date = _breadth_trade_date(body.get("qdate"))
-    turnovers = [_parse_float(r.get("f6")) for r in index_rows]
+    turnovers = [_parse_float(r.get("f6")) for r in index_rows or []]
     complete_turnover = len(turnovers) == len(turnover_secids) and all(
         value is not None and math.isfinite(value) for value in turnovers
     )
+    if index_rows is not None and not complete_turnover:
+        warnings.append("total_turnover unavailable")
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         median_f = pool.submit(_median_change, "A", total, up, flat, up + down + flat) if total else None
@@ -3582,9 +3602,13 @@ def _market_stats_a() -> dict:
             pool_date = trade_date.replace("-", "")
             zt_f = pool.submit(_limit_samples, "getTopicZTPool", "fbt:asc", pool_date)
             dt_f = pool.submit(_limit_samples, "getTopicDTPool", "fund:asc", pool_date)
-            zt_samples = optional(zt_f, [])
-            dt_samples = optional(dt_f, [])
-        median_change = optional(median_f, None) if median_f else None
+            zt_samples = optional(zt_f, "limit_up_samples", [])
+            dt_samples = optional(dt_f, "limit_down_samples", [])
+        else:
+            warnings.append("limit_up_samples and limit_down_samples unavailable: unknown trade date")
+        if median_f is None:
+            warnings.append("median_change_pct unavailable")
+        median_change = optional(median_f, "median_change_pct", None) if median_f else None
 
     return {
         "total_stocks": up + down + flat,
@@ -3601,6 +3625,7 @@ def _market_stats_a() -> dict:
         "limit_down_samples": dt_samples,
         "source": "eastmoney",
         "trade_date": trade_date,
+        **({"warnings": warnings} if warnings else {}),
     }
 
 

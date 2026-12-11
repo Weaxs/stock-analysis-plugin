@@ -54,7 +54,7 @@ def test_run_portfolio_discloses_truncated_data_and_stale_final_mark(tmp_path, m
     # Pre-start bars may be fetched for warmup and must not inflate coverage.
     frames = {
         "AAPL": _make_df(dates[:31], [10.0] * 31),
-        "MSFT": _make_df(dates, [10.0] * 60),
+        "MSFT": _make_df(dates.delete(15), [10.0] * 59),
     }
     monkeypatch.setattr(backtest, "run_tool", lambda _script, argv, **_: frames[argv[1]].to_dict("records"))
     strategy = tmp_path / "allocation.yaml"
@@ -82,8 +82,9 @@ def test_run_portfolio_discloses_truncated_data_and_stale_final_mark(tmp_path, m
     assert result["period"] == "2026-08-04 to 2026-10-23"
     assert result["data_coverage"] == {
         "AAPL": {"start": "2026-08-04", "end": "2026-09-14", "bars": 30},
-        "MSFT": {"start": "2026-08-04", "end": "2026-10-23", "bars": 59},
+        "MSFT": {"start": "2026-08-04", "end": "2026-10-23", "bars": 58},
     }
+    assert any("1 missing session" in warning and "MSFT" in warning for warning in result["warnings"])
     assert any("AAPL" in warning and "coverage" in warning for warning in result["warnings"])
     assert any("AAPL" in warning and "2026-09-14" in warning and "stale" in warning for warning in result["warnings"])
     holdings = {row["symbol"]: row for row in result["final_holdings"]}
