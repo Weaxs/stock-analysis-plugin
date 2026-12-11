@@ -65,6 +65,14 @@ def trading_day_off(monkeypatch):
     monkeypatch.setattr(tc, "is_trading_day", lambda market, date_str=None: {"is_trading_day": False})
 
 
+@pytest.fixture
+def fixed_exchange_dates(monkeypatch):
+    xcals = pytest.importorskip("exchange_calendars")
+    get_calendar = xcals.get_calendar
+    monkeypatch.setattr(xcals, "get_calendar", lambda name: get_calendar(name, start="2026-01-01", end="2026-12-31"))
+    monkeypatch.setattr(tc, "cn_trade_dates", lambda year: set())  # No Sina fallback in these fixtures.
+
+
 class TestMarketPhase:
     def test_cn_pre_market(self, trading_day_on):
         r = tc.market_phase("CN", "2026-09-18T09:00:00")
@@ -113,8 +121,7 @@ class TestMarketPhase:
             ("HK", "2026-12-24T14:00:00", "post_market", [("09:30", "12:00")]),
         ],
     )
-    def test_phase_uses_dated_exchange_session(self, market, at, phase, sessions, monkeypatch):
-        monkeypatch.setattr(tc, "cn_trade_dates", lambda year: set())  # Never reach Sina on a calendar miss.
+    def test_phase_uses_dated_exchange_session(self, market, at, phase, sessions, fixed_exchange_dates):
         result = tc.market_phase(market, at)
         assert result["phase"] == phase
         assert result["sessions"] == sessions
@@ -511,8 +518,7 @@ class TestPhaseCachingAndBatch:
         out = tc.cmd_phases(argparse.Namespace(markets="CN,XX", at=None))
         assert "error" in out
 
-    def test_cached_sessions_and_exchange_days_skip_xcals_on_warm_hit(self, monkeypatch):
-        pytest.importorskip("exchange_calendars")
+    def test_cached_sessions_and_exchange_days_skip_xcals_on_warm_hit(self, monkeypatch, fixed_exchange_dates):
         # Prime disk cache, then clear in-process memos and block exchange_calendars import.
         first_phase = tc.market_phase("US", "2026-11-27T14:00:00")
         assert first_phase["phase"] == "post_market"

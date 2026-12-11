@@ -1169,7 +1169,15 @@ def _em_ulist(secids: list, fields: str) -> list:
 def _em_clist(market: str, fid: str, fields: str, page: int = 1, size: int = _EM_PAGE, desc: bool = True):
     """One ranked page of a market list → (universe total, rows); pn is a page index of size pz."""
     params = {"np": 1, "fltt": 2, "invt": 2, "fs": _EM_FS[market], "fid": fid, "po": int(desc), "pn": page, "pz": size}
-    data = _get_json("clist/get", {**params, "fields": fields}).get("data") or {}
+    body = _get_json("clist/get", {**params, "fields": fields})
+    data = body.get("data")
+    if market == "A" and fid == "f3":  # Breadth: missing ranked data must not look like a successful empty list.
+        if body.get("rc") not in (None, 0, "0") or not isinstance(data, dict) or "total" not in data:
+            raise ValueError("Eastmoney A-share change ranks unavailable")
+        rows = data.get("diff")
+        if not isinstance(rows, list) and not (rows is None and not data["total"]):
+            raise ValueError("invalid Eastmoney A-share change ranks")
+    data = data or {}
     return int(data.get("total") or 0), data.get("diff") or []
 
 
@@ -2235,8 +2243,17 @@ def _snapshot_tencent(filters: dict):
             "https://proxy.finance.qq.com/cgi/cgi-bin/rank/hs/getBoardRankList",
             {**params, "offset": offset, "count": count},
         )
-        data = body.get("data") or {}
-        total, ranked = data.get("total"), (data.get("rank_list") or [])[:count]
+        data = body.get("data")
+        if body.get("code") not in (None, 0, "0") or not isinstance(data, dict):
+            raise ValueError("Tencent rank page unavailable")
+        ranked = data.get("rank_list")
+        if not isinstance(ranked, list):
+            raise ValueError("invalid Tencent rank page")
+        page_total = data.get("total")
+        prior_total = total
+        if page_total is not None:
+            total = page_total
+        ranked = ranked[:count]
         for item in ranked:
             cap = _parse_float(item.get("zsz"))  # 亿元
             if cap is None or not math.isfinite(cap):
@@ -2261,6 +2278,10 @@ def _snapshot_tencent(filters: dict):
             rows.append(_clean_row(row))
         offset += len(ranked)
         if len(ranked) < count:
+            # A short final page is complete only if it does not contradict a reported total.
+            totals = (_parse_float(prior_total), _parse_float(total))
+            if any(value is not None and math.isfinite(value) and offset < value for value in totals):
+                raise ValueError("Tencent rank page ended before the reported total")
             break
     if not rows:
         raise ValueError("Tencent rank returned no usable market caps")
@@ -3531,7 +3552,15 @@ _EM_LIMIT_POOL = {"ut": "7eea3edcaed734bea9cbfc24409ed989", "dpt": "wz.ztzt"}
 
 def _limit_samples(endpoint: str, sort: str, trade_date: str) -> list:
     params = {**_EM_LIMIT_POOL, "Pageindex": 0, "pagesize": 5, "sort": sort, "date": trade_date}
-    pool = (_get_json(f"https://push2ex.eastmoney.com/{endpoint}", params).get("data") or {}).get("pool") or []
+    body = _get_json(f"https://push2ex.eastmoney.com/{endpoint}", params)
+    if body.get("rc") not in (None, 0, "0") or "data" not in body:
+        raise ValueError("Eastmoney limit samples unavailable")
+    data = body["data"]
+    pool = [] if data is None else data.get("pool")
+    if pool is None and data.get("tc") == 0:
+        pool = []
+    if not isinstance(pool, list):
+        raise ValueError("invalid Eastmoney limit samples")
     return [
         {
             "symbol": p.get("c"),
@@ -3564,10 +3593,13 @@ def _market_stats_a() -> dict:
 
     def optional(future, field, default):
         try:
-            return future.result()
+            value = future.result() if future is not None else None
+            if value is not None:
+                return value
         except Exception:
-            warnings.append(f"{field} unavailable")
-            return default
+            pass
+        warnings.append(f"{field} unavailable")
+        return default
 
     turnover_secids = ["1.000001", "0.399001", "0.899050"]
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -3588,7 +3620,11 @@ def _market_stats_a() -> dict:
     down = sum(v for k, v in buckets.items() if k < 0)
     flat = buckets.get(0, 0)
     trade_date = _breadth_trade_date(body.get("qdate"))
-    turnovers = [_parse_float(r.get("f6")) for r in index_rows or []]
+    turnovers = (
+        [_parse_float(r.get("f6")) if isinstance(r, dict) else None for r in index_rows]
+        if isinstance(index_rows, list)
+        else []
+    )
     complete_turnover = len(turnovers) == len(turnover_secids) and all(
         value is not None and math.isfinite(value) for value in turnovers
     )
@@ -3606,9 +3642,7 @@ def _market_stats_a() -> dict:
             dt_samples = optional(dt_f, "limit_down_samples", [])
         else:
             warnings.append("limit_up_samples and limit_down_samples unavailable: unknown trade date")
-        if median_f is None:
-            warnings.append("median_change_pct unavailable")
-        median_change = optional(median_f, "median_change_pct", None) if median_f else None
+        median_change = optional(median_f, "median_change_pct", None)
 
     return {
         "total_stocks": up + down + flat,

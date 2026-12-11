@@ -1329,6 +1329,46 @@ class TestMarketSnapshot:
         assert result.get("truncated", False) == (scan_cap == 200)
 
     @pytest.mark.parametrize(
+        ("last_page", "error"),
+        [
+            ({"code": -1, "data": None}, "Tencent rank page unavailable"),
+            ({"data": {"total": 200}}, "invalid Tencent rank page"),
+            ({"data": {"total": 201, "rank_list": []}}, "Tencent rank page ended before the reported total"),
+            (
+                {"data": {"total": 202, "rank_list": [{"code": "sh600200", "zsz": "99"}]}},
+                "Tencent rank page ended before the reported total",
+            ),
+            ({"data": {"rank_list": []}}, None),
+        ],
+        ids=["provider-error", "malformed", "premature-empty", "premature-short", "valid-empty"],
+    )
+    def test_tencent_cli_distinguishes_failed_last_page_from_empty(self, monkeypatch, capsys, last_page, error):
+        from tools import stock_data
+
+        feed = [{"code": f"sh{600000 + i}", "zsz": "99"} for i in range(200)]
+        fake = FakeEastmoney(
+            xuangu={"result": None},
+            getBoardRankList=lambda params: (
+                {"data": {"total": len(feed), "rank_list": feed}} if params["offset"] == 0 else last_page
+            ),
+        )
+        monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr(
+            sys, "argv", ["stock_data.py", "market_snapshot", "--market", "A", "--filters", json.dumps(self.FILTERS)]
+        )
+        if error:
+            with pytest.raises(SystemExit) as exc:
+                stock_data.main()
+            assert exc.value.code == 1
+            assert error in json.loads(capsys.readouterr().out)["error"]
+        else:
+            stock_data.main()
+            result = json.loads(capsys.readouterr().out)
+            assert result["total_stocks"] == len(result["rows"]) == 200
+            assert not result.get("truncated")
+        assert [params["offset"] for _, params in fake.calls if "offset" in params] == [0, 200]
+
+    @pytest.mark.parametrize(
         ("caps", "exit_code"),
         [(["--", "nan", "inf"], 1), (["40"], 0), (["--", "40"], 0)],
         ids=["all-unusable", "all-below-floor", "unusable-before-below-floor"],
@@ -1645,6 +1685,42 @@ class TestMarketStats:
         assert stats["limit_up_samples"] == []
         assert stats["limit_down_samples"] == [{"symbol": "600001", "name": "Falling", "change_pct": -10.0}]
         assert stats["warnings"] == ["limit_up_samples unavailable"]
+
+    @pytest.mark.parametrize("bad_turnover", [False, True])
+    def test_a_share_cli_discloses_bad_auxiliary_payloads(self, monkeypatch, capsys, bad_turnover):
+        from tools import stock_data
+
+        failure = {"rc": 1, "data": None}
+        ranked = _ranked([10, 8, -10])
+        turnover = [None if bad_turnover else {"f6": 1}, {"f6": 1}, {"f6": 1}]
+        fake = FakeEastmoney(
+            ZDFenBu={"data": {"qdate": "20261211", "fenbu": [{"11": 1}, {"2": 1}, {"-11": 1}]}},
+            ZTPool=failure,
+            DTPool={"data": {"pool": []}},
+            **{
+                "ulist.np": {"data": {"diff": turnover}},
+                "clist": lambda params: failure if params["po"] or params["pz"] == 1 else ranked(params),
+            },
+        )
+        monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr(sys, "argv", ["stock_data.py", "market_stats"])
+        no_legu = MagicMock(stock_market_activity_legu=MagicMock(return_value=None))
+        with patch.dict(sys.modules, {"akshare": no_legu}):
+            stock_data.main()
+        stats = json.loads(capsys.readouterr().out)
+        assert (stats["source"], stats["trade_date"], stats["up_count"], stats["down_count"]) == (
+            "eastmoney",
+            "2026-12-11",
+            2,
+            1,
+        )
+        assert stats["total_turnover"] == (None if bad_turnover else 3.0)
+        assert stats["median_change_pct"] is None and stats["top5_gainers"] == []
+        assert stats["top5_losers"] and stats["limit_up_samples"] == stats["limit_down_samples"] == []
+        expected = {"top5_gainers unavailable", "limit_up_samples unavailable", "median_change_pct unavailable"}
+        if bad_turnover:
+            expected.add("total_turnover unavailable")
+        assert set(stats["warnings"]) == expected
 
     @pytest.mark.parametrize("market", ["HK", "US"])
     def test_hk_us_breadth_by_binary_search(self, monkeypatch, market):

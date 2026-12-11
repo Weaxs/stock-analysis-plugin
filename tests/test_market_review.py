@@ -152,6 +152,21 @@ class TestReviewMarket:
         if warning:
             assert any(warning in item for item in result["warnings"])
 
+    def test_review_cli_uses_undated_index_when_confirmed_breadth_is_all_flat(
+        self, monkeypatch, capsys, saturday_after_cn_session
+    ):
+        responses = {
+            "market_stats": {"trade_date": "2026-12-11", "up_count": 0, "down_count": 0, "flat_count": 5400},
+            "market_indices": [{"change_pct": 0.0}],
+        }
+        monkeypatch.setattr(mr, "_run_tool", lambda script, args, timeout: responses.get(args[0], {"ok": True}))
+        monkeypatch.setattr(sys, "argv", ["market_review.py", "review", "--market", "A"])
+        mr.main()
+        result = json.loads(capsys.readouterr().out)
+        assert result["temperature"]["score"] == 50.0
+        assert any("using index-only sentiment" in warning for warning in result["warnings"])
+        assert not any("using breadth-only sentiment" in warning for warning in result["warnings"])
+
     def test_review_cli_legacy_index_fallback_does_not_check_calendar(self, monkeypatch, capsys):
         phase = []
         monkeypatch.setattr("trading_calendar.market_phase", phase.append)

@@ -136,8 +136,10 @@ def market_temperature(market: str, stats: dict | None, indices: list | None) ->
 
     confirmed_breadth = stats if session and trade_date == session else None
     confirmed_indices = [row for quote_date, row in dated if quote_date == session]
-    use_undated = not (confirmed_breadth or confirmed_indices)
-    scored_indices = undated if use_undated else confirmed_indices
+    temperature = calc_temperature(confirmed_breadth, confirmed_indices)
+    use_undated = bool(undated) and temperature["score"] is None
+    if use_undated:
+        temperature = calc_temperature(None, undated)
     warnings = []
     if undated:
         limitation = "using index-only sentiment" if use_undated else "excluded from sentiment"
@@ -157,11 +159,11 @@ def market_temperature(market: str, stats: dict | None, indices: list | None) ->
             reason = "session date is unconfirmed"
         else:
             reason = f"breadth trade date {trade_date} does not match session {session}"
-        fallback = "using index-only sentiment" if scored_indices else "no usable index changes"
+        fallback = "using index-only sentiment" if confirmed_indices or use_undated else "no usable index changes"
         warnings.append(f"A-share breadth excluded: {reason}; {fallback}")
-    elif confirmed_breadth and not confirmed_indices:
+    elif confirmed_breadth and not confirmed_indices and not use_undated and temperature["score"] is not None:
         warnings.append("No confirmed A-share index changes; using breadth-only sentiment")
-    return calc_temperature(confirmed_breadth, scored_indices), warnings
+    return temperature, warnings
 
 
 def _signal_to_stance(signal: str) -> str | None:
