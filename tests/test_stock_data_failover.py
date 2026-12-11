@@ -1368,6 +1368,26 @@ class TestMarketSnapshot:
             assert not result.get("truncated")
         assert [params["offset"] for _, params in fake.calls if "offset" in params] == [0, 200]
 
+    def test_tencent_cli_remembers_largest_total_across_pages(self, monkeypatch, capsys):
+        from tools import stock_data
+
+        feed = [{"code": f"sh{600000 + i}", "zsz": "99"} for i in range(400)]
+        fake = FakeEastmoney(
+            xuangu={"result": None},
+            getBoardRankList=lambda params: {
+                "data": {
+                    "total": 600 if params["offset"] == 0 else 400,
+                    "rank_list": feed[params["offset"] : params["offset"] + params["count"]],
+                }
+            },
+        )
+        monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr(sys, "argv", ["stock_data.py", "market_snapshot", "--market", "A"])
+        with pytest.raises(SystemExit) as exc:
+            stock_data.main()
+        assert exc.value.code == 1
+        assert "Tencent rank page ended before the reported total" in json.loads(capsys.readouterr().out)["error"]
+
     @pytest.mark.parametrize(
         ("caps", "exit_code"),
         [(["--", "nan", "inf"], 1), (["40"], 0), (["--", "40"], 0)],
@@ -1686,20 +1706,25 @@ class TestMarketStats:
         assert stats["limit_down_samples"] == [{"symbol": "600001", "name": "Falling", "change_pct": -10.0}]
         assert stats["warnings"] == ["limit_up_samples unavailable"]
 
-    @pytest.mark.parametrize("bad_turnover", [False, True])
-    def test_a_share_cli_discloses_bad_auxiliary_payloads(self, monkeypatch, capsys, bad_turnover):
+    @pytest.mark.parametrize("turnover_issue", [None, "malformed-row", "provider-error"])
+    @pytest.mark.parametrize("contradictory_empty", [False, True])
+    def test_a_share_cli_discloses_bad_auxiliary_payloads(
+        self, monkeypatch, capsys, turnover_issue, contradictory_empty
+    ):
         from tools import stock_data
 
         failure = {"rc": 1, "data": None}
+        bad_samples = {"rc": 0, "data": {"tc": 1, "pool": []}} if contradictory_empty else failure
+        bad_ranks = {"rc": 0, "data": {"total": 3, "diff": []}} if contradictory_empty else failure
         ranked = _ranked([10, 8, -10])
-        turnover = [None if bad_turnover else {"f6": 1}, {"f6": 1}, {"f6": 1}]
+        turnover = [None if turnover_issue == "malformed-row" else {"f6": 1}, {"f6": 1}, {"f6": 1}]
         fake = FakeEastmoney(
             ZDFenBu={"data": {"qdate": "20261211", "fenbu": [{"11": 1}, {"2": 1}, {"-11": 1}]}},
-            ZTPool=failure,
-            DTPool={"data": {"pool": []}},
+            ZTPool=bad_samples,
+            DTPool={"rc": 0, "data": {"tc": 0, "pool": []}},
             **{
-                "ulist.np": {"data": {"diff": turnover}},
-                "clist": lambda params: failure if params["po"] or params["pz"] == 1 else ranked(params),
+                "ulist.np": {"rc": 1 if turnover_issue == "provider-error" else 0, "data": {"diff": turnover}},
+                "clist": lambda params: bad_ranks if params["po"] or params["pz"] == 1 else ranked(params),
             },
         )
         monkeypatch.setattr(stock_data, "_get_json", fake)
@@ -1714,11 +1739,11 @@ class TestMarketStats:
             2,
             1,
         )
-        assert stats["total_turnover"] == (None if bad_turnover else 3.0)
+        assert stats["total_turnover"] == (None if turnover_issue else 3.0)
         assert stats["median_change_pct"] is None and stats["top5_gainers"] == []
         assert stats["top5_losers"] and stats["limit_up_samples"] == stats["limit_down_samples"] == []
         expected = {"top5_gainers unavailable", "limit_up_samples unavailable", "median_change_pct unavailable"}
-        if bad_turnover:
+        if turnover_issue:
             expected.add("total_turnover unavailable")
         assert set(stats["warnings"]) == expected
 

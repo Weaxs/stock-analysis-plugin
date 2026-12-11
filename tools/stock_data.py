@@ -1162,8 +1162,10 @@ def _em_secid(symbol: str) -> str:
 
 
 def _em_ulist(secids: list, fields: str) -> list:
-    data = _get_json("ulist.np/get", {"fltt": 2, "invt": 2, "secids": ",".join(secids), "fields": fields}).get("data")
-    return (data or {}).get("diff") or []
+    body = _get_json("ulist.np/get", {"fltt": 2, "invt": 2, "secids": ",".join(secids), "fields": fields})
+    if body.get("rc") not in (None, 0, "0"):
+        raise ValueError("Eastmoney quote list unavailable")
+    return (body.get("data") or {}).get("diff") or []
 
 
 def _em_clist(market: str, fid: str, fields: str, page: int = 1, size: int = _EM_PAGE, desc: bool = True):
@@ -1175,8 +1177,11 @@ def _em_clist(market: str, fid: str, fields: str, page: int = 1, size: int = _EM
         if body.get("rc") not in (None, 0, "0") or not isinstance(data, dict) or "total" not in data:
             raise ValueError("Eastmoney A-share change ranks unavailable")
         rows = data.get("diff")
-        if not isinstance(rows, list) and not (rows is None and not data["total"]):
+        reported_total = int(data["total"] or 0)
+        if not isinstance(rows, list) and not (rows is None and reported_total == 0):
             raise ValueError("invalid Eastmoney A-share change ranks")
+        if page == 1 and reported_total > 0 and not rows:
+            raise ValueError("empty Eastmoney A-share change ranks despite reported results")
     data = data or {}
     return int(data.get("total") or 0), data.get("diff") or []
 
@@ -2236,6 +2241,7 @@ def _snapshot_tencent(filters: dict):
     """Non-eastmoney A-share leg (issue #25): Tencent's board rank sorted by market cap."""
     floor = filters.get("market_cap_min") or 0
     rows, total, offset = [], None, 0
+    highest_total = 0
     while offset < _SNAPSHOT_MAX_ROWS:
         count = min(200, _SNAPSHOT_MAX_ROWS - offset)
         params = {"_appver": "11.17.0", "board_code": "aStock", "sort_type": "marketValue", "direct": "down"}
@@ -2250,9 +2256,11 @@ def _snapshot_tencent(filters: dict):
         if not isinstance(ranked, list):
             raise ValueError("invalid Tencent rank page")
         page_total = data.get("total")
-        prior_total = total
         if page_total is not None:
             total = page_total
+            reported = _parse_float(total)
+            if reported is not None and math.isfinite(reported):
+                highest_total = max(highest_total, reported)
         ranked = ranked[:count]
         for item in ranked:
             cap = _parse_float(item.get("zsz"))  # 亿元
@@ -2279,8 +2287,7 @@ def _snapshot_tencent(filters: dict):
         offset += len(ranked)
         if len(ranked) < count:
             # A short final page is complete only if it does not contradict a reported total.
-            totals = (_parse_float(prior_total), _parse_float(total))
-            if any(value is not None and math.isfinite(value) and offset < value for value in totals):
+            if offset < highest_total:
                 raise ValueError("Tencent rank page ended before the reported total")
             break
     if not rows:
@@ -3557,9 +3564,10 @@ def _limit_samples(endpoint: str, sort: str, trade_date: str) -> list:
         raise ValueError("Eastmoney limit samples unavailable")
     data = body["data"]
     pool = [] if data is None else data.get("pool")
-    if pool is None and data.get("tc") == 0:
+    reported_total = _parse_float(data.get("tc")) if data is not None else None
+    if pool is None and reported_total == 0:
         pool = []
-    if not isinstance(pool, list):
+    if not isinstance(pool, list) or (not pool and reported_total is not None and reported_total > 0):
         raise ValueError("invalid Eastmoney limit samples")
     return [
         {
