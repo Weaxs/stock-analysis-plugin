@@ -1707,7 +1707,7 @@ class TestMarketStats:
         assert stats["warnings"] == ["limit_up_samples unavailable"]
 
     @pytest.mark.parametrize("turnover_issue", [None, "malformed-row", "provider-error"])
-    @pytest.mark.parametrize("rank_issue", ["status", "empty", "short", "rows"])
+    @pytest.mark.parametrize("rank_issue", ["status", "empty", "short", "rows", "null-total"])
     def test_a_share_cli_discloses_bad_auxiliary_payloads(self, monkeypatch, capsys, turnover_issue, rank_issue):
         from tools import stock_data
 
@@ -1726,6 +1726,8 @@ class TestMarketStats:
                 return ranked(params)
             if rank_issue == "status":
                 return failure
+            if rank_issue == "null-total":
+                return {"data": {"total": None, "diff": None}}
             rows = [{"f12": "600001", "f3": 10}] if rank_issue == "short" else []
             if rank_issue == "rows":
                 rows = [{"f3": "NaN"}, {"f12": "600002", "f3": 8}, {"f12": "600003", "f3": -10}]
@@ -1760,6 +1762,16 @@ class TestMarketStats:
         if turnover_issue:
             expected.add("total_turnover unavailable")
         assert set(stats["warnings"]) == expected
+
+    def test_unquoted_a_share_rank_keeps_usable_movers(self, monkeypatch):
+        fake = FakeEastmoney(
+            ZDFenBu={"data": {"fenbu": [{"2": 1}, {"0": 1}, {"-2": 1}]}},
+            clist=_ranked([10.0, None, -10.0]),
+        )
+        monkeypatch.setattr("tools.stock_data._get_json", fake)
+        result = cmd_market_stats(Namespace(market="A"))
+        assert [row["change_pct"] for row in result["top5_gainers"]] == [10.0, None, -10.0]
+        assert "top5_gainers unavailable" not in result["warnings"]
 
     def test_flat_median_survives_failed_auxiliary_rank_reads(self, monkeypatch):
         fake = FakeEastmoney(

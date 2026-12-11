@@ -16,8 +16,9 @@ cd <installPath> && node scripts/setup-python.mjs
 
 ```bash
 npm install
-# OpenClaw Gateway 自行加载 ./openclaw/openclaw.plugin.json
 ```
+
+将这个检出中的 `openclaw/` 绝对路径追加到 `plugins.load.paths`，再重启 Gateway。见[源码安装指南](https://github.com/Weaxs/stock-analysis-plugin/blob/main/docs/openclaw-integration.md#方式三源码--内置-plugin)。
 
 ### Python 运行时
 

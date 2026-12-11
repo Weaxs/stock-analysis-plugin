@@ -1178,10 +1178,11 @@ def _em_clist(market: str, fid: str, fields: str, page: int = 1, size: int = _EM
     body = _get_json("clist/get", {**params, "fields": fields})
     data = _eastmoney_data(body, "ranked list")
     if market == "A" and fid == "f3":  # The breadth consumers distinguish failed fields from empty ones.
-        if not isinstance(data, dict) or "total" not in data:
+        total_value = _parse_float(data.get("total")) if isinstance(data, dict) else None
+        if total_value is None or not total_value.is_integer() or total_value < 0:
             raise ValueError("Eastmoney A-share change ranks unavailable")
         rows = data.get("diff")
-        reported_total = int(data["total"] or 0)
+        reported_total = int(total_value)
         if rows is None and reported_total == 0:
             rows = []
         expected_count = min(size, max(0, reported_total - (page - 1) * size))
@@ -1189,8 +1190,11 @@ def _em_clist(market: str, fid: str, fields: str, page: int = 1, size: int = _EM
             raise ValueError("incomplete Eastmoney A-share change ranks")
         needs_symbol = "f12" in fields.split(",")
         for row in rows:
-            change = _parse_float(row.get("f3")) if isinstance(row, dict) else None
-            if change is None or not math.isfinite(change) or (needs_symbol and not row.get("f12")):
+            if not isinstance(row, dict) or (needs_symbol and not row.get("f12")):
+                raise ValueError("invalid Eastmoney A-share change rank")
+            raw_change = row.get("f3")
+            change = _parse_float(raw_change)
+            if raw_change != "-" and (change is None or not math.isfinite(change)):
                 raise ValueError("invalid Eastmoney A-share change rank")
         return reported_total, rows
     data = data or {}
