@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 from argparse import Namespace
 from unittest.mock import patch
@@ -77,7 +78,107 @@ class TestSignalToStance:
         assert _signal_to_stance("unknown") is None
 
 
+@pytest.fixture
+def saturday_after_cn_session(monkeypatch):
+    import trading_calendar
+
+    monkeypatch.setattr(
+        trading_calendar,
+        "market_phase",
+        lambda market: {"date": "2026-12-12", "phase": "closed", "trading_day_reason": "weekend"},
+    )
+    monkeypatch.setattr(
+        trading_calendar,
+        "is_trading_day",
+        lambda market, day: {"is_trading_day": day == "2026-12-11", "reason": "trading_day"},
+    )
+
+
 class TestReviewMarket:
+    @pytest.mark.parametrize(("trade_date", "score"), [("2026-12-11", 79.2), ("2026-12-10", 50.0), (None, 50.0)])
+    def test_review_cli_uses_last_session_breadth_on_weekend(
+        self, monkeypatch, capsys, saturday_after_cn_session, trade_date, score
+    ):
+        stats = {
+            "trade_date": trade_date,
+            "up_count": 190,
+            "down_count": 10,
+            "limit_up_count": 19,
+            "limit_down_count": 1,
+            "warnings": ["limit_up_samples unavailable"],
+        }
+        responses = {
+            "market_stats": stats,
+            "market_indices": [{"change_pct": 0.0, "data_as_of": "2026-12-11T15:00:00+08:00"}],
+        }
+        monkeypatch.setattr(mr, "_run_tool", lambda script, args, timeout: responses.get(args[0], {"ok": True}))
+        monkeypatch.setattr(sys, "argv", ["market_review.py", "review", "--market", "A"])
+        mr.main()
+        result = json.loads(capsys.readouterr().out)
+        assert result["stats"] == stats
+        assert result["temperature"]["score"] == score
+        assert "limit_up_samples unavailable" in result["data_quality"]["limitations"]
+        assert any("index-only" in warning for warning in result["warnings"]) == (score == 50.0)
+        assert not any("Index quote timestamps" in warning for warning in result["warnings"])
+
+    @pytest.mark.parametrize(
+        ("trade_date", "index_timestamp", "score", "warning"),
+        [
+            ("2026-12-11", "2026-12-10T15:00:00+08:00", 95.0, "does not match session"),
+            ("2026-12-11", "not a timestamp", 95.0, "Index quote timestamps"),
+            ("2026-12-11", None, 95.0, "Index quote timestamps"),
+            ("2026-12-11", "2026-12-10T21:00:00-10:00", 79.2, None),
+            (None, "2026-12-10T15:00:00+08:00", None, "does not match session"),
+        ],
+    )
+    def test_review_cli_aligns_index_dates_in_shanghai(
+        self, monkeypatch, capsys, saturday_after_cn_session, trade_date, index_timestamp, score, warning
+    ):
+        stats = {
+            "trade_date": trade_date,
+            "up_count": 190,
+            "down_count": 10,
+            "limit_up_count": 19,
+            "limit_down_count": 1,
+        }
+        indices = [{"change_pct": 0.0, "data_as_of": index_timestamp}]
+        responses = {"market_stats": stats, "market_indices": indices}
+        monkeypatch.setattr(mr, "_run_tool", lambda script, args, timeout: responses.get(args[0], {"ok": True}))
+        monkeypatch.setattr(sys, "argv", ["market_review.py", "review", "--market", "A"])
+        mr.main()
+        result = json.loads(capsys.readouterr().out)
+        assert result["indices"] == indices  # Exclude from scoring, not from display.
+        assert result["temperature"]["score"] == score
+        if warning:
+            assert any(warning in item for item in result["warnings"])
+
+    def test_review_cli_uses_undated_index_when_confirmed_breadth_is_all_flat(
+        self, monkeypatch, capsys, saturday_after_cn_session
+    ):
+        responses = {
+            "market_stats": {"trade_date": "2026-12-11", "up_count": 0, "down_count": 0, "flat_count": 5400},
+            "market_indices": [{"change_pct": 0.0}],
+        }
+        monkeypatch.setattr(mr, "_run_tool", lambda script, args, timeout: responses.get(args[0], {"ok": True}))
+        monkeypatch.setattr(sys, "argv", ["market_review.py", "review", "--market", "A"])
+        mr.main()
+        result = json.loads(capsys.readouterr().out)
+        assert result["temperature"]["score"] == 50.0
+        assert any("using index-only sentiment" in warning for warning in result["warnings"])
+        assert not any("using breadth-only sentiment" in warning for warning in result["warnings"])
+
+    def test_review_cli_legacy_index_fallback_does_not_check_calendar(self, monkeypatch, capsys):
+        phase = []
+        monkeypatch.setattr("trading_calendar.market_phase", phase.append)
+        responses = {"market_stats": {"up_count": 190, "down_count": 10}, "market_indices": [{"change_pct": 1.0}]}
+        monkeypatch.setattr(mr, "_run_tool", lambda script, args, timeout: responses.get(args[0], {"ok": True}))
+        monkeypatch.setattr(sys, "argv", ["market_review.py", "review", "--market", "A"])
+        mr.main()
+        result = json.loads(capsys.readouterr().out)
+        assert result["temperature"]["score"] == 62.0
+        assert any("index-only" in warning for warning in result["warnings"])
+        assert not phase
+
     @patch("tools.market_review._run_tool")
     @pytest.mark.parametrize("failure", [None, {"error": "provider unavailable"}])
     def test_missing_market_data_has_no_temperature_or_stance(self, mock_run, failure):
@@ -133,10 +234,16 @@ class TestReviewMarket:
         assert "error" in result
 
     @patch("tools.market_review._run_tool")
-    def test_with_real_data(self, mock_run):
+    def test_with_real_data(self, mock_run, saturday_after_cn_session):
         def side_effect(script, args, timeout=30):
             if "market_stats" in args:
-                return {"up_count": 3000, "down_count": 1500, "limit_up_count": 40, "limit_down_count": 8}
+                return {
+                    "trade_date": "2026-12-11",
+                    "up_count": 3000,
+                    "down_count": 1500,
+                    "limit_up_count": 40,
+                    "limit_down_count": 8,
+                }
             if "market_indices" in args:
                 return [{"change_pct": 1.2}, {"change_pct": 0.8}]
             return None
@@ -251,6 +358,16 @@ class TestReviewArchive:
         assert isinstance(result, dict)
         assert "error" in result
 
+    def test_history_cli_fractional_limit_returns_parameter_error(self, tmp_path):
+        result = subprocess.run(
+            [sys.executable, mr.__file__, "history", "--limit", "1.5", "--store", str(tmp_path / "reviews.jsonl")],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert result.returncode == 2
+        assert json.loads(result.stdout) == {"error": "limit must be an integer"}
+
     def test_history_via_cli(self, tmp_path, capsys):
         store = tmp_path / "reviews.jsonl"
         mr.save_review({"market": "A", "review_date": "2026-09-22"}, store)
@@ -270,10 +387,12 @@ class TestReviewArchive:
         {"code": "sh000001", "change_pct": None},
     ],
 )
-def test_failed_index_rows_and_empty_sectors_are_reported_as_partial(monkeypatch, failed_index):
+def test_failed_index_rows_and_empty_sectors_are_reported_as_partial(
+    monkeypatch, failed_index, saturday_after_cn_session
+):
     def fetch(script, args, *a, **kw):
         if args[0] == "market_stats":
-            return {"up_count": 90, "down_count": 10}
+            return {"trade_date": "2026-12-11", "up_count": 90, "down_count": 10}
         if args[0] == "market_indices":
             return [failed_index]
         if args[0] == "sector_rankings":

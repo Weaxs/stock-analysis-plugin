@@ -1161,15 +1161,43 @@ def _em_secid(symbol: str) -> str:
     return f"{1 if code[:2] == 'sh' else 0}.{code[2:]}"
 
 
+def _eastmoney_data(body: dict, label: str):
+    if not isinstance(body, dict) or body.get("rc") not in (None, 0, "0"):
+        raise ValueError(f"Eastmoney {label} unavailable")
+    return body.get("data")
+
+
 def _em_ulist(secids: list, fields: str) -> list:
-    data = _get_json("ulist.np/get", {"fltt": 2, "invt": 2, "secids": ",".join(secids), "fields": fields}).get("data")
-    return (data or {}).get("diff") or []
+    body = _get_json("ulist.np/get", {"fltt": 2, "invt": 2, "secids": ",".join(secids), "fields": fields})
+    return (_eastmoney_data(body, "quote list") or {}).get("diff") or []
 
 
 def _em_clist(market: str, fid: str, fields: str, page: int = 1, size: int = _EM_PAGE, desc: bool = True):
     """One ranked page of a market list → (universe total, rows); pn is a page index of size pz."""
     params = {"np": 1, "fltt": 2, "invt": 2, "fs": _EM_FS[market], "fid": fid, "po": int(desc), "pn": page, "pz": size}
-    data = _get_json("clist/get", {**params, "fields": fields}).get("data") or {}
+    body = _get_json("clist/get", {**params, "fields": fields})
+    data = _eastmoney_data(body, "ranked list")
+    if market == "A" and fid == "f3":  # The breadth consumers distinguish failed fields from empty ones.
+        total_value = _parse_float(data.get("total")) if isinstance(data, dict) else None
+        if total_value is None or not total_value.is_integer() or total_value < 0:
+            raise ValueError("Eastmoney A-share change ranks unavailable")
+        rows = data.get("diff")
+        reported_total = int(total_value)
+        if rows is None and reported_total == 0:
+            rows = []
+        expected_count = min(size, max(0, reported_total - (page - 1) * size))
+        if not isinstance(rows, list) or len(rows) != expected_count:
+            raise ValueError("incomplete Eastmoney A-share change ranks")
+        needs_symbol = "f12" in fields.split(",")
+        for row in rows:
+            if not isinstance(row, dict) or (needs_symbol and not row.get("f12")):
+                raise ValueError("invalid Eastmoney A-share change rank")
+            raw_change = row.get("f3")
+            change = _parse_float(raw_change)
+            if raw_change != "-" and (change is None or not math.isfinite(change)):
+                raise ValueError("invalid Eastmoney A-share change rank")
+        return reported_total, rows
+    data = data or {}
     return int(data.get("total") or 0), data.get("diff") or []
 
 
@@ -2227,19 +2255,34 @@ def _snapshot_xuangu(filters: dict):
 def _snapshot_tencent(filters: dict):
     """Non-eastmoney A-share leg (issue #25): Tencent's board rank sorted by market cap."""
     floor = filters.get("market_cap_min") or 0
-    rows, total = [], None
-    while len(rows) < _SNAPSHOT_MAX_ROWS:
+    rows, total, offset = [], None, 0
+    highest_total = 0
+    while offset < _SNAPSHOT_MAX_ROWS:
+        count = min(200, _SNAPSHOT_MAX_ROWS - offset)
         params = {"_appver": "11.17.0", "board_code": "aStock", "sort_type": "marketValue", "direct": "down"}
         body = _get_json(
             "https://proxy.finance.qq.com/cgi/cgi-bin/rank/hs/getBoardRankList",
-            {**params, "offset": len(rows), "count": 200},
+            {**params, "offset": offset, "count": count},
         )
-        data = body.get("data") or {}
-        total, ranked = data.get("total"), data.get("rank_list") or []
+        data = body.get("data")
+        if body.get("code") not in (None, 0, "0") or not isinstance(data, dict):
+            raise ValueError("Tencent rank page unavailable")
+        ranked = data.get("rank_list")
+        if not isinstance(ranked, list):
+            raise ValueError("invalid Tencent rank page")
+        page_total = data.get("total")
+        if page_total is not None:
+            total = page_total
+            reported = _parse_float(total)
+            if reported is not None and math.isfinite(reported):
+                highest_total = max(highest_total, reported)
+        ranked = ranked[:count]
         for item in ranked:
             cap = _parse_float(item.get("zsz"))  # 亿元
-            if cap is None or cap * 1e8 < floor:
-                return total, rows
+            if cap is None or not math.isfinite(cap):
+                continue
+            if cap * 1e8 < floor:
+                return total, rows, "Tencent", False
             turnover = _parse_float(item.get("turnover"))  # 万元
             row = {
                 "symbol": str(item.get("code", ""))[2:],
@@ -2256,11 +2299,15 @@ def _snapshot_tencent(filters: dict):
                 "volume_ratio": _parse_float(item.get("lb")),
             }
             rows.append(_clean_row(row))
-        if len(ranked) < 200:
+        offset += len(ranked)
+        if len(ranked) < count:
+            # A short final page is complete only if it does not contradict a reported total.
+            if offset < highest_total:
+                raise ValueError("Tencent rank page ended before the reported total")
             break
-    if not rows and not total:
-        raise ValueError("tencent rank returned empty data")
-    return total, rows
+    if not rows:
+        raise ValueError("Tencent rank returned no usable market caps")
+    return total, rows, "Tencent", offset >= _SNAPSHOT_MAX_ROWS
 
 
 # HK/US keep their historical column set: adding turnover_rate/volume_ratio (or US pb) would
@@ -2452,11 +2499,11 @@ def cmd_market_snapshot(args):
         else:
             return {"error": f"Unknown market: {market}"}
         with socket_timeout(25):
-            total, rows, *source = _failover(legs, label=f"snapshot_{market.lower()}")
+            total, rows, *metadata = _failover(legs, label=f"snapshot_{market.lower()}")
         result = {"market": market, "total_stocks": total, "rows": rows[:_SNAPSHOT_MAX_ROWS]}
-        if source:
-            result["source"] = source[0]
-        if len(rows) >= _SNAPSHOT_MAX_ROWS:
+        if metadata:
+            result["source"] = metadata[0]
+        if len(rows) >= _SNAPSHOT_MAX_ROWS or (len(metadata) > 1 and metadata[1]):
             result["truncated"] = True
         return result
     except Exception as e:
@@ -2522,10 +2569,13 @@ _EM_INDEX_FIELDS = (
 def _cn_indices_eastmoney() -> dict:
     secids = {f"{1 if code[:2] == 'sh' else 0}.{code[2:]}": code for code, _ in _CN_INDICES}
     quotes = {}
-    for row in _em_ulist(list(secids), "f2,f3,f4,f5,f6,f12,f13,f14,f15,f16,f17,f18"):
+    for row in _em_ulist(list(secids), "f2,f3,f4,f5,f6,f12,f13,f14,f15,f16,f17,f18,f124"):
         code = secids.get(f"{row.get('f13')}.{row.get('f12')}")
         if code and _parse_float(row.get("f2")) is not None:
-            quotes[code] = {"name": row.get("f14")} | {key: _parse_float(row.get(col)) for key, col in _EM_INDEX_FIELDS}
+            quotes[code] = {
+                "name": row.get("f14"),
+                "data_as_of": _unix_quote_time(_parse_float(row.get("f124"))),
+            } | {key: _parse_float(row.get(col)) for key, col in _EM_INDEX_FIELDS}
     return quotes
 
 
@@ -2535,7 +2585,19 @@ def _cn_indices_tencent() -> dict:
     for code, fields in _tencent_batch_fields([code for code, _ in _CN_INDICES]).items():
         if _parse_float(fields[3]):
             row = _tencent_payload_row(fields, code)
-            keys = ("name", "price", "change", "change_pct", "volume", "turnover", "high", "low", "open", "prev_close")
+            keys = (
+                "name",
+                "price",
+                "change",
+                "change_pct",
+                "volume",
+                "turnover",
+                "high",
+                "low",
+                "open",
+                "prev_close",
+                "data_as_of",
+            )
             quotes[code] = {key: row[key] for key in keys}
     return quotes
 
@@ -3504,6 +3566,8 @@ def _median_change(market: str, total: int, up: int, flat: int, counted: int):
     k = (counted + 1) // 2
     if up < k <= up + flat:
         return 0.0
+    if not total:
+        return None
     return _clist_change_at(market, k if k <= up else k + total - counted)
 
 
@@ -3512,7 +3576,16 @@ _EM_LIMIT_POOL = {"ut": "7eea3edcaed734bea9cbfc24409ed989", "dpt": "wz.ztzt"}
 
 def _limit_samples(endpoint: str, sort: str, trade_date: str) -> list:
     params = {**_EM_LIMIT_POOL, "Pageindex": 0, "pagesize": 5, "sort": sort, "date": trade_date}
-    pool = (_get_json(f"https://push2ex.eastmoney.com/{endpoint}", params).get("data") or {}).get("pool") or []
+    body = _get_json(f"https://push2ex.eastmoney.com/{endpoint}", params)
+    data = _eastmoney_data(body, "limit samples")
+    if "data" not in body:
+        raise ValueError("Eastmoney limit samples unavailable")
+    pool = [] if data is None else data.get("pool")
+    reported_total = _parse_float(data.get("tc")) if data is not None else None
+    if pool is None and reported_total == 0:
+        pool = []
+    if not isinstance(pool, list) or (not pool and reported_total is not None and reported_total > 0):
+        raise ValueError("invalid Eastmoney limit samples")
     return [
         {
             "symbol": p.get("c"),
@@ -3523,36 +3596,78 @@ def _limit_samples(endpoint: str, sort: str, trade_date: str) -> list:
     ]
 
 
+def _breadth_trade_date(value) -> str | None:
+    # Eastmoney returns YYYYMMDD; LeGu embeds YYYY-MM-DD in display text.
+    dates = re.findall(r"(?<!\d)(?:\d{4}-\d{2}-\d{2}|\d{8})(?!\d)", str(value))
+    if len(dates) != 1:
+        return None
+    day = dates[0]
+    if len(day) == 8:
+        day = f"{day[:4]}-{day[4:6]}-{day[6:]}"
+    try:
+        return date.fromisoformat(day).isoformat()
+    except ValueError:
+        return None
+
+
 def _market_stats_a() -> dict:
     """A-share breadth from eastmoney's 涨跌分布 (buckets ±11 are limit moves) — no per-stock rows."""
     from concurrent.futures import ThreadPoolExecutor
 
+    warnings = []
+
+    def optional(future, field, default):
+        try:
+            value = future.result() if future is not None else None
+            if value is not None:
+                return value
+        except Exception:
+            pass
+        warnings.append(f"{field} unavailable")
+        return default
+
+    turnover_secids = ["1.000001", "0.399001", "0.899050"]
     with ThreadPoolExecutor(max_workers=4) as pool:
         fenbu_f = pool.submit(_get_json, "https://push2ex.eastmoney.com/getTopicZDFenBu", _EM_LIMIT_POOL)
-        index_f = pool.submit(_em_ulist, ["1.000001", "0.399001", "0.899050"], "f6")
+        index_f = pool.submit(_em_ulist, turnover_secids, "f6")
         gainers_f = pool.submit(_movers, "A", True)
         losers_f = pool.submit(_movers, "A", False)
-        body = fenbu_f.result().get("data") or {}
+        body = _eastmoney_data(fenbu_f.result(), "breadth distribution") or {}
         buckets = {int(k): int(v) for item in body.get("fenbu") or [] for k, v in item.items()}
         if not buckets:
             raise ValueError("eastmoney breadth distribution unavailable")
-        index_rows = index_f.result()
-        total, gainers = gainers_f.result()
-        _, losers = losers_f.result()
+        index_rows = optional(index_f, "total_turnover", None)
+        gainers_total, gainers = optional(gainers_f, "top5_gainers", (0, []))
+        losers_total, losers = optional(losers_f, "top5_losers", (0, []))
+        total = gainers_total or losers_total
 
     up = sum(v for k, v in buckets.items() if k > 0)
     down = sum(v for k, v in buckets.items() if k < 0)
     flat = buckets.get(0, 0)
-    trade_date = str(body.get("qdate") or "")
-    turnovers = [_parse_float(r.get("f6")) for r in index_rows]
+    trade_date = _breadth_trade_date(body.get("qdate"))
+    turnovers = (
+        [_parse_float(r.get("f6")) if isinstance(r, dict) else None for r in index_rows]
+        if isinstance(index_rows, list)
+        else []
+    )
+    complete_turnover = len(turnovers) == len(turnover_secids) and all(
+        value is not None and math.isfinite(value) for value in turnovers
+    )
+    if index_rows is not None and not complete_turnover:
+        warnings.append("total_turnover unavailable")
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         median_f = pool.submit(_median_change, "A", total, up, flat, up + down + flat)
-        zt_f = pool.submit(_limit_samples, "getTopicZTPool", "fbt:asc", trade_date)
-        dt_f = pool.submit(_limit_samples, "getTopicDTPool", "fund:asc", trade_date)
-        median_change = median_f.result()
-        zt_samples = zt_f.result()
-        dt_samples = dt_f.result()
+        zt_samples, dt_samples = [], []
+        if trade_date:
+            pool_date = trade_date.replace("-", "")
+            zt_f = pool.submit(_limit_samples, "getTopicZTPool", "fbt:asc", pool_date)
+            dt_f = pool.submit(_limit_samples, "getTopicDTPool", "fund:asc", pool_date)
+            zt_samples = optional(zt_f, "limit_up_samples", [])
+            dt_samples = optional(dt_f, "limit_down_samples", [])
+        else:
+            warnings.append("limit_up_samples and limit_down_samples unavailable: unknown trade date")
+        median_change = optional(median_f, "median_change_pct", None)
 
     return {
         "total_stocks": up + down + flat,
@@ -3562,12 +3677,14 @@ def _market_stats_a() -> dict:
         "limit_up_count": buckets.get(11, 0),
         "limit_down_count": buckets.get(-11, 0),
         "median_change_pct": median_change,
-        "total_turnover": round(sum(turnovers), 0) if turnovers and None not in turnovers else None,
+        "total_turnover": round(sum(turnovers), 0) if complete_turnover else None,
         "top5_gainers": gainers,
         "top5_losers": losers,
         "limit_up_samples": zt_samples,
         "limit_down_samples": dt_samples,
         "source": "eastmoney",
+        "trade_date": trade_date,
+        **({"warnings": warnings} if warnings else {}),
     }
 
 
@@ -3581,10 +3698,10 @@ def _market_stats_a_legu() -> dict:
     df = _akshare_retry(ak.stock_market_activity_legu)
     if df is None or df.empty:
         raise ValueError("legu market activity returned empty")
-    activity = {str(r["item"]).strip(): _parse_float(r["value"]) for _, r in df.iterrows()}
+    activity = {str(r["item"]).strip(): r["value"] for _, r in df.iterrows()}
 
     def count(key):
-        v = activity.get(key)
+        v = _parse_float(activity.get(key))
         return int(v) if v is not None else 0
 
     up, down, flat = count("上涨"), count("下跌"), count("平盘")
@@ -3604,6 +3721,11 @@ def _market_stats_a_legu() -> dict:
         "limit_up_samples": [],
         "limit_down_samples": [],
         "source": "legu",
+        "trade_date": _breadth_trade_date(activity.get("统计日期")),
+        "warnings": [
+            "LeGu breadth does not provide: median_change_pct, total_turnover, top5_gainers, top5_losers, "
+            "limit_up_samples, limit_down_samples"
+        ],
     }
 
 

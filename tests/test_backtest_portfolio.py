@@ -1,5 +1,8 @@
 """Tests for multi-asset portfolio, DCA, and periodic rebalance backtesting."""
 
+import json
+import sys
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -44,6 +47,50 @@ def test_monthly_rebalance_sells_winner_and_buys_laggard():
     assert len(res["final_holdings"]) == 2
     weights = {h["symbol"]: h["weight"] for h in res["final_holdings"]}
     assert 0.4 <= weights["510300"] <= 0.6
+
+
+def test_run_portfolio_discloses_truncated_data_and_stale_final_mark(tmp_path, monkeypatch, capsys):
+    dates = pd.bdate_range("2026-08-03", periods=60)
+    # Pre-start bars may be fetched for warmup and must not inflate coverage.
+    frames = {
+        "AAPL": _make_df(dates[:31], [10.0] * 31),
+        "MSFT": _make_df(dates.delete(15), [10.0] * 59),
+    }
+    monkeypatch.setattr(backtest, "run_tool", lambda _script, argv, **_: frames[argv[1]].to_dict("records"))
+    strategy = tmp_path / "allocation.yaml"
+    strategy.write_text("portfolio: {weighting: equal}\nsimulation: {slippage: 0, commission: 0}\n", encoding="utf-8")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "backtest.py",
+            "run",
+            str(strategy),
+            "AAPL,MSFT",
+            "--start",
+            "2026-08-04",
+            "--end",
+            "2026-10-23",
+            "--capital",
+            "10000",
+        ],
+    )
+
+    backtest.main()
+    result = json.loads(capsys.readouterr().out)
+
+    assert result["period"] == "2026-08-04 to 2026-10-23"
+    assert result["data_coverage"] == {
+        "AAPL": {"start": "2026-08-04", "end": "2026-09-14", "bars": 30},
+        "MSFT": {"start": "2026-08-04", "end": "2026-10-23", "bars": 58},
+    }
+    assert any("1 missing session" in warning and "MSFT" in warning for warning in result["warnings"])
+    assert any("AAPL" in warning and "coverage" in warning for warning in result["warnings"])
+    assert any("AAPL" in warning and "2026-09-14" in warning and "stale" in warning for warning in result["warnings"])
+    holdings = {row["symbol"]: row for row in result["final_holdings"]}
+    assert holdings["AAPL"]["price_date"] == "2026-09-14"
+    assert holdings["MSFT"]["price_date"] == "2026-10-23"
+    assert result["final_capital"] == 10_000
 
 
 def test_flat_price_dca_has_zero_drawdown_zero_sharpe_and_zero_twr(tmp_path, monkeypatch):

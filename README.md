@@ -242,7 +242,7 @@
 | `run_backtest` | YAML 策略回测（单标的择时与多标的组合/定期再平衡/定投 DCA），默认收盘信号于次日开盘成交，execution 返回模型与限制 |
 | `detect_market_regime` | A/HK/US/JP/KR/TW 市场状态检测（返回实际 as_of 和警告；板块热点仅 A 股） |
 | `get_market_review` | 市场日度复盘数据 |
-| `get_review_history` | 复盘归档历史（最近 N 条，最新在前，用于纵向对比） |
+| `get_review_history` | 复盘归档历史（`limit` 为整数，默认 10 条；按保存顺序倒序，不按复盘日期排序） |
 | `get_watchlist` | 读取 dsh 仪表盘自选股，按首选写法返回代码；`600519` / `sh600519` 等价去重 |
 | `run_watchlist_analysis` | 批量自选股分析 |
 

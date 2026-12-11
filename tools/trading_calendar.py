@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from datetime import date, datetime, timedelta
+from datetime import time as wall_time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -73,7 +74,7 @@ def cn_trade_dates(year: int) -> set[str]:
     return _CN_TRADE_DATES.get((stamp, year), set())
 
 
-_EXCHANGE_SESSIONS: dict[tuple[str, str, str, int], tuple[float, tuple[str, str, set[str]]]] = {}
+_EXCHANGE_SESSIONS: dict[tuple[str, str, str, int], tuple[float, tuple[str, str, dict[str, list]]]] = {}
 _MARKET_SESSIONS: dict[tuple[str, str, str], tuple[float, tuple[ZoneInfo, list[tuple[str, str]]]]] = {}
 _XCALS_VERSION: str | None = None
 
@@ -91,10 +92,10 @@ def _xcals_version() -> str:
     return _XCALS_VERSION
 
 
-def _is_exchange_trading_day(exchange_code: str, date_str: str) -> bool:
-    parsed = datetime.strptime(date_str, "%Y-%m-%d")
-    date_str = parsed.strftime("%Y-%m-%d")
-    year = parsed.year
+def _exchange_day_sessions(exchange_code: str, day: date) -> list[tuple[str, str]]:
+    """Return market-local hours, empty on a covered holiday; raise outside coverage."""
+    date_str = day.isoformat()
+    year = day.year
     ver = _xcals_version()
     cache_key = (str(_cache.CACHE_DIR), ver, exchange_code, year)
     now = time.monotonic()
@@ -113,18 +114,27 @@ def _is_exchange_trading_day(exchange_code: str, date_str: str) -> bool:
             end = min(f"{year}-12-31", last)
             if start > end:
                 raise ValueError(f"{date_str} outside {exchange_code} bounds [{first}, {last}]")
-            sessions = [d.date().isoformat() for d in cal.sessions_in_range(start, end)]
+            schedule = cal.schedule.loc[start:end, ["open", "break_start", "break_end", "close"]]
+            hours = [schedule[col].dt.tz_convert(cal.tz).dt.strftime("%H:%M").fillna("") for col in schedule]
+            sessions = {
+                d.date().isoformat(): [(opening, pause), (resume, closing)] if pause else [(opening, closing)]
+                for d, opening, pause, resume, closing in zip(schedule.index, *hours)
+            }
             return {"first": first, "last": last, "sessions": sessions, "fetched_at": time.time()}
 
-        data = cached(f"exchange-sessions:v1:{ver}:{exchange_code}:{year}", WEEK, fetch)
-        memo = (data["first"], data["last"], set(data["sessions"]))
+        data = cached(f"exchange-sessions:v2:{ver}:{exchange_code}:{year}", WEEK, fetch)
+        memo = (data["first"], data["last"], data["sessions"])
         remaining = max(0.0, WEEK - max(0.0, time.time() - float(data.get("fetched_at", 0.0))))
         if remaining > 0:
             _EXCHANGE_SESSIONS[cache_key] = (now + remaining, memo)
     first, last, sessions = memo
     if date_str < first or date_str > last:
         raise ValueError(f"{date_str} outside {exchange_code} bounds [{first}, {last}]")
-    return date_str in sessions
+    return [tuple(pair) for pair in sessions.get(date_str, [])]
+
+
+def _is_exchange_trading_day(exchange_code: str, date_str: str) -> bool:
+    return bool(_exchange_day_sessions(exchange_code, datetime.strptime(date_str, "%Y-%m-%d").date()))
 
 
 # --------------- US holiday rules (fallback when exchange-calendars is unavailable) ---------------
@@ -402,27 +412,41 @@ def market_phase(market: str, at: str = None) -> dict:
         return {"market": market, "error": f"invalid --at (want YYYY-MM-DDTHH:MM:SS): {error_message(e)}"}
     local = datetime.now(tz) if naive is None else naive.replace(tzinfo=tz)
     date_str = local.strftime("%Y-%m-%d")
-    is_td = bool(is_trading_day(market, date_str).get("is_trading_day"))
-    hm = local.strftime("%H:%M")
+    day_status = is_trading_day(market, date_str)
+    is_td = bool(day_status.get("is_trading_day"))
+    sessions_estimated = False
+    if not is_td:
+        sessions = []
+    else:
+        try:
+            actual = _exchange_day_sessions(_PHASE_CALENDAR[market], local.date())
+        except Exception:
+            actual = []
+        if actual:
+            sessions = actual
+        else:
+            sessions_estimated = True
+    clock = local.time()
+    hours = [(wall_time.fromisoformat(opening), wall_time.fromisoformat(closing)) for opening, closing in sessions]
     if not is_td:
         phase, label = "closed", "休市"
-    elif len(sessions) > 1:
-        (m_open, m_close), (a_open, a_close) = sessions
-        if hm < m_open:
+    elif len(hours) > 1:
+        (m_open, m_close), (a_open, a_close) = hours
+        if clock < m_open:
             phase, label = "pre_market", "盘前"
-        elif hm <= m_close:
+        elif clock <= m_close:
             phase, label = "morning", "早盘"
-        elif hm < a_open:
+        elif clock < a_open:
             phase, label = "lunch_break", "午间休市"
-        elif hm <= a_close:
+        elif clock <= a_close:
             phase, label = "afternoon", "午盘"
         else:
             phase, label = "post_market", "盘后"
     else:
-        s_open, s_close = sessions[0]
-        if hm < s_open:
+        s_open, s_close = hours[0]
+        if clock < s_open:
             phase, label = "pre_market", "盘前"
-        elif hm <= s_close:
+        elif clock <= s_close:
             phase, label = "intraday", "交易中"
         else:
             phase, label = "post_market", "盘后"
@@ -432,9 +456,11 @@ def market_phase(market: str, at: str = None) -> dict:
         "local_time": local.strftime("%Y-%m-%dT%H:%M:%S"),
         "timezone": str(tz),
         "is_trading_day": is_td,
+        "trading_day_reason": day_status.get("reason"),
         "phase": phase,
         "phase_label": label,
         "sessions": sessions,
+        "sessions_estimated": sessions_estimated,
     }
 
 

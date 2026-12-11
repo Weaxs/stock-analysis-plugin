@@ -16,14 +16,15 @@ cd <installPath> && node scripts/setup-python.mjs
 
 ```bash
 npm install
-# OpenClaw Gateway 自行加载 ./openclaw/openclaw.plugin.json
 ```
+
+将这个检出中的 `openclaw/` 绝对路径追加到 `plugins.load.paths`，再重启 Gateway。见[源码安装指南](https://github.com/Weaxs/stock-analysis-plugin/blob/main/docs/openclaw-integration.md#方式三源码--内置-plugin)。
 
 ### Python 运行时
 
-工具实际逻辑在 `tools/*.py`，依赖 `akshare`、`pandas`、`numpy`、`requests`。`scripts/setup-python.mjs` 会在插件目录建 `.venv` 并装好依赖，前提：本机有 `python3 >= 3.10`。OpenClaw 安装插件时不执行 `postinstall`，所以装完和升级后要像上面那样手动运行一次；源码安装时由仓库根 `npm install` 自动执行。
+工具实际逻辑在 `tools/*.py`，依赖 `akshare`、`pandas`、`numpy`、`requests`。对已安装的插件，`scripts/setup-python.mjs` 会在安装目录下的 `node_modules/.stock-analysis-python/.venv` 创建环境并装好依赖，要求 Python 3.10+。OpenClaw 安装插件时不执行 `postinstall`，所以安装或升级后请运行一次该脚本；源码安装时由仓库根 `npm install` 自动执行。
 
-如果 venv 没建起来（比如 Python 缺失），plugin 会回退到系统 `python3`，请自行 `pip install -r tools/requirements.txt`。
+如果创建环境失败，解决 Python 或依赖问题后，进入 `openclaw plugins inspect stock-analysis --runtime --json` 返回的 `installPath` 重跑 `node scripts/setup-python.mjs`。如需手动创建环境，见[接入指南 · Python 依赖安装失败](https://github.com/Weaxs/stock-analysis-plugin/blob/main/docs/openclaw-integration.md#python-依赖安装失败)。
 
 ## 工具与 Skills
 

@@ -49,6 +49,8 @@ allowBuilds:
 
 前端由 `dsh/client.ts`、`dsh/dashboard.ts` 和 `dsh/web/`（`app.ts` + HTML/CSS）组成，均为 TypeScript，`npm run build:dsh` 将浏览器端编译为 IIFE 输出到 `dist/`；它不增加或改变四宿主共享的 77 个模型工具。源码或 manifest 改动后重新运行 `npm run build:dsh` 并重装/重启对应 profile。
 
+交易阶段按交易所当天的开收盘和午休时刻判定，适用时会识别提前收市。休市日不列交易时段；CLI 在交易日没有实际时段可用时用常规时段估算，并返回 `sessions_estimated: true`。A 股涨跌分布分别显示数据所属交易日（无法识别时为「日期未知」）和看板更新时间。
+
 页脚显示当前插件版本。从 npm 安装时，打开看板会查询 `latest`，成功结果缓存 1 小时，失败后约 30 秒重试。点「刷新」会同时查行情和版本。默认先查 npm 官方源，失败后回退到 npmmirror。设置 `npm_config_registry` 可以指定使用的注册表。
 
 有新版时，页头会显示「新版本 ↑ vX」。点击可打开 dsh 插件详情，在版本区块点「更新」。宿主没有插件页时会打开 GitHub 发布页。源码或本地路径安装不检查更新。

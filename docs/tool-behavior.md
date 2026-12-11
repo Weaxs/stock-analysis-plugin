@@ -22,7 +22,7 @@
 
 信号评估仅在历史 K 线覆盖记录日时结算，缺少历史窗口则返回 `skipped_no_data` 并保持未结算。风险筛查返回 `data_complete` 和 `warnings`；数据不足时评级可为 `unknown`，`risk_score`、`veto_buy` 可为 null。告警的 `evaluated` 条目含 `error` 时表示无法检查，不能将未触发理解为已通过检查。
 
-选股的 `filters_applied` 只列实际执行的条件，显式条件缺少数据时报错。回测的 `period` 是实际数据期间，`requested_period` 保留请求期间，`warnings` 提示覆盖差异；买入预算包含佣金，年化收益和回撤按实际数据及初始资金计算。
+选股的 `filters_applied` 只列实际执行的条件，显式条件缺少数据时报错。A 股腾讯备用快照跳过市值缺失或非有限的标的，按供应商返回的原始行向后翻页；只有已知市值低于下限才提前结束，到达扫描上限有截断提示；接口报错或分页在已知总数之前终止时，不把已扫描的部分返回为完整结果。回测的 `period` 是实际数据期间，`requested_period` 保留请求期间，`warnings` 提示覆盖差异；买入预算包含佣金，年化收益和回撤按实际数据及初始资金计算。
 
 ## 无状态研究与风险计算
 
@@ -61,7 +61,7 @@ python tools/stateless_analysis.py position_size --input input.json
 
 信号结算仅在价格口径可核实时进行：原始价格可直接比较；自动记录的默认 `record_date` 与 `price_date` 均按标的市场时区确定（显式 `date` 不变），并保存原始 `price_as_of`；`price_date` 晚于 `record_date` 时拒绝记录与结算；多头 target 必须高于 entry、stop 必须低于 entry，空头相反，否则拒绝记录。开盘先触 stop 按 open 结算，先触 target 按 target 保守结算，日内顺序未知的双触发仍 stop 优先；无止损的旧 HLC 记录可继续用 high/low/close 判定目标和到期，但若提供 open 也必须是正有限数值，有止损但缺 open 则拒绝结算。重复日期返回 skipped_no_data，复权乘除使用 Decimal。复权日线需该报价日的 adjustment_factor（复权价/原始价），当前日线 Tushare、Alpha Vantage 可提供。无 `adjustment_factor` 时，仅当全部 K 线同属 `qfq`/`total_return`、记录价严格落在锚点 K 线 `[low, high]` 区间内、且 `get_dividends` 绕过 24 小时缓存实时核验（`--no-cache`，`cache_bypassed=true`、`corporate_actions_complete=true`、`splits_checked=true`、`capital_gains_checked=true` 且行情源真实覆盖区间 `history_covered_from..history_current_through` 完整覆盖锚点日至评估末日）、无历史缺失/截断告警，且确认区间内无已实施或已公告的分红/拆合股/资本利得分配事件时，允许按 `factor=1.0` 结算并在 `evaluation_price_basis` 标注 `verification=no_corporate_action_verified`；A 股东方财富分红明细（`RPT_SHAREBONUS_DET`）不覆盖配股且不提供行情覆盖截止日，缺 `adjustment_factor` 时保持未验证；发生除权除息/拆股/资本利得分配、历史缺失告警、区间未完整覆盖、查询失败或口径未知时仍返回 `skipped_price_basis`，保持未结算，不猜测除权比例；记录日无 K 线时仅在前后因子一致（或已有明确报价日）时使用最近锚点，旧信号缺少报价时点且记录日因子变化时也保持未结算。换算后的 exit_price 是记录时价格单位的等价值，实际市场价可不同，evaluation_price_basis 保留依据。evaluate_signals 的 CLI 预算为 300 秒，内部提前结束采集并保存已完成结果，complete/deferred/warnings 指示需要重试的记录；预算耗尽后调整未结算记录的处理顺序，下轮优先处理尚未尝试的记录，避免慢请求长期阻塞后续信号。
 
-市场复盘数据不足时温度/姿态为 null，信号 unknown，data_quality.limitations 说明限制。自选股异动采集失败时 anomaly_status=unavailable、anomaly_count=null，保留警告并计入 summary.partial，不能当成无异常。
+市场复盘数据不足时温度/姿态为 null，信号 unknown，data_quality.limitations 说明限制。A 股市场宽度的 `trade_date` 来自东方财富或乐咕，日期不可识别时为 null；辅助行情请求失败只影响对应的数值或样本，不丢弃已知涨跌家数；`warnings` 指明哪些字段不可用，不把失败请求当作成功返回的空列表。复盘和选股仅合并与已确认交易日一致的宽度及指数；盘前和休市取上一已确认交易日。过期数据保留展示、不参与计分。仅有确认的宽度时按宽度计分；只有无日期指数可用时允许仅指数估算并标明时效未核实。无可用情绪分时，选股的乘数为 1.0。自选股异动采集失败时 anomaly_status=unavailable、anomaly_count=null，保留警告并计入 summary.partial，不能当成无异常。
 
 L1 与 L2 综合分均在排序前按可用因子重新归一化；缺失或非有限因子不作零分处理，因子组内部也仅平均有效输入。factor_coverage.ratio 保留原始权重覆盖率，effective_weights 是实际归一化后的权重，高分仍需结合覆盖率判断。估值比较需同时读取 `pe_basis`；有限非正 PE/PB 的价值子分为 0，不能因数值更低而获得最高价值分。
 

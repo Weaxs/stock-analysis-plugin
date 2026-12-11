@@ -8,6 +8,7 @@ import math
 import os
 import re
 import sys
+from bisect import bisect_left, bisect_right
 from datetime import date, datetime, timedelta
 
 import numpy as np
@@ -1366,6 +1367,7 @@ def simulate_portfolio(
                 "symbol": sym,
                 "shares": h["shares"],
                 "close": round(px, 4),
+                "price_date": per_sym[sym]["dates"].iloc[-1].date().isoformat(),
                 "market_value": mv,
                 "weight": round(mv / final_equity, 4) if final_equity > 0 else 0.0,
             }
@@ -1727,7 +1729,7 @@ def run_backtest(strategy_path: str, symbol: str, start: str | None, end: str | 
 
         warmup = _strategy_warmup_bars(strategy)
         datasets: dict[str, pd.DataFrame] = {}
-        actual_starts, actual_ends = [], []
+        coverage = {}
         with ThreadPoolExecutor(max_workers=min(len(symbols), 4)) as pool:
             fetched = {sym: pool.submit(fetch_kline, sym, start, end, True, warmup) for sym in symbols}
             for sym in symbols:
@@ -1736,16 +1738,33 @@ def run_backtest(strategy_path: str, symbol: str, start: str | None, end: str | 
                 if len(ev) < 30:
                     return {"error": f"Insufficient data for {sym}: {len(ev)} rows (need at least 30)"}
                 datasets[sym] = df
-                actual_starts.append(ev["date"].iloc[0].strftime("%Y-%m-%d"))
-                actual_ends.append(ev["date"].iloc[-1].strftime("%Y-%m-%d"))
+                coverage[sym] = {
+                    "start": ev["date"].iloc[0].date().isoformat(),
+                    "end": ev["date"].iloc[-1].date().isoformat(),
+                    "bars": len(ev),
+                }
         requested_period = f"{start} to {end}"
-        actual_start = min(actual_starts)
-        actual_end = max(actual_ends)
+        actual_start = min(item["start"] for item in coverage.values())
+        actual_end = max(item["end"] for item in coverage.values())
         warnings = []
         if actual_start != start or actual_end != end:
             warnings.append(f"Actual data covers {actual_start} to {actual_end}; requested {requested_period}")
+        for sym, item in coverage.items():
+            if (item["start"], item["end"]) != (actual_start, actual_end):
+                warnings.append(
+                    f"{sym} coverage is {item['start']} to {item['end']}; portfolio is {actual_start} to {actual_end}"
+                )
         execution = (strategy.get("simulation") or {}).get("execution", "next_open")
         sim = simulate_portfolio(datasets, strategy, capital, start=actual_start)
+        session_dates = [row["date"] for row in sim["equity_curve"]]
+        for sym, item in coverage.items():
+            span = bisect_right(session_dates, item["end"]) - bisect_left(session_dates, item["start"])
+            missing = span - item["bars"]
+            if missing > 0:
+                warnings.append(f"{sym} has {missing} missing sessions within its data coverage")
+        for holding in sim["final_holdings"]:
+            if holding["price_date"] < actual_end:
+                warnings.append(f"{holding['symbol']} uses a stale final mark from {holding['price_date']}")
         final = sim["final_equity"]
         total_in = sim["total_contributed"]
         has_dca = bool(sim.get("contributions"))
@@ -1774,6 +1793,7 @@ def run_backtest(strategy_path: str, symbol: str, start: str | None, end: str | 
             "warnings": warnings,
             "initial_capital": capital,
             "total_contributed": total_in,
+            "data_coverage": coverage,
             "final_capital": final,
             "final_cash": sim["final_cash"],
             "final_holdings": sim["final_holdings"],

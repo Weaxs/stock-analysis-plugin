@@ -72,6 +72,8 @@ window.parent = window;
 
 let resolveFirst!: (value: unknown) => void;
 const firstSnapshot = new Promise(resolve => { resolveFirst = resolve; });
+let resolveFollowUp!: (value: unknown) => void;
+const followUpSnapshot = new Promise(resolve => { resolveFollowUp = resolve; });
 const snapshotCalls: string[] = [];
 const writeCalls: unknown[] = [];
 const searchCalls: string[] = [];
@@ -99,11 +101,16 @@ const fundAndAdvisor = [
     trend: null,
   },
 ];
-function payload() {
+function payload(tradeDate: string | null = null) {
   return {
     watchlist: fundAndAdvisor, ribbon: [], phases: {},
     market: { region: "cn", indices: [] },
-    stats: {},
+    stats: {
+      cn: {
+        value: { trade_date: tradeDate, up_count: 190, down_count: 10 },
+        error: null, updatedAt: "2026-12-11T07:30:00Z", loading: false,
+      },
+    },
     sectors: { value: { top: [], bottom: [] }, error: null, updatedAt: null, loading: false },
     pending: 0, fetchedAt: new Date().toISOString(),
   };
@@ -111,7 +118,8 @@ function payload() {
 async function fetch(path: string, options: { method?: string; body?: string } = {}) {
   if (path.startsWith("./api/snapshot")) {
     snapshotCalls.push(path);
-    const value = snapshotCalls.length === 1 ? await firstSnapshot : payload();
+    const value = snapshotCalls.length === 1 ? await firstSnapshot
+      : snapshotCalls.length === 2 ? await followUpSnapshot : payload();
     return { ok: true, status: 200, json: async () => value };
   }
   if (path === "./api/watchlist") {
@@ -172,12 +180,23 @@ for (const listener of byId("add-form").listeners.get("submit") ?? []) {
 }
 await new Promise(resolve => setTimeout(resolve, 0));
 assert.deepEqual(writeCalls, [{ op: "add", symbols: ["AAPL"] }]);
-resolveFirst(payload());
+resolveFirst(payload("2026-12-10"));
 const deadline = Date.now() + 2000;
 while (snapshotCalls.length < 2 && Date.now() < deadline) {
   await new Promise(resolve => setTimeout(resolve, 5));
 }
 assert.equal(snapshotCalls.length, 2, "an addition during an unresolved poll triggers a follow-up snapshot");
+const datedBreadth = JSON.stringify(byId("market-body").children);
+assert(datedBreadth.includes("交易日 2026-12-10"), "A-share breadth shows the source trading date, not the fetch date");
+assert.match(datedBreadth, /更新于 \d{2}:\d{2}/, "breadth fetch time is labeled separately");
+assert(!datedBreadth.includes("统计于"));
+assert(datedBreadth.includes("上涨 190"), "prior-session counts remain visible");
+resolveFollowUp(payload());
+await new Promise(resolve => setTimeout(resolve, 0));
+const undatedBreadth = JSON.stringify(byId("market-body").children);
+assert(undatedBreadth.includes("日期未知"), "A-share breadth with no source date is labeled unknown");
+assert(undatedBreadth.includes("上涨 190"), "undated counts remain visible");
+assert(!undatedBreadth.includes("2026-12-10"), "a previous snapshot's date is not reused");
 const rows = JSON.stringify(byId("rows").children);
 for (const label of ["场外基金", "1.7160", "净值日 2026-11-18", "投顾组合", "无统一净值", "嘉实财富管理有限公司"]) {
   assert(rows.includes(label), `watchlist is missing ${label}`);

@@ -14,10 +14,14 @@ import math
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import trading_calendar
 from _subproc import command_timeout, error_message, utf8_stdio
 from _subproc import run_tool as _run_tool
 from signal_tracker import _append_record, _load_records, _store_lock
@@ -76,6 +80,92 @@ def calc_temperature(stats: dict, indices: list) -> dict:
     return {"score": round(temperature, 1), "level": level, "signal": signal}
 
 
+def _cn_breadth_session() -> str | None:
+    phase = trading_calendar.market_phase("CN")
+    day, state, reason = phase.get("date"), phase.get("phase"), phase.get("trading_day_reason")
+    if not day:
+        return None
+    if (state == "closed" and reason in ("holiday", "weekend")) or (state == "pre_market" and reason == "trading_day"):
+        assumed = []
+        prior = trading_calendar.prev_trading_days("CN", count=1, from_date=day, assumed=assumed)
+        return prior[0] if prior and not assumed else None
+    if reason == "trading_day" and state in ("morning", "lunch_break", "afternoon", "intraday", "post_market"):
+        return day
+    return None
+
+
+def _cn_index_trade_date(value: str | None) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        # Python 3.10's fromisoformat does not accept the UTC `Z` suffix.
+        stamp = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+        if stamp.tzinfo is not None:
+            stamp = stamp.astimezone(ZoneInfo("Asia/Shanghai"))
+        return stamp.date().isoformat()  # Naive CN quotes already use exchange-local time.
+    except (ValueError, OverflowError):
+        return None
+
+
+def market_temperature(market: str, stats: dict | None, indices: list | None) -> tuple[dict, list[str]]:
+    """Combine A-share inputs only when both dates match the confirmed trading session."""
+    if market != "A":
+        return calc_temperature(stats, indices), []
+
+    if not isinstance(stats, dict) or "error" in stats:
+        stats = None
+    try:
+        trade_date = date.fromisoformat(stats.get("trade_date")).isoformat() if stats else None
+    except (TypeError, ValueError):
+        trade_date = None
+
+    dated, undated = [], []
+    for row in indices if isinstance(indices, list) else []:
+        if _index_change(row) is None or "error" in row:
+            continue
+        quote_date = _cn_index_trade_date(row.get("data_as_of"))
+        if quote_date:
+            dated.append((quote_date, row))
+        else:
+            undated.append(row)
+
+    session = None
+    if trade_date or dated:
+        with suppress(Exception):  # Do not treat a guessed session as confirmed.
+            session = _cn_breadth_session()
+
+    confirmed_breadth = stats if session and trade_date == session else None
+    confirmed_indices = [row for quote_date, row in dated if quote_date == session]
+    temperature = calc_temperature(confirmed_breadth, confirmed_indices)
+    use_undated = bool(undated) and temperature["score"] is None
+    if use_undated:
+        temperature = calc_temperature(None, undated)
+    warnings = []
+    if undated:
+        limitation = "using index-only sentiment" if use_undated else "excluded from sentiment"
+        warnings.append(f"Index quote timestamps unavailable or invalid; {limitation}; freshness is not verified")
+    off_session = sorted({quote_date for quote_date, _ in dated if quote_date != session})
+    if off_session:
+        reason = (
+            f"quote trade date(s) {', '.join(off_session)} does not match session {session}"
+            if session
+            else "session date is unconfirmed"
+        )
+        warnings.append(f"A-share indices excluded: {reason}")
+    if stats and not confirmed_breadth:
+        if not trade_date:
+            reason = "breadth trade date is unknown"
+        elif not session:
+            reason = "session date is unconfirmed"
+        else:
+            reason = f"breadth trade date {trade_date} does not match session {session}"
+        fallback = "using index-only sentiment" if confirmed_indices or use_undated else "no usable index changes"
+        warnings.append(f"A-share breadth excluded: {reason}; {fallback}")
+    elif confirmed_breadth and not confirmed_indices and not use_undated and temperature["score"] is not None:
+        warnings.append("No confirmed A-share index changes; using breadth-only sentiment")
+    return temperature, warnings
+
+
 def _signal_to_stance(signal: str) -> str | None:
     return {"green": "offensive", "yellow": "balanced", "red": "defensive"}.get(signal)
 
@@ -114,7 +204,7 @@ def review_market(market: str = "A", *, run=None) -> dict:
             except Exception:
                 results[key] = None
 
-    temperature = calc_temperature(results.get("stats"), results.get("indices"))
+    temperature, sentiment_warnings = market_temperature(market, results.get("stats"), results.get("indices"))
     warnings = [
         f"{key} data unavailable"
         for key, value in results.items()
@@ -129,6 +219,10 @@ def review_market(market: str = "A", *, run=None) -> dict:
             )
         )
     ]
+    stats = results.get("stats")
+    if isinstance(stats, dict):
+        warnings.extend(stats.get("warnings", []))
+    warnings.extend(sentiment_warnings)
     if temperature["score"] is None:
         warnings.append("Insufficient market data to determine temperature or strategy stance")
 
@@ -194,7 +288,7 @@ def main():
     p_review.add_argument("--market", default="A", choices=["A", "HK", "US", "all"])
 
     p_hist = sub.add_parser("history", help="Read archived market reviews (newest first)")
-    p_hist.add_argument("--limit", type=int, default=10, help="Max archived entries to return (default 10)")
+    p_hist.add_argument("--limit", default="10", help="Max archived entries to return (default 10)")
     p_hist.add_argument("--store", default=None, help="JSONL store path override")
 
     args = parser.parse_args()
@@ -205,6 +299,11 @@ def main():
     if args.command == "review":
         result = review_all() if args.market == "all" else review_market(args.market)
     else:  # history
+        try:
+            args.limit = int(args.limit)
+        except ValueError:
+            print(json.dumps({"error": "limit must be an integer"}))
+            sys.exit(2)
         result = cmd_history(args)
     print(json.dumps(result, ensure_ascii=False, default=str))
 

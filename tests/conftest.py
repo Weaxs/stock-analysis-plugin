@@ -1,5 +1,7 @@
 import socket
 
+# Import before provider mocks and worker threads can overlap sys.modules edits.
+import exchange_calendars  # noqa: F401
 import numpy as np
 import pandas as pd
 import pytest

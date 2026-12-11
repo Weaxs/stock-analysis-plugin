@@ -375,7 +375,7 @@ export const TOOL_CALLS = {
   },
   get_review_history: {
     script: "market_review.py",
-    argv: (p) => ["history", "--limit", String(p.limit ?? 10)],
+    argv: (p) => ["history", "--limit", BigInt(p.limit ?? 10).toString()],
   },
   build_watchlist_context: {
     script: "watchlist_context.py",
@@ -501,6 +501,9 @@ export const TOOL_CALLS = {
 
 /** Run one tool call; `run(script, argv)` resolves to the CLI's JSON text. */
 export function callTool(name, args, run) {
+  if (name === "get_review_history" && !Number.isInteger(args.limit ?? 10)) {
+    return Promise.resolve(JSON.stringify({ error: "limit must be an integer" }));
+  }
   const { script, argv, input } = TOOL_CALLS[name];
   return input ? withJsonInput(input(args), path => run(script, argv(args, path))) : run(script, argv(args));
 }
