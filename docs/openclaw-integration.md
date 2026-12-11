@@ -47,7 +47,7 @@ cd extensions/stock-analysis
 npm install
 ```
 
-OpenClaw Gateway 启动时会扫描 `extensions/*` 工作区包并加载。
+在 OpenClaw 配置的 `plugins.load.paths` 数组中追加 `extensions/stock-analysis/openclaw` 的绝对路径，然后重启 Gateway。插件入口在子目录 `openclaw/`；仅扫描 `extensions/stock-analysis` 不会发现它。
 
 ## 验证加载
 

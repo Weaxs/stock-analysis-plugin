@@ -1176,18 +1176,24 @@ def _em_clist(market: str, fid: str, fields: str, page: int = 1, size: int = _EM
     """One ranked page of a market list → (universe total, rows); pn is a page index of size pz."""
     params = {"np": 1, "fltt": 2, "invt": 2, "fs": _EM_FS[market], "fid": fid, "po": int(desc), "pn": page, "pz": size}
     body = _get_json("clist/get", {**params, "fields": fields})
+    data = _eastmoney_data(body, "ranked list")
     if market == "A" and fid == "f3":  # The breadth consumers distinguish failed fields from empty ones.
-        data = _eastmoney_data(body, "A-share change ranks")
         if not isinstance(data, dict) or "total" not in data:
             raise ValueError("Eastmoney A-share change ranks unavailable")
         rows = data.get("diff")
         reported_total = int(data["total"] or 0)
         if rows is None and reported_total == 0:
             rows = []
-        if not isinstance(rows, list) or (page == 1 and len(rows) != min(size, reported_total)):
+        expected_count = min(size, max(0, reported_total - (page - 1) * size))
+        if not isinstance(rows, list) or len(rows) != expected_count:
             raise ValueError("incomplete Eastmoney A-share change ranks")
+        needs_symbol = "f12" in fields.split(",")
+        for row in rows:
+            change = _parse_float(row.get("f3")) if isinstance(row, dict) else None
+            if change is None or not math.isfinite(change) or (needs_symbol and not row.get("f12")):
+                raise ValueError("invalid Eastmoney A-share change rank")
         return reported_total, rows
-    data = body.get("data") or {}
+    data = data or {}
     return int(data.get("total") or 0), data.get("diff") or []
 
 
@@ -3522,8 +3528,7 @@ def _clist_change_at(market: str, rank: int, desc: bool = True):
     _, rows = _em_clist(market, "f3", "f3", page=rank, size=1, desc=desc)
     if market == "HK" and len(rows) != 1:
         raise ValueError("Eastmoney HK change rank unavailable")
-    change = _clist_change(market, rows[0]) if rows else None
-    return None if market == "A" and change is not None and not math.isfinite(change) else change
+    return _clist_change(market, rows[0]) if rows else None
 
 
 def _leading_count(market: str, total: int, desc: bool) -> int:
@@ -3557,6 +3562,8 @@ def _median_change(market: str, total: int, up: int, flat: int, counted: int):
     k = (counted + 1) // 2
     if up < k <= up + flat:
         return 0.0
+    if not total:
+        return None
     return _clist_change_at(market, k if k <= up else k + total - counted)
 
 
@@ -3646,7 +3653,7 @@ def _market_stats_a() -> dict:
         warnings.append("total_turnover unavailable")
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        median_f = pool.submit(_median_change, "A", total, up, flat, up + down + flat) if total else None
+        median_f = pool.submit(_median_change, "A", total, up, flat, up + down + flat)
         zt_samples, dt_samples = [], []
         if trade_date:
             pool_date = trade_date.replace("-", "")
@@ -3711,6 +3718,10 @@ def _market_stats_a_legu() -> dict:
         "limit_down_samples": [],
         "source": "legu",
         "trade_date": _breadth_trade_date(activity.get("统计日期")),
+        "warnings": [
+            "LeGu breadth does not provide: median_change_pct, total_turnover, top5_gainers, top5_losers, "
+            "limit_up_samples, limit_down_samples"
+        ],
     }
 
 

@@ -1707,7 +1707,7 @@ class TestMarketStats:
         assert stats["warnings"] == ["limit_up_samples unavailable"]
 
     @pytest.mark.parametrize("turnover_issue", [None, "malformed-row", "provider-error"])
-    @pytest.mark.parametrize("rank_issue", ["status", "empty", "short"])
+    @pytest.mark.parametrize("rank_issue", ["status", "empty", "short", "rows"])
     def test_a_share_cli_discloses_bad_auxiliary_payloads(self, monkeypatch, capsys, turnover_issue, rank_issue):
         from tools import stock_data
 
@@ -1719,12 +1719,16 @@ class TestMarketStats:
             if params["pz"] == 1:
                 if rank_issue == "short":
                     return {"data": {"total": 3, "diff": [{"f3": "NaN"}]}}
+                if rank_issue == "rows":
+                    return {"data": {"total": 3, "diff": [{"f3": 432.1}, {"f3": 5.0}]}}
                 return failure
             if not params["po"]:
                 return ranked(params)
             if rank_issue == "status":
                 return failure
             rows = [{"f12": "600001", "f3": 10}] if rank_issue == "short" else []
+            if rank_issue == "rows":
+                rows = [{"f3": "NaN"}, {"f12": "600002", "f3": 8}, {"f12": "600003", "f3": -10}]
             return {"data": {"total": 3, "diff": rows}}
 
         turnover = [None if turnover_issue == "malformed-row" else {"f6": 1}, {"f6": 1}, {"f6": 1}]
@@ -1756,6 +1760,19 @@ class TestMarketStats:
         if turnover_issue:
             expected.add("total_turnover unavailable")
         assert set(stats["warnings"]) == expected
+
+    def test_flat_median_survives_failed_auxiliary_rank_reads(self, monkeypatch):
+        fake = FakeEastmoney(
+            ZDFenBu={"data": {"qdate": "20261211", "fenbu": [{"1": 1}, {"0": 3}, {"-1": 1}]}},
+            clist={"rc": 1, "data": None},
+            ZTPool={"data": {"pool": []}},
+            DTPool={"data": {"pool": []}},
+            **{"ulist.np": {"data": {"diff": [{"f6": 1}] * 3}}},
+        )
+        monkeypatch.setattr("tools.stock_data._get_json", fake)
+        result = cmd_market_stats(Namespace(market="A"))
+        assert result["median_change_pct"] == 0
+        assert set(result["warnings"]) == {"top5_gainers unavailable", "top5_losers unavailable"}
 
     @pytest.mark.parametrize("market", ["HK", "US"])
     def test_hk_us_breadth_by_binary_search(self, monkeypatch, market):
@@ -1816,12 +1833,15 @@ class TestMarketStats:
         assert (stats["limit_up_count"], stats["limit_down_count"]) == (62, 6)
         assert stats["total_stocks"] == 4362 + 747 + 113
         assert stats["median_change_pct"] is None and stats["total_turnover"] is None
+        assert "limit_up_samples" in " ".join(stats["warnings"])
 
-    @pytest.mark.parametrize("bad_rank", [None, {}, {"f3": None}, {"f3": "unavailable"}])
+    @pytest.mark.parametrize("bad_rank", [None, {}, {"f3": None}, {"f3": "unavailable"}, "status"])
     def test_hk_breadth_does_not_count_invalid_rank_responses_as_flat(self, monkeypatch, bad_rank):
         def eastmoney(params):
             if params["pz"] == 5:
                 return _ranked([2, 1, -1, -2, -3])(params)
+            if bad_rank == "status":
+                return {"rc": 1, "data": {"total": 5, "diff": [{"f3": 2}]}}
             return {"data": None if bad_rank is None else {"total": 5, "diff": [bad_rank]}}
 
         def scan(region, body):
