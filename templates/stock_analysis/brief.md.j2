@@ -14,8 +14,14 @@
 {% set dp = data_perspective or {} -%}
 {% set pp = dp.price_position or {} -%}
 {% set ts = dp.trend_status or {} -%}
-- 📈 **趋势：** {{ ts.ma_alignment or '-' }}{% if ts.is_bullish is boolean %}（{{ '看多' if ts.is_bullish else '看空' }}）{% endif %}
+{% set ff = dp.fund_flow or {} -%}
+- 📈 **趋势：** {{ ts.ma_alignment or '-' }}{{ ('（看多）' if ts.is_bullish else '（看空）') if ts.is_bullish is boolean else '' }}
 - 💰 **价位：** 现价 {{ m.fmt_num(pp.current_price) }} | 支撑 {{ m.fmt_num(pp.support_level) }} | 压力 {{ m.fmt_num(pp.resistance_level) }}
+{# Show the capital-flow line whenever a fund_flow object exists, including
+   insufficient_sample status and legitimate zero values. #}
+{% if ff %}
+- 💧 **资金：** 评分 {{ m.fmt_num(ff.score, 0) }}（{{ ff.label or '-' }}）| 主力 5/10/20 日 {{ m.fmt_num(ff.main_net_5d) }}/{{ m.fmt_num(ff.main_net_10d) }}/{{ m.fmt_num(ff.main_net_20d) }} 亿 | 散户 {{ m.fmt_num(ff.retail_net_5d) }}/{{ m.fmt_num(ff.retail_net_10d) }}/{{ m.fmt_num(ff.retail_net_20d) }} 亿{% if ff.transfer_direction %} ｜{{ ff.transfer_direction }}{% endif %}
+{% endif %}
 
 {% set bp = battle_plan or {} -%}
 {% if bp -%}

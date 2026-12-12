@@ -55,6 +55,22 @@
 - **筹码：** 获利盘 {{ m.change_pct(chip.profit_ratio) }}　|　平均成本 {{ m.fmt_num(chip.avg_cost) }}{% if chip.concentration is not none %}　|　集中度 {{ m.fmt_num(chip.concentration) }}{% endif %}
 {%- endif %}
 
+{% set ff = dp.fund_flow or {} -%}
+{# Render whenever a fund_flow object is supplied, so a missing-data status such as
+   insufficient_sample stays visible and valid zero values are not hidden. #}
+{% if ff -%}
+
+## 资金面
+
+- **资金面评分：** {{ m.fmt_num(ff.score, 0) }}/100（{{ ff.label or '-' }}）{{ ('　数据源 ' ~ ff.flow_source) if ff.flow_source else '' }}
+- **主力净额（亿元）：** 5日 {{ m.fmt_num(ff.main_net_5d) }}　|　10日 {{ m.fmt_num(ff.main_net_10d) }}　|　20日 {{ m.fmt_num(ff.main_net_20d) }}
+- **散户净额（亿元）：** 5日 {{ m.fmt_num(ff.retail_net_5d) }}　|　10日 {{ m.fmt_num(ff.retail_net_10d) }}　|　20日 {{ m.fmt_num(ff.retail_net_20d) }}
+{{ ('- **对手盘：** ' ~ ff.transfer_direction ~ '（主力与散户互为镜像，此项只表示筹码转移方向）') if ff.transfer_direction else '' }}
+{{ ('- **主力-价格背离：** ' ~ ff.main_vs_price) if ff.main_vs_price else '' }}
+{{ ('- **短中期一致性：** ' ~ ff.short_vs_long) if ff.short_vs_long else '' }}
+{{ ('- **口径说明：** ' ~ ff.note) if ff.note else '' }}
+{%- endif %}
+
 ## 消息面
 
 {% set intel = intelligence or {} -%}
