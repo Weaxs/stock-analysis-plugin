@@ -558,7 +558,7 @@ class TestQuoteYfFailover:
 
 
 class TestCapitalFlowEfinance:
-    @patch("efinance.stock.get_today_bill")
+    @patch("efinance.stock.get_history_bill")
     def test_returns_data(self, mock_bill):
         import pandas as pd
 
@@ -577,7 +577,7 @@ class TestCapitalFlowEfinance:
         assert len(result) == 1
         assert result[0]["main_net_inflow"] == 1000000
 
-    @patch("efinance.stock.get_today_bill")
+    @patch("efinance.stock.get_history_bill")
     def test_empty_raises(self, mock_bill):
         import pandas as pd
 

@@ -161,6 +161,25 @@
             "avg_cost": { "type": "number" },
             "concentration": { "type": "number" }
           }
+        },
+        "fund_flow": {
+          "type": "object",
+          "description": "A股资金面评分与主力/散户拆分，取自 get_capital_flow(mode=summary)；金额单位：亿元（元值除以 1e8）",
+          "properties": {
+            "score": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
+            "label": { "type": ["string", "null"] },
+            "flow_source": { "type": ["string", "null"] },
+            "main_net_5d": { "type": ["number", "null"] },
+            "main_net_10d": { "type": ["number", "null"] },
+            "main_net_20d": { "type": ["number", "null"] },
+            "retail_net_5d": { "type": ["number", "null"] },
+            "retail_net_10d": { "type": ["number", "null"] },
+            "retail_net_20d": { "type": ["number", "null"] },
+            "transfer_direction": { "type": ["string", "null"] },
+            "main_vs_price": { "type": ["string", "null"] },
+            "short_vs_long": { "type": ["string", "null"] },
+            "note": { "type": ["string", "null"] }
+          }
         }
       }
     },

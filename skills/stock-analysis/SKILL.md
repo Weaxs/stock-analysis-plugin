@@ -78,9 +78,13 @@ python3 scripts/gather.py <symbol>
 - 盈利能力：ROE、净利润率
 - 财务健康：负债率、流动比率
 
-**资金面**（A股）：
-- 主力资金流向
-- 大单/中单/小单净流入趋势
+**资金面**（A股，必须走 `get_capital_flow(mode=summary)`，不要另起口径）：
+- 资金面评分用返回的 `fund_flow_score`（0-100）与 `fund_flow_score_label`，并写出 `fund_flow_score_components` 的 raw/base/adjust；`flow_source` 标明数据来自 eastmoney 还是 efinance 降级
+- 主力净额读 `main_net_5d/10d/20d`（主力=超大单+大单），散户净额读 `retail_net_5d/10d/20d`（中单+小单）；两者必须成对引用
+- 恒等关系必须交代：任一交易日 主力+中单+小单 ≡ 0，所以散户净额恒为主力净额的相反数。**「主力/散户背离度」不是独立信号**，只能说明对手盘规模与筹码转移方向（`divergence.main_vs_retail_20d.direction` 为「主力流出/散户接盘」即派发）
+- 真正有信息量的背离看两处：`divergence.main_vs_price`（价涨主力卖=派发、价跌主力买=吸筹）与 `divergence.short_vs_long`（5日与20日主力方向分歧）
+- 评分口径：`raw = 0.5*主力净占比均值(5日) + 0.3*(10日) + 0.2*(20日)`，`base = 50 + 5*raw`，调整（短中期分歧 -5、价涨主力卖 -5、价跌主力买 +5），裁剪 0~100。`fund_flow_validation=not_validated`，是启发式排序，不得单独构成买卖依据
+- 5/10/20 日窗口未齐备时 `fund_flow_score_label=insufficient_sample`，评分按缺失处理，不得用剩余窗口重新分配权重凑分
 
 **消息面**：
 - 近期重要新闻和公告
