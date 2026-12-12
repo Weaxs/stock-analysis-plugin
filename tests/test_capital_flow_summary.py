@@ -116,3 +116,65 @@ class TestSummaryFallback:
         ):
             result = cmd_capital_flow(Namespace(symbol="600519", mode="detail"))
         assert len(result) == 10
+
+
+class TestPriceWindow:
+    """price_chg_20d must use exactly 20 sessions and never fabricate an endpoint."""
+
+    def test_change_pct_is_compounded_not_summed(self):
+        # 20 sessions of +1% compound to 22.02%, not the 20.0% a naive sum would report.
+        df = pd.DataFrame({"change_pct": [1.0] * 20})
+        block = _capital_flow_divergence(df, {5: -1e8, 20: -2e8})
+        assert block["price_chg_20d"] == pytest.approx(22.02, abs=0.01)
+
+    def test_missing_close_voids_the_window(self):
+        df = _frame(25)
+        df.loc[df.index[-21], "close"] = float("nan")
+        block = _capital_flow_divergence(df, {5: -1e8, 20: -2e8})
+        assert block["price_chg_20d"] is None
+        assert block["main_vs_price"] is None
+
+    def test_short_price_history_does_not_use_a_shorter_interval(self):
+        block = _capital_flow_divergence(_frame(10), {5: -1e8})
+        assert block["price_chg_20d"] is None
+
+
+class TestReportTemplates:
+    """A supplied fund_flow object must stay visible, including missing-data status."""
+
+    @pytest.mark.parametrize("template", ["brief", "full"])
+    def test_insufficient_sample_stays_visible(self, template):
+        from tools import report_renderer
+
+        report = {
+            "stock_name": "Test",
+            "stock_code": "601138",
+            "data_perspective": {
+                "fund_flow": {
+                    "score": None,
+                    "label": "insufficient_sample",
+                    "main_net_5d": None,
+                    "main_net_10d": None,
+                    "main_net_20d": None,
+                    "retail_net_5d": None,
+                    "retail_net_10d": None,
+                    "retail_net_20d": None,
+                }
+            },
+        }
+        content = report_renderer.render("stock", template, report)["content"]
+        assert "资金" in content
+        assert "insufficient_sample" in content
+
+    @pytest.mark.parametrize("template", ["brief", "full"])
+    def test_zero_score_is_not_treated_as_missing(self, template):
+        from tools import report_renderer
+
+        report = {
+            "stock_name": "Test",
+            "stock_code": "601138",
+            "data_perspective": {"fund_flow": {"score": 0, "label": "弱势", "main_net_5d": 0.0}},
+        }
+        content = report_renderer.render("stock", template, report)["content"]
+        expected = "0/100" if template == "full" else "评分 0"
+        assert expected in content

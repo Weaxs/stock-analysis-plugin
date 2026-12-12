@@ -1685,13 +1685,18 @@ def _capital_flow_divergence(df_all, nets):
 
     chg = None
     if "close" in df_all.columns:
-        closes = pd.to_numeric(df_all["close"], errors="coerce").dropna()
-        if len(closes) >= 21:
-            chg = round(float(closes.iloc[-1] / closes.iloc[-21] - 1) * 100, 2)
-        elif len(closes) >= 2:
+        # 21 closes give the 20-session change. A gap anywhere voids the window instead of
+        # letting dropna() shift the endpoint and silently report a shorter interval.
+        closes = pd.to_numeric(df_all["close"].tail(21), errors="coerce")
+        if len(closes) == 21 and not closes.isna().any() and closes.iloc[0] > 0:
             chg = round(float(closes.iloc[-1] / closes.iloc[0] - 1) * 100, 2)
     elif "change_pct" in df_all.columns:
-        chg = round(float(pd.to_numeric(df_all["change_pct"], errors="coerce").tail(20).sum()), 2)
+        # Daily percentages are not additive: compound the last 20 sessions.
+        pcts = pd.to_numeric(df_all["change_pct"].tail(20), errors="coerce")
+        if len(pcts) == 20 and not pcts.isna().any():
+            growth = float((1.0 + pcts / 100.0).prod())
+            if growth > 0:
+                chg = round((growth - 1.0) * 100, 2)
     block["price_chg_20d"] = chg
     if chg is None or 20 not in nets:
         block["main_vs_price"] = None
@@ -1720,9 +1725,15 @@ def _capital_flow_score(df_all):
 
     res = {
         "fund_flow_score": None,
-        "fund_flow_score_label": "unavailable",
+        "fund_flow_score_label": "insufficient_sample",
         "fund_flow_basis": "主力=超大单+大单；散户=中单+小单（东财口径，日度）",
         "fund_flow_validation": "not_validated：启发式排序，不得单独作为买卖依据",
+        "main_net_5d": None,
+        "main_net_10d": None,
+        "main_net_20d": None,
+        "main_pct_mean_5d": None,
+        "main_pct_mean_10d": None,
+        "main_pct_mean_20d": None,
     }
     if "main_net_inflow" not in df_all.columns:
         res["divergence"] = {"error": "no main_net_inflow column"}
