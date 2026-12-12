@@ -1689,14 +1689,14 @@ def _capital_flow_divergence(df_all, nets, retail_net_20d=None):
         # letting dropna() shift the endpoint and silently report a shorter interval.
         closes = pd.to_numeric(df_all["close"].tail(21), errors="coerce")
         if len(closes) == 21 and not closes.isna().any() and closes.iloc[0] > 0:
-            chg = round(float(closes.iloc[-1] / closes.iloc[0] - 1) * 100, 2)
+            chg = float(closes.iloc[-1] / closes.iloc[0] - 1) * 100
     elif "change_pct" in df_all.columns:
         # Daily percentages are not additive: compound the last 20 sessions.
         pcts = pd.to_numeric(df_all["change_pct"].tail(20), errors="coerce")
         if len(pcts) == 20 and not pcts.isna().any():
             growth = float((1.0 + pcts / 100.0).prod())
             if growth > 0:
-                chg = round((growth - 1.0) * 100, 2)
+                chg = (growth - 1.0) * 100
     block["price_chg_20d"] = chg
     if chg is None or 20 not in nets:
         block["main_vs_price"] = None
@@ -1817,13 +1817,16 @@ def _capital_flow_summary(df_all, symbol: str, source: str = "eastmoney"):
         medium, small = summary.get(f"medium_net_{label}"), summary.get(f"small_net_{label}")
         summary[f"retail_net_{label}"] = medium + small if (medium is not None and small is not None) else None
 
-    if "main_net_inflow" in df_all.columns:
-        recent = pd.to_numeric(df_all["main_net_inflow"], errors="coerce").tail(5)
-        if len(recent) >= 3:
-            pos_count = (recent > 0).sum()
-            summary["trend"] = "inflow" if pos_count >= 4 else "outflow" if pos_count <= 1 else "mixed"
+    recent = df_all["main_net_inflow"].tail(5)
+    if len(recent) >= 3 and recent.notna().all():
+        pos_count = (recent > 0).sum()
+        summary["trend"] = "inflow" if pos_count >= 4 else "outflow" if pos_count <= 1 else "mixed"
 
     summary.update(_capital_flow_score(df_all, summary))
+    # Keep the sign of sub-0.005% moves through both divergence and scoring.
+    divergence = summary["divergence"]
+    if divergence["price_chg_20d"] is not None:
+        divergence["price_chg_20d"] = round(divergence["price_chg_20d"], 2)
     return summary
 
 

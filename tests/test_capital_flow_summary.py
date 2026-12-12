@@ -223,3 +223,20 @@ class TestReportTemplates:
         content = report_renderer.render("stock", template, report)["content"]
         expected = "0/100" if template == "full" else "评分 0"
         assert expected in content
+
+
+@pytest.mark.parametrize("price_column", ["close", "change_pct"])
+def test_small_gain_affects_score_before_display_rounding(monkeypatch, price_column):
+    df = _frame(21, main_pct=-1).drop(columns="close")
+    df[price_column] = [1000.0] * 20 + [1000.01] if price_column == "close" else [0.0] * 20 + [0.001]
+    result = _run_summary(monkeypatch, df)
+    assert result["divergence"]["price_chg_20d"] == 0.0
+    assert result["divergence"]["main_vs_price"] == "价涨主力卖（派发）"
+    assert result["fund_flow_score"] == 40
+
+
+def test_missing_recent_flows_do_not_signal_outflow(monkeypatch):
+    df = _frame(6)
+    df.loc[1:, "main_net_inflow"] = float("nan")
+    result = _run_summary(monkeypatch, df)
+    assert result.get("trend") is None
