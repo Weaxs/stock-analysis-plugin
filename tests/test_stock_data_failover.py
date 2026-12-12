@@ -722,21 +722,14 @@ class TestCmdCapitalFlowSummary:
     @pytest.mark.parametrize(
         ("count", "main_expected", "super_expected"),
         [
-            (0, (None, None, None), (None, None, None)),
             (4, (None, None, None), (None, None, None)),
             (10, (40, 55, None), (10, 20, None)),
         ],
     )
-    def test_empty_and_short_frames_do_not_fill_partial_windows(
-        self, monkeypatch, count, main_expected, super_expected
-    ):
+    def test_short_frames_do_not_fill_partial_windows(self, monkeypatch, count, main_expected, super_expected):
         import pandas as pd
 
-        df = (
-            pd.DataFrame()
-            if count == 0
-            else pd.DataFrame({"主力净流入-净额": range(1, count + 1), "超大单净流入-净额": [2] * count})
-        )
+        df = pd.DataFrame({"主力净流入-净额": range(1, count + 1), "超大单净流入-净额": [2] * count})
         result = self._run_summary(monkeypatch, df)
         assert tuple(result[f"main_net_{label}"] for label in ("5d", "10d", "20d")) == main_expected
         assert tuple(result[f"super_large_net_{label}"] for label in ("5d", "10d", "20d")) == super_expected

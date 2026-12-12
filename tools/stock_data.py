@@ -1652,7 +1652,7 @@ def _capital_flow_efinance(symbol: str) -> list:
     return [_clean_row(r) for r in df.to_dict("records")]
 
 
-def _capital_flow_divergence(df_all, nets):
+def _capital_flow_divergence(df_all, nets, retail_net_20d=None):
     """Main-force vs retail counterparty structure and price divergence."""
     import pandas as pd
 
@@ -1665,7 +1665,7 @@ def _capital_flow_divergence(df_all, nets):
         block["main_vs_retail_20d"] = _clean_row(
             {
                 "main_net_20d": _sanitize(m20),
-                "retail_net_20d": _sanitize(-m20),
+                "retail_net_20d": retail_net_20d,
                 "transfer_scale_20d": _sanitize(abs(m20)),
                 "direction": ("主力流出/散户接盘" if m20 < 0 else ("主力流入/散户让筹" if m20 > 0 else "持平")),
             }
@@ -1709,7 +1709,7 @@ def _capital_flow_divergence(df_all, nets):
     return block
 
 
-def _capital_flow_score(df_all):
+def _capital_flow_score(df_all, summary):
     """0-100 fund-flow score from 5/10/20-day main-force net ratios.
 
     raw    = 0.5*mean(main_pct,5d) + 0.3*mean(main_pct,10d) + 0.2*mean(main_pct,20d)
@@ -1726,28 +1726,16 @@ def _capital_flow_score(df_all):
     res = {
         "fund_flow_score": None,
         "fund_flow_score_label": "insufficient_sample",
-        "fund_flow_basis": "主力=超大单+大单；散户=中单+小单（东财口径，日度）",
-        "fund_flow_validation": "not_validated：启发式排序，不得单独作为买卖依据",
-        "main_net_5d": None,
-        "main_net_10d": None,
-        "main_net_20d": None,
-        "main_pct_mean_5d": None,
-        "main_pct_mean_10d": None,
-        "main_pct_mean_20d": None,
+        "fund_flow_basis": "主力=超大单+大单；散户=中单+小单（东财口径，日度）；评分为启发式排序，不得单独作为买卖依据",
+        "fund_flow_validation": "not_validated",
     }
-    if "main_net_inflow" not in df_all.columns:
-        res["divergence"] = {"error": "no main_net_inflow column"}
-        return res
-
     nets, pcts = {}, {}
     for days in (5, 10, 20):
+        net = summary[f"main_net_{days}d"]
+        if net is None:
+            continue
+        nets[days] = net
         tail = df_all.tail(days)
-        if len(tail) < days:
-            continue
-        net = pd.to_numeric(tail["main_net_inflow"], errors="coerce").sum(min_count=days)
-        if pd.isna(net):
-            continue
-        nets[days] = float(net)
         if "main_pct" in tail.columns:
             pct = pd.to_numeric(tail["main_pct"], errors="coerce")
             if pct.isna().any():
@@ -1755,10 +1743,9 @@ def _capital_flow_score(df_all):
             pcts[days] = float(pct.mean())
 
     for days in (5, 10, 20):
-        res[f"main_net_{days}d"] = _sanitize(nets.get(days))
         res[f"main_pct_mean_{days}d"] = _sanitize(pcts.get(days))
 
-    res["divergence"] = _capital_flow_divergence(df_all, nets)
+    res["divergence"] = _capital_flow_divergence(df_all, nets, summary["retail_net_20d"])
 
     if len(pcts) != 3:
         res["fund_flow_score_label"] = "insufficient_sample"
@@ -1793,7 +1780,7 @@ def _capital_flow_score(df_all):
     )
     res["fund_flow_score_components"] = _clean_row(
         {
-            "raw_pct": round(raw, 3),
+            "raw": round(raw, 3),
             "base": round(base, 2),
             "adjust": adjust,
             "reasons": reasons,
@@ -1807,6 +1794,8 @@ def _capital_flow_summary(df_all, symbol: str, source: str = "eastmoney"):
     """Main/retail 5/10/20-day nets + divergence structure + fund-flow score."""
     import pandas as pd
 
+    if df_all.empty or "main_net_inflow" not in df_all or df_all["main_net_inflow"].isna().all():
+        raise ValueError(f"{source} returned no usable main capital flow")
     summary = {"symbol": symbol, "flow_source": source}
     field_map = [
         ("main_net_inflow", "main_net"),
@@ -1834,7 +1823,7 @@ def _capital_flow_summary(df_all, symbol: str, source: str = "eastmoney"):
             pos_count = (recent > 0).sum()
             summary["trend"] = "inflow" if pos_count >= 4 else "outflow" if pos_count <= 1 else "mixed"
 
-    summary.update(_capital_flow_score(df_all))
+    summary.update(_capital_flow_score(df_all, summary))
     return summary
 
 

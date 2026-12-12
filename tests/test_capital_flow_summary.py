@@ -10,13 +10,18 @@ Contract covered here:
   the old code had no usable fallback (it called the intraday `get_today_bill`).
 """
 
+import json
+import os
+import subprocess
+import sys
 from argparse import Namespace
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
 
-from tools.stock_data import _capital_flow_divergence, _capital_flow_score, cmd_capital_flow
+from tools.stock_data import _capital_flow_divergence, cmd_capital_flow
 
 
 def _frame(rows: int, main_pct: float = -4.0, main_net: float = -1e8, trend: str = "down"):
@@ -52,6 +57,14 @@ class TestMainRetailSplit:
             assert result[f"retail_net_{label}"] == pytest.approx(-result[f"main_net_{label}"])
         assert result["flow_source"] == "eastmoney"
 
+    def test_incomplete_retail_window_stays_missing_in_divergence(self, monkeypatch):
+        df = _frame(25)
+        df.loc[8, "small_net"] = float("nan")
+        result = _run_summary(monkeypatch, df)
+        assert result["retail_net_5d"] == pytest.approx(5e8)
+        assert result["retail_net_20d"] is None
+        assert result["divergence"]["main_vs_retail_20d"]["retail_net_20d"] is None
+
     def test_windows_sum_the_documented_columns(self, monkeypatch):
         result = _run_summary(monkeypatch, _frame(25))
         assert result["main_net_5d"] == pytest.approx(-5e8)
@@ -60,17 +73,19 @@ class TestMainRetailSplit:
 
 
 class TestFundFlowScore:
-    def test_same_direction_keeps_base_score(self):
+    def test_same_direction_keeps_base_score(self, monkeypatch):
         # raw = -4.0 -> base = 50 + 5*(-4) = 30; main and price both down -> no adjustment.
-        result = _capital_flow_score(_frame(25, main_pct=-4.0, trend="down"))
+        result = _run_summary(monkeypatch, _frame(25, main_pct=-4.0, trend="down"))
         assert result["fund_flow_score"] == 30
         assert result["fund_flow_score_label"] == "偏弱"
+        assert result["fund_flow_validation"] == "not_validated"
+        assert result["fund_flow_score_components"]["raw"] == -4.0
         assert result["fund_flow_score_components"]["adjust"] == 0
         assert result["divergence"]["main_vs_price"] == "同向"
 
-    def test_price_up_while_main_sells_is_distribution(self):
+    def test_price_up_while_main_sells_is_distribution(self, monkeypatch):
         # Price rises while main force sells -> -5, so 30 - 5 = 25.
-        result = _capital_flow_score(_frame(25, main_pct=-4.0, trend="up"))
+        result = _run_summary(monkeypatch, _frame(25, main_pct=-4.0, trend="up"))
         assert result["fund_flow_score"] == 25
         assert result["divergence"]["main_vs_price"] == "价涨主力卖（派发）"
         assert any("派发" in reason for reason in result["fund_flow_score_components"]["reasons"])
@@ -94,6 +109,36 @@ class TestDivergenceBlock:
 
 
 class TestSummaryFallback:
+    @pytest.mark.parametrize("primary", [{}, {"日期": ["2026-01-05"]}])
+    @pytest.mark.parametrize("backup_ok", [True, False])
+    def test_unusable_primary_cli(self, tmp_path, primary, backup_ok):
+        (tmp_path / "akshare.py").write_text(
+            f"import pandas as pd\ndef stock_individual_fund_flow(*args): return pd.DataFrame({primary!r})\n",
+            encoding="utf-8",
+        )
+        backup = {"主力净流入": [10] * 20, "主力净流入占比": [2] * 20} if backup_ok else {"日期": ["2026-01-05"]}
+        (tmp_path / "efinance.py").write_text(
+            f"import pandas as pd\nclass stock:\n    def get_history_bill(code): return pd.DataFrame({backup!r})\n",
+            encoding="utf-8",
+        )
+        cli = Path(__file__).resolve().parents[1] / "tools" / "stock_data.py"
+        proc = subprocess.run(
+            [sys.executable, str(cli), "capital_flow", "600519", "--mode", "summary"],
+            env={**os.environ, "PYTHONPATH": str(tmp_path)},
+            capture_output=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+        result = json.loads(proc.stdout)
+        if backup_ok:
+            assert proc.returncode == 0
+            assert result["flow_source"] == "efinance"
+            assert result["main_net_20d"] == 200
+            assert result["fund_flow_score"] == 60
+        else:
+            assert proc.returncode == 1
+            assert result["error"]
+
     def test_eastmoney_failure_degrades_to_efinance_daily(self):
         rows = _frame(25).to_dict("records")
         with (
