@@ -85,19 +85,20 @@
   },
   "license": "MIT",
   "devDependencies": {
-    "@deepseek-ai/cordis": "4.1.0",
-    "@deepseek-ai/dsh-skill": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-data-persisted": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-skill": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.1",
     "@types/node": "^24.19.2",
     "esbuild": "^0.28.2",
     "jiti": "^2.7.0",
     "openai": "^7.47.0",
     "tsx": "^4.23.15",
     "typebox": "^1.4.3",
-    "typescript": "^5.5.0",
-    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-tool-executor-native": "0.2.2-rc.5"
+    "typescript": "^5.5.0"
   },
   "overrides": {
     "zod": "4.6.7"

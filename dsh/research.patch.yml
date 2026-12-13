@@ -1,15 +1,16 @@
-# Optional overlay for dsh 0.2.1-rc.2 base/headless profiles. Install stock-analysis first.
-- id: tools
-  config:
-    mode: ptc
+# Optional overlay for dsh 0.3.0-rc.1 base/headless profiles. Install stock-analysis first.
+- id: tool-registry-native
+  disabled: true
+- id: tool-registry-ptc
+  disabled: false
 - id: ptc-runtime
   config:
     executionMode: persistent-in-memory
+- id: agent-preset-registry
+  disabled: false
+  config:
+    default: stock-research
 - insert:
-    - id: stock-agent-presets
-      name: '@deepseek-ai/dsh-agent-preset-registry'
-      config:
-        default: stock-research
     - id: preset-stock-research
       name: '@deepseek-ai/dsh-agent-preset'
       config:

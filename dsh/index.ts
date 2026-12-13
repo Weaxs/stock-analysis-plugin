@@ -11,7 +11,7 @@ import { defineTool, type ParameterSchemaSpec } from "@deepseek-ai/dsh-tools";
 // Type-only import: pulls in the `Context.skills` service augmentation.
 import type {} from "@deepseek-ai/dsh-skill";
 import { resolvePython, venvPythonPath } from "../scripts/venv-python.mjs";
-import { createToolDiscovery } from "./discovery.js";
+import { createToolDiscovery, type ToolRegistrationOptions } from "./discovery.js";
 import { registerDashboard } from "./dashboard.js";
 
 // Indirected so tests can replace the executor without touching node:child_process.
@@ -132,14 +132,17 @@ export function apply(ctx: Context, config: {toolDiscovery?: boolean} = {}) {
   if (config.toolDiscovery !== undefined && typeof config.toolDiscovery !== "boolean") {
     throw new TypeError("toolDiscovery must be a boolean");
   }
-  const discovery = config.toolDiscovery === false ? undefined : createToolDiscovery(ctx);
+  const legacy: {register(tool: Parameters<Context["tools"]["register"]>[0], options?: ToolRegistrationOptions): void} = ctx.tools;
+  const discovery = config.toolDiscovery !== false && "resolve" in ctx.tools && typeof ctx.tools.resolve === "function"
+    ? createToolDiscovery(ctx) : undefined;
   const register = (definition: Parameters<Context["tools"]["register"]>[0]) => {
     const tool = {
       ...definition,
       execute: (args: unknown, exec: Parameters<typeof definition.execute>[1]) =>
         callSignal.run(exec?.signal, () => definition.execute(withoutNulls(args), exec)),
     };
-    return ctx.tools.register(tool, discovery?.(tool));
+    if (discovery) legacy.register(tool, discovery(tool));
+    else ctx.tools.register(tool);
   };
   for (const schema of TOOL_SCHEMAS as JsonSchemaTool[]) {
     const { name, description, parameters: root } = schema;

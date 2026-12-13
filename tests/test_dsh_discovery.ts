@@ -5,15 +5,26 @@ import SkillRegistry from "@deepseek-ai/dsh-skill";
 import { createScope } from "@deepseek-ai/dsh-scope";
 import SystemPrompt from "@deepseek-ai/dsh-system-prompt";
 import ToolRuntime, { defineTool } from "@deepseek-ai/dsh-tools";
-import * as NativeExecutor from "@deepseek-ai/dsh-tool-executor-native";
+import * as NativeRegistry from "@deepseek-ai/dsh-tool-registry-native";
+import SessionData from "@deepseek-ai/dsh-session-data-persisted";
+import SessionProjection from "@deepseek-ai/dsh-session-projection";
+import { ToolStep } from "@deepseek-ai/dsh-tools/pipeline";
+import { createToolDiscovery } from "../dsh/discovery.js";
 import { ToolCallId } from "@deepseek-ai/dsh-llm";
 import * as stockPlugin from "../dsh/index.js";
 
-const ctx = new Context();
-await ctx.plugin(SystemPrompt);
-await ctx.plugin(ToolRuntime);
-await ctx.plugin(NativeExecutor);
-await ctx.plugin(SkillRegistry);
+async function setup() {
+  const ctx = new Context();
+  await ctx.plugin(SessionData);
+  await ctx.plugin(SessionProjection);
+  await ctx.plugin(SystemPrompt);
+  await ctx.plugin(ToolRuntime);
+  await ctx.plugin(NativeRegistry);
+  await ctx.plugin(SkillRegistry);
+  return ctx;
+}
+
+const ctx = await setup();
 const plugin = await ctx.plugin(stockPlugin);
 try {
   ctx.tools.register(defineTool({
@@ -27,19 +38,29 @@ try {
   await ctx.plugin({name: "discovery-test-scopes", inject: ["tools"], apply(inner: Context) { scopeOwner = inner; }});
   const firstScope = createScope(scopeOwner, first);
   const secondScope = createScope(scopeOwner, second);
-  const step = (scope: object) => ctx.tools.resolve({agent: scope as Agent, modelSelection: {provider: "p", model: "m"} as never, signal: new AbortController().signal});
-  const names = async (scope: object) => {
-    const toolSet = await step(scope);
-    try { return (await ctx.systemPrompt.assemble({scope, toolSet})).tools.map(tool => tool.name); } finally { toolSet.dispose(); }
-  };
+  const step = (scope: object) => ToolStep.capture(ctx.tools, scope as Agent);
   const call = async (scope: object, name: string, args: object) => {
-    const toolSet = await step(scope);
-    try {
-      const batch = await ctx.tools.execute({calls: [{type: "tool-call", id: ToolCallId(name), name, arguments: JSON.stringify(args)}],
-        agent: scope as Agent, toolSet, signal: new AbortController().signal});
-      return batch.results[0].result;
-    } finally { toolSet.dispose(); }
+    const batch = await ctx.tools.execute({calls: [{type: "tool-call", id: ToolCallId(name), name, arguments: JSON.stringify(args)}],
+      agent: scope as Agent, toolStep: step(scope), signal: new AbortController().signal});
+    return batch.results[0].result;
   };
+  const catalog = async (scope: object) =>
+    (await ctx.systemPrompt.assemble({scope, toolStep: step(scope)})).tools.map(tool => tool.name);
+  const restricted = firstScope.ctx.tools.restrict({deny: ["get_quote"]});
+  assert(!(await catalog(first)).includes("get_quote"));
+  assert((await catalog(second)).includes("get_quote"));
+  restricted();
+  assert.equal((await catalog(first)).length, 78);
+  assert.equal(ctx.tools.get("stock_tool_search"), undefined);
+  assert.equal(JSON.parse(String((await call(first, "get_market_capabilities", {market: "HK"})).value)).market, "HK");
+
+  // Exercise the 0.2.2 registration conditions separately. The 0.3 SDK
+  // no longer evaluates when(), so apply it to the real scoped catalog here.
+  const discovery = createToolDiscovery(ctx);
+  const conditions = new Map(ctx.tools.getAll().filter(tool => tool.name !== "other_plugin" && tool.name !== "stock_tool_search")
+    .map(tool => [tool.name, discovery(tool)]));
+  const names = async (scope: object) =>
+    (await catalog(scope)).filter(name => conditions.get(name)?.when({agent: scope}) ?? true);
   const search = async (scope: object, query: string, limit = 5) => {
     const result = await call(scope, "stock_tool_search", {query, limit});
     assert.equal(result.isError, false, JSON.stringify(result));
@@ -92,14 +113,10 @@ try {
   await ctx.fiber.dispose();
 }
 
-const eager = new Context();
-await eager.plugin(SystemPrompt);
-await eager.plugin(ToolRuntime);
-await eager.plugin(NativeExecutor);
-await eager.plugin(SkillRegistry);
+const eager = await setup();
 await eager.plugin(stockPlugin, {toolDiscovery: false});
 try {
-  assert.equal(eager.tools.schemas().length, 77);
+  assert.equal(eager.tools.getAll().length, 77);
   assert.equal(eager.tools.get("stock_tool_search"), undefined);
   assert.equal((await eager.systemPrompt.assemble({scope: {}})).tools.length, 77);
 } finally { await eager.fiber.dispose(); }

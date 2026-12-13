@@ -316,7 +316,7 @@ jobs:
 
       - name: Install dsh CLI and package manager
         if: matrix.host == 'dsh'
-        run: npm i -g @deepseek-ai/dsh@0.2.2-rc.5 pnpm@10
+        run: npm i -g @deepseek-ai/dsh@0.3.0-rc.1 pnpm@10
 
       - name: dsh research presets and persistent runtime (offline)
         if: matrix.host == 'dsh'

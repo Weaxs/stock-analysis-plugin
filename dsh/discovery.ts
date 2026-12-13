@@ -1,12 +1,14 @@
 import type { Context } from "@deepseek-ai/cordis";
-import { defineTool, type ToolRegistrationOptions } from "@deepseek-ai/dsh-tools";
+import { defineTool } from "@deepseek-ai/dsh-tools";
 import type {} from "@deepseek-ai/dsh-system-prompt";
 
 const SEARCH = "stock_tool_search";
 
-// Returns the per-tool registration option; stock tools stay hidden per agent until searched.
+// Only dsh 0.2.2 offers step-local registration conditions. Newer registries
+// own the entire catalog, so leave the authorized tools directly available.
+export type ToolRegistrationOptions = {when: (context: {agent: object}) => boolean};
 export function createToolDiscovery(ctx: Context): (tool: {name: string; description: string}) => ToolRegistrationOptions | undefined {
-  if (typeof ctx.tools.resolve !== "function" || ctx.tools.get(SEARCH)) return () => undefined;
+  if (ctx.tools.get(SEARCH)) return () => undefined;
   const names = new Map<string, string>();
   const loaded = new WeakMap<object, Set<string>>();
   const ptc = new WeakSet<object>();

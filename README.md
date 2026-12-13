@@ -60,7 +60,7 @@
 
 **OpenClaw**：OpenClaw 安装 npm 插件时带 `--ignore-scripts`，不会自动建 `.venv`。装完后在插件目录（`openclaw plugins inspect stock-analysis --runtime --json` 的 `installPath`）运行一次 `node scripts/setup-python.mjs`。ClawHub 上只有 scoped 名：`clawhub:@weaxs/openclaw-stock-analysis`。
 
-**dsh**：dsh 用 pnpm 安装插件，默认不执行第三方安装脚本。若 `.venv` 没有建起来，在 profile 的 `pnpm-workspace.yaml` 中给 `dsh-stock-analysis` 配置 `allowBuilds`，否则会回退系统 `python3`。新版 dsh 默认通过 `stock_tool_search` 按需加载工具，可用 `toolDiscovery: false` 关闭。
+**dsh**：dsh 用 pnpm 安装插件，默认不执行第三方安装脚本。若 `.venv` 没有建起来，在 profile 的 `pnpm-workspace.yaml` 中给 `dsh-stock-analysis` 配置 `allowBuilds`，否则会回退系统 `python3`。dsh 0.3.0-rc.1 由宿主注册表提供已授权工具。支持 `when` 的 0.2.2 默认通过 `stock_tool_search` 按需加载工具，可用 `toolDiscovery: false` 关闭。
 
 **MCP**：源码方式运行 `.venv/bin/python mcp_host/server.py`，或 `python -m mcp_host`。客户端配置示例见 [MCP 接入指南](docs/mcp.md)。
 
