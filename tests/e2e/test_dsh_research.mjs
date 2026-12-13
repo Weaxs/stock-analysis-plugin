@@ -22,12 +22,12 @@ try {
   await ctx.plugin(Loader);
   ctx.loader.builtins.group = Group;
   for (const [name, config] of [
-    ['llm', undefined], ['session', undefined], ['session-projection', undefined],
-    ['system-prompt', { personaPrefix: '' }], ['tools', undefined],
-    ['agent', undefined], ['agent-loop', { agents: [] }],
+    ['llm', undefined], ['session-store', undefined], ['session-data-persisted', undefined], ['session-projection', undefined],
+    ['system-prompt', { personaPrefix: '' }], ['tools', undefined], ['tool-registry-native', undefined],
+    ['agent', undefined], ['agent-loop', undefined],
     ['fs-local', undefined], ['working-directory', undefined], ['skill', undefined], ['web', undefined],
     ['subagent', undefined], ['subagent-spawn-in-process', undefined],
-    ['agent-preset-registry', { default: 'stock-research' }],
+    ['agent-preset-registry', overlay.find(row => row.id === 'agent-preset-registry').config],
   ]) {
     const module = await pkg('@deepseek-ai/dsh-' + name);
     await ctx.plugin(module.default ?? module, config);
@@ -58,7 +58,7 @@ try {
   if (delegation) await ctx.plugin(ctx.loader.builtins["tool-subagent"], delegation.config);
   const headlessParent = await ctx.agents.create({sessionId: SessionId("headless-parent")});
   assert(ctx.tools.get("stock_research_subagent", headlessParent.agent), "headless parent can delegate without mounting a preset");
-  const parentNames = ctx.tools.schemas().map(tool => tool.name).sort();
+  const parentNames = ctx.tools.getAll().map(tool => tool.name).sort();
   const expected = {
     "stock-research": {present: "stock_research_subagent", absent: "undefined_tool"},
     "stock-fundamentals": {present: "get_financials", absent: "run_backtest"},
@@ -69,7 +69,7 @@ try {
     const handle = await ctx.agents.create({ sessionId: SessionId('proof-' + id),
       setup: async agentCtx => { await ctx.agentPresets.mount(agentCtx, id); },
     });
-    const visible = ctx.tools.schemas(handle.agent).map(t => t.name);
+    const visible = ctx.tools.getAll(handle.agent).map(t => t.name);
     assert(visible.includes(test.present), `${id} required tool`);
     assert(!visible.includes(test.absent), `${id} excludes other role tool`);
     if (id === "stock-events") assert(visible.includes("get_dividends"), "event-driven dividend calendar workflow is available");
@@ -78,17 +78,33 @@ try {
       assert(visible.includes("web_search") && visible.includes("web_fetch") && visible.includes("skill"), `${id} retains scoped evidence and methodology tools: ${visible.join(",")}`);
     }
   }
-  assert.deepEqual(ctx.tools.schemas().map(t => t.name).sort(), parentNames);
+  assert.deepEqual(ctx.tools.getAll().map(t => t.name).sort(), parentNames);
   console.log('PASS real Cordis/tools/preset scoped restriction, parent unchanged');
 } finally { await ctx.fiber.dispose(); }
 
 // Published runtime proof adapted from ptc-runtime-node/tests/persistent-built.e2e.ts.
 const rt = new Context();
 try {
-  for (const name of ['session-projection', 'fs-local', 'subprocess-local', 'sandbox-local', 'sandbox-policy'])
+  for (const name of ['session-data-persisted', 'session-projection', 'fs-local', 'subprocess-local', 'sandbox-local', 'sandbox-policy'])
     await rt.plugin((await pkg('@deepseek-ai/dsh-' + name)).default);
   await rt.plugin((await pkg('@deepseek-ai/dsh-ptc-runtime-node')).default,
     overlay.find(row => row.id === 'ptc-runtime').config);
+  await rt.plugin((await pkg('@deepseek-ai/dsh-system-prompt')).default);
+  await rt.plugin((await pkg('@deepseek-ai/dsh-tools')).default);
+  await rt.plugin((await pkg('@deepseek-ai/dsh-agent')).default);
+  await rt.plugin((await pkg('@deepseek-ai/dsh-skill')).default);
+  await rt.plugin(await import(pathToFileURL(resolve(repo, "dsh/dist/index.js")).href));
+  for (const name of ['tool-registry-native', 'tool-registry-ptc']) {
+    if (!overlay.find(row => row.id === name)?.disabled) await rt.plugin(await pkg('@deepseek-ai/dsh-' + name));
+  }
+  assert.deepEqual(rt.tools.getAll().map(tool => tool.name), ['run_code']);
+  const agent = { id: SessionId('ptc-proof'), session: { id: SessionId('ptc-proof') } };
+  await rt.agents.register(agent);
+  const { ToolStep } = await pkg('@deepseek-ai/dsh-tools/pipeline');
+  const prompt = await rt.systemPrompt.assemble({scope: agent, toolStep: ToolStep.capture(rt.tools, agent)});
+  const sdk = prompt.sections.map(section => section.text).join('\n');
+  assert.match(sdk, /get_quote:/);
+  assert.doesNotMatch(sdk, /stock_tool_search:/);
   const stateOwner = {};
   const run = program => rt.ptcRuntime.run(rt.ptcRuntime.resolve({ program, bindings: [], stateOwner }));
   const first = await run('let count: number = 40; const path = await import("node:path");');
@@ -96,7 +112,7 @@ try {
   const second = await run('count += 2; console.log(path.basename("/a/b")); count');
   assert.equal(second.error, undefined, JSON.stringify(second));
   assert.equal(second.value, 42);
-  assert.deepEqual(second.logs, ['b']);
+  assert.deepEqual(second.output, [{ type: 'text', text: 'b\n' }]);
   await rt.ptcRuntime.release(stateOwner);
   const fresh = await run('typeof count');
   assert.equal(fresh.value, 'undefined');

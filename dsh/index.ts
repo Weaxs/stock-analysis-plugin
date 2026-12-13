@@ -7,11 +7,11 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Context } from "@deepseek-ai/cordis";
-import { defineTool, type ParameterSchemaSpec } from "@deepseek-ai/dsh-tools";
+import { defineTool, type ParameterSchemaSpec, type ToolDefinition } from "@deepseek-ai/dsh-tools";
 // Type-only import: pulls in the `Context.skills` service augmentation.
 import type {} from "@deepseek-ai/dsh-skill";
 import { resolvePython, venvPythonPath } from "../scripts/venv-python.mjs";
-import { createToolDiscovery } from "./discovery.js";
+import { registerStockTools } from "./discovery.js";
 import { registerDashboard } from "./dashboard.js";
 
 // Indirected so tests can replace the executor without touching node:child_process.
@@ -132,15 +132,7 @@ export function apply(ctx: Context, config: {toolDiscovery?: boolean} = {}) {
   if (config.toolDiscovery !== undefined && typeof config.toolDiscovery !== "boolean") {
     throw new TypeError("toolDiscovery must be a boolean");
   }
-  const discovery = config.toolDiscovery === false ? undefined : createToolDiscovery(ctx);
-  const register = (definition: Parameters<Context["tools"]["register"]>[0]) => {
-    const tool = {
-      ...definition,
-      execute: (args: unknown, exec: Parameters<typeof definition.execute>[1]) =>
-        callSignal.run(exec?.signal, () => definition.execute(withoutNulls(args), exec)),
-    };
-    return ctx.tools.register(tool, discovery?.(tool));
-  };
+  const tools: ToolDefinition[] = [];
   for (const schema of TOOL_SCHEMAS as JsonSchemaTool[]) {
     const { name, description, parameters: root } = schema;
     const tool = defineTool({
@@ -148,13 +140,14 @@ export function apply(ctx: Context, config: {toolDiscovery?: boolean} = {}) {
       description,
       parameters: dslProperties(root.properties ?? {}, root.required) as ParameterSchemaSpec,
       output: textOutput,
-      execute: args => callTool(name, args, runPy),
+      execute: (args, exec) => callSignal.run(exec?.signal, () => callTool(name, withoutNulls(args), runPy)),
     });
     // Match the other hosts' closed root object for structured JSON-input tools.
     if (root.additionalProperties === false) tool.parameters.additionalProperties = false;
-    register(tool);
+    tools.push(tool);
   }
 
   registerDashboard(ctx, runPy);
   registerSkills(ctx);
+  return registerStockTools(ctx, tools, config.toolDiscovery !== false);
 }
