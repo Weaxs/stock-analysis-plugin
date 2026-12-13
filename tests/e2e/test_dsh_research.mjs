@@ -91,10 +91,20 @@ try {
     overlay.find(row => row.id === 'ptc-runtime').config);
   await rt.plugin((await pkg('@deepseek-ai/dsh-system-prompt')).default);
   await rt.plugin((await pkg('@deepseek-ai/dsh-tools')).default);
+  await rt.plugin((await pkg('@deepseek-ai/dsh-agent')).default);
+  await rt.plugin((await pkg('@deepseek-ai/dsh-skill')).default);
+  await rt.plugin(await import(pathToFileURL(resolve(repo, "dsh/dist/index.js")).href));
   for (const name of ['tool-registry-native', 'tool-registry-ptc']) {
     if (!overlay.find(row => row.id === name)?.disabled) await rt.plugin(await pkg('@deepseek-ai/dsh-' + name));
   }
   assert.deepEqual(rt.tools.getAll().map(tool => tool.name), ['run_code']);
+  const agent = { id: SessionId('ptc-proof'), session: { id: SessionId('ptc-proof') } };
+  await rt.agents.register(agent);
+  const { ToolStep } = await pkg('@deepseek-ai/dsh-tools/pipeline');
+  const prompt = await rt.systemPrompt.assemble({scope: agent, toolStep: ToolStep.capture(rt.tools, agent)});
+  const sdk = prompt.sections.map(section => section.text).join('\n');
+  assert.match(sdk, /get_quote:/);
+  assert.doesNotMatch(sdk, /stock_tool_search:/);
   const stateOwner = {};
   const run = program => rt.ptcRuntime.run(rt.ptcRuntime.resolve({ program, bindings: [], stateOwner }));
   const first = await run('let count: number = 40; const path = await import("node:path");');
