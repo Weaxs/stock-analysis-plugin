@@ -11,7 +11,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _subproc import run_tool as _run_tool
+from _inproc import run_tool_fast as _run_tool
 from _subproc import utf8_stdio
 from stock_data import calc_limit_price, detect_market, normalize_stock_code
 from technical import (

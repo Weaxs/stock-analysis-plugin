@@ -1,0 +1,107 @@
+export type Region = "cn" | "hk" | "us" | "jp" | "kr" | "tw";
+export type WatchRegion = Region | "fund" | "advisor";
+export type Numeric = number | string | null | undefined;
+export type Direction = "up" | "down" | "flat";
+export type SortKey = "order" | "price" | "change_pct" | "change" | "turnover" | "trend";
+
+export interface Quote {
+  symbol?: string;
+  name?: string;
+  price?: Numeric;
+  nav?: Numeric;
+  nav_date?: string;
+  advisor_org?: string;
+  change?: Numeric;
+  change_pct?: Numeric;
+  high?: Numeric;
+  low?: Numeric;
+  prev_close?: Numeric;
+  turnover?: Numeric;
+  source?: string;
+  as_of?: string;
+  data_as_of?: string;
+  stale?: boolean;
+}
+
+export interface TrendRow {
+  date: string;
+  close: Numeric;
+}
+
+export interface Phase {
+  phase?: string;
+  phase_label?: string;
+  local_time?: string;
+  timezone?: string;
+  sessions?: unknown;
+}
+
+export interface Slot<T> {
+  value: T | null;
+  error: string | null;
+  updatedAt: string | null;
+  loading: boolean;
+}
+
+export interface WatchItem {
+  symbol: string;
+  region: WatchRegion;
+  quote: Quote | null;
+  quoteError: string | null;
+  quoteLoading: boolean;
+  trend: TrendRow[] | null;
+  trendError: string | null;
+}
+
+export interface IndexRow {
+  region: Region;
+  code: string;
+  quote: Quote | null;
+  error: string | null;
+  loading: boolean;
+  updatedAt?: string | null;
+  trend: TrendRow[] | null;
+}
+
+export interface Stats {
+  trade_date?: string | null;
+  up_count?: Numeric;
+  down_count?: Numeric;
+  flat_count?: Numeric;
+  limit_up_count?: Numeric;
+  limit_down_count?: Numeric;
+  median_change_pct?: Numeric;
+  total_turnover?: Numeric;
+  total_stocks?: Numeric;
+}
+
+export interface Sector {
+  name: string;
+  change_pct?: Numeric;
+  leading_stock?: string;
+  leading_change_pct?: Numeric;
+}
+
+export interface Snapshot {
+  watchlist: WatchItem[];
+  ribbon: IndexRow[];
+  phases: Partial<Record<Region, Phase | null>>;
+  market: { region: Region; indices: IndexRow[] };
+  stats: Partial<Record<Region, Slot<Stats>>>;
+  sectors: Slot<{ top: Sector[]; bottom: Sector[] }>;
+  pending: number;
+  plugin?: { name: string; version: string; latest: string | null } | null;
+  fetchedAt: string;
+}
+
+export interface SearchHit {
+  symbol: string;
+  name: string;
+  region: WatchRegion;
+  score?: number | null;
+}
+
+export interface PriceAlert {
+  above?: number;
+  below?: number;
+}

@@ -24,7 +24,8 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cache import atomic_write, file_lock
-from _subproc import command_timeout, error_message, run_tool, utf8_stdio  # noqa: E402
+from _inproc import run_tool_fast as run_tool  # noqa: E402
+from _subproc import command_timeout, error_message, utf8_stdio  # noqa: E402
 from stock_data import detect_market  # noqa: E402
 
 _MARKET_TIMEZONES = {

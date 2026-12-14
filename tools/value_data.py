@@ -533,23 +533,35 @@ def hk_stock_connect() -> set[str]:
     from concurrent.futures import ThreadPoolExecutor
 
     def fetch_sh():
-        sh = http_get(
-            "https://query.sse.com.cn/commonQuery.do",
-            params={
-                "sqlId": "COMMON_SSE_JYFW_HGT_XXPL_BDZQQD_L",
-                "isPagination": "true",
-                # shortcut: the current list fits one page; paginate if SSE grows past this size.
-                "pageHelp.pageSize": 1000,
-                "pageHelp.pageNo": 1,
-                "keyword": "",
-            },
-            headers={"Referer": "https://www.sse.com.cn/services/hkexsc/disclo/eligible/"},
-            timeout=10,
-        )
-        sh.raise_for_status()
-        payload = sh.json()
-        rows = payload.get("result") or []
-        if payload.get("actionErrors") or not rows or len(rows) != payload.get("pageHelp", {}).get("total"):
+        rows = []
+        total = None
+        page_size = 1000
+        for page_no in range(1, 21):
+            sh = http_get(
+                "https://query.sse.com.cn/commonQuery.do",
+                params={
+                    "sqlId": "COMMON_SSE_JYFW_HGT_XXPL_BDZQQD_L",
+                    "isPagination": "true",
+                    "pageHelp.pageSize": page_size,
+                    "pageHelp.pageNo": page_no,
+                    "keyword": "",
+                },
+                headers={"Referer": "https://www.sse.com.cn/services/hkexsc/disclo/eligible/"},
+                timeout=10,
+            )
+            sh.raise_for_status()
+            payload = sh.json()
+            page_rows = payload.get("result") or []
+            if payload.get("actionErrors") or not page_rows:
+                break
+            if total is None:
+                raw_total = (payload.get("pageHelp") or {}).get("total")
+                if isinstance(raw_total, int) and not isinstance(raw_total, bool):
+                    total = raw_total
+            rows.extend(page_rows)
+            if total is None or len(rows) >= total:
+                break
+        if not rows or not isinstance(total, int) or len(rows) != total:
             raise ValueError("incomplete SSE Stock Connect list")
         return [str(row.get("SECURITY_CODE", "")).strip() for row in rows]
 
@@ -947,7 +959,7 @@ def dividends(args):
     market = detect_market(args.symbol)
     market, symbol = (market, yf_symbol(args.symbol)) if market in YF_MARKETS else stock_identity(args.symbol)
     import akshare as ak
-    from _subproc import run_tool
+    from _inproc import run_tool_fast as run_tool
 
     today = market_now(market).date()
     no_cache = bool(getattr(args, "no_cache", False))
@@ -1257,7 +1269,7 @@ def fund_disclosed_equities(symbol):
 
 def etf_details(args):
     import akshare as ak
-    from _subproc import run_tool
+    from _inproc import run_tool_fast as run_tool
 
     symbol = _cn_code(args.symbol)[2:]
     if detect_market(args.symbol) != "A" or not normalize_stock_code(symbol)["is_etf"] or not 10 <= args.days <= 252:

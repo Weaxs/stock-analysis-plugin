@@ -17,6 +17,14 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cache import CACHE_DIR, DAY, WEEK, atomic_write, cached, cached_values  # noqa: E402
+from _stock_codes import (  # noqa: E402
+    _A_INDEX_RE,
+    _A_PREFIXED_RE,
+    _TENCENT_HK_INDEX,
+    detect_market,
+    normalize_stock_code,
+)
+from _stock_codes import calc_limit_price as calc_limit_price  # noqa: E402
 from _subproc import (  # noqa: E402
     error_message,
     http_get,
@@ -27,68 +35,6 @@ from _subproc import (  # noqa: E402
     utf8_stdio,
 )
 from trading_calendar import market_now  # noqa: E402
-
-# Explicitly exchange-prefixed A-share codes (sh600519 / sz000858 / bj920001).
-# Bare 6-digit codes are always stocks; the prefix is the disambiguation escape
-# hatch for index codes (sh000001 = 上证指数, not 平安银行).
-_A_PREFIXED_RE = re.compile(r"(?:sh|sz|bj)\d{6}", re.IGNORECASE)
-_A_INDEX_RE = re.compile(r"(?:sh000\d{3}|sz399\d{3})", re.IGNORECASE)
-# Yahoo has no Hang Seng Tech index; Tencent serves its live quote and daily history.
-_TENCENT_HK_INDEX = {"^HSTECH": "hkHSTECH"}
-
-
-def detect_market(symbol: str) -> str:
-    s = symbol.upper()
-    if _A_PREFIXED_RE.fullmatch(symbol):
-        return "A"
-    if s.endswith(".HK"):
-        return "HK"
-    if s.endswith(".T"):
-        return "JP"
-    if s.endswith((".KS", ".KQ")):
-        return "KR"
-    if s.endswith((".TW", ".TWO")):
-        return "TW"
-    if re.match(r"^\d{6}$", symbol):
-        return "A"
-    return "US"
-
-
-def normalize_stock_code(symbol: str) -> dict:
-    """Classify A-share stock code into board/type with limit-up/down ratio."""
-    info = {"market": detect_market(symbol), "board": "main", "is_etf": False, "limit_pct": 0.10}
-    if info["market"] != "A":
-        info["limit_pct"] = None
-        return info
-
-    prefix2 = symbol[:2]
-    prefix3 = symbol[:3]
-
-    if prefix3 == "688":
-        info["board"] = "STAR"
-        info["limit_pct"] = 0.20
-    elif prefix2 == "30":
-        info["board"] = "ChiNext"
-        info["limit_pct"] = 0.20
-    elif prefix2 in ("92", "43", "81", "82", "83", "87", "88"):
-        info["board"] = "BSE"
-        info["limit_pct"] = 0.30
-    elif prefix2 in ("51", "52", "56", "58", "15", "16", "18"):
-        info["is_etf"] = True
-        info["board"] = "ETF"
-        info["limit_pct"] = None
-
-    return info
-
-
-def calc_limit_price(pre_close: float, ratio: float, direction: str = "up") -> float:
-    """Calculate limit-up or limit-down price with decimal round-half-up."""
-    from decimal import ROUND_HALF_UP, Decimal
-
-    sign = 1 if direction == "up" else -1
-    price = Decimal(str(pre_close)) * (1 + sign * Decimal(str(ratio)))
-    return float(price.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
-
 
 # Chains that get sticky ordering: the CN free-source chains, where failures are
 # typically chronic (regional blocking / rate-limiting — eastmoney is the primary
@@ -4569,99 +4515,106 @@ def output(data):
     print(json.dumps(data, ensure_ascii=False, default=str))
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Stock data fetcher")
+def _build_parser(*, exit_on_error: bool = True) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Stock data fetcher", exit_on_error=exit_on_error)
     sub = parser.add_subparsers(dest="command")
 
-    p_kline = sub.add_parser("kline")
+    def add_sub(name: str):
+        return sub.add_parser(name, exit_on_error=exit_on_error)
+
+    p_kline = add_sub("kline")
     p_kline.add_argument("symbol")
     p_kline.add_argument("--period", default="daily", choices=["daily", "weekly", "monthly"])
     p_kline.add_argument("--count", type=int, default=60)
 
-    p_quote = sub.add_parser("quote")
+    p_quote = add_sub("quote")
     p_quote.add_argument("symbol")
 
-    p_quotes = sub.add_parser("quotes")
+    p_quotes = add_sub("quotes")
     p_quotes.add_argument("symbols", help=f"comma-separated, at most {QUOTES_MAX}")
     p_quotes.add_argument(
         "--watchlist", action="store_true", help="use watchlist quotes with fund NAV and TIAA metadata"
     )
 
-    p_klines = sub.add_parser("klines")
+    p_klines = add_sub("klines")
     p_klines.add_argument("symbols", help=f"comma-separated, at most {QUOTES_MAX}; daily bars")
     p_klines.add_argument("--count", type=int, default=30)
 
-    p_fund_quote = sub.add_parser("fund_quote")
+    p_fund_quote = add_sub("fund_quote")
     p_fund_quote.add_argument("symbol")
 
-    p_cf = sub.add_parser("capital_flow")
+    p_cf = add_sub("capital_flow")
     p_cf.add_argument("symbol", nargs="?", default="")
     p_cf.add_argument("--mode", default="detail", choices=["detail", "summary", "sector_flow"])
 
-    p_news = sub.add_parser("news")
+    p_news = add_sub("news")
     p_news.add_argument("symbol")
     p_news.add_argument("--days", type=int, default=3)
 
-    p_fin = sub.add_parser("financials")
+    p_fin = add_sub("financials")
     p_fin.add_argument("symbol")
     p_fin.add_argument("--periods", type=int, default=1)
     p_fin.add_argument("--annual", action="store_true", help="Select annual reports; periods=10 requests ten years")
     p_fin.add_argument("--include-dcf-inputs", action="store_true", help="Add annual A/HK/US DCF input fields")
 
-    p_snap = sub.add_parser("market_snapshot")
+    p_snap = add_sub("market_snapshot")
     p_snap.add_argument("--market", default="A", choices=["A", "HK", "US"])
     p_snap.add_argument("--filters", default="{}", help="JSON screener filters; market_cap_min bounds the scan")
 
-    p_idx = sub.add_parser("market_indices")
+    p_idx = add_sub("market_indices")
     p_idx.add_argument("--region", default="cn", choices=["cn", "hk", "us", "jp", "kr", "tw"])
 
-    p_sec = sub.add_parser("sector_rankings")
+    p_sec = add_sub("sector_rankings")
     p_sec.add_argument("--top", type=int, default=10)
     p_sec.add_argument("--direction", default="top", choices=["top", "bottom", "both"])
     p_sec.add_argument("--board-type", default="industry", choices=["industry", "concept"])
     p_sec.add_argument("--market", default="A", choices=["A", "HK", "US"])
 
-    p_cons = sub.add_parser("sector_constituents")
+    p_cons = add_sub("sector_constituents")
     p_cons.add_argument("sector")
     p_cons.add_argument("--board-type", default="auto", choices=["industry", "concept", "auto"])
 
-    p_rss = sub.add_parser("resolve_stock_sectors")
+    p_rss = add_sub("resolve_stock_sectors")
     p_rss.add_argument("symbol")
 
-    p_info = sub.add_parser("stock_info")
+    p_info = add_sub("stock_info")
     p_info.add_argument("symbol")
 
-    p_chip = sub.add_parser("chip_distribution")
+    p_chip = add_sub("chip_distribution")
     p_chip.add_argument("symbol")
 
-    p_stats = sub.add_parser("market_stats")
+    p_stats = add_sub("market_stats")
     p_stats.add_argument("--market", default="A", choices=["A", "HK", "US"])
 
-    p_fund = sub.add_parser("fundamental_context")
+    p_fund = add_sub("fundamental_context")
     p_fund.add_argument("symbol")
     p_fund.add_argument(
         "--sections", default=None, help="Optional comma-separated sections: valuation,profitability,growth,dividends"
     )
 
-    p_zt = sub.add_parser("limit_up_pool")
+    p_zt = add_sub("limit_up_pool")
     p_zt.add_argument("--date", default=None, help="Trading date in YYYYMMDD format (default: today)")
 
-    p_lhb = sub.add_parser("dragon_tiger")
+    p_lhb = add_sub("dragon_tiger")
     p_lhb.add_argument("--date", default=None, help="Trading date in YYYY-MM-DD format (default: today)")
     p_lhb.add_argument("--symbol", default=None, help="Filter to a single stock code")
     p_lhb.add_argument("--top", type=int, default=20)
 
-    p_hot = sub.add_parser("hot_stocks")
+    p_hot = add_sub("hot_stocks")
     p_hot.add_argument("--top", type=int, default=20)
 
-    p_margin = sub.add_parser("margin_trading")
+    p_margin = add_sub("margin_trading")
     p_margin.add_argument("symbol")
     p_margin.add_argument("--days", type=int, default=10)
     p_margin.add_argument("--include-ratio", action="store_true", help="Add same-day margin buys / CNY turnover")
 
-    p_nb = sub.add_parser("northbound_flow")
+    p_nb = add_sub("northbound_flow")
     p_nb.add_argument("--days", type=int, default=10)
+    return parser
 
+
+def main():
+    parser = _build_parser()
     args = parser.parse_args()
     if not args.command:
         parser.print_help()

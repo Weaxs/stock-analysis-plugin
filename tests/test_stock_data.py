@@ -135,6 +135,16 @@ class TestNormalizeStockCodeEdgeCases:
         assert info["board"] == "main"
         assert info["limit_pct"] == 0.10
 
+    def test_prefixed_star_chinext_bse_and_etf(self):
+        star = normalize_stock_code("sh688981")
+        assert star == {"market": "A", "board": "STAR", "is_etf": False, "limit_pct": 0.20}
+        chinext = normalize_stock_code("SZ300750")
+        assert chinext == {"market": "A", "board": "ChiNext", "is_etf": False, "limit_pct": 0.20}
+        bse = normalize_stock_code("bj920001")
+        assert bse == {"market": "A", "board": "BSE", "is_etf": False, "limit_pct": 0.30}
+        etf = normalize_stock_code("sh510300")
+        assert etf == {"market": "A", "board": "ETF", "is_etf": True, "limit_pct": None}
+
 
 class TestCalcLimitPriceEdgeCases:
     def test_unknown_direction_treated_as_down(self):

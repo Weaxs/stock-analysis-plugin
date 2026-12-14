@@ -1,100 +1,38 @@
 // Dashboard page logic; esbuild compiles it to dist/web/app.js as an IIFE loaded by index.html.
-
-type Region = "cn" | "hk" | "us" | "jp" | "kr" | "tw";
-type WatchRegion = Region | "fund" | "advisor";
-type Numeric = number | string | null | undefined;
-type Direction = "up" | "down" | "flat";
-type SortKey = "order" | "price" | "change_pct" | "change" | "turnover" | "trend";
-
-interface Quote {
-  symbol?: string;
-  name?: string;
-  price?: Numeric;
-  nav?: Numeric;
-  nav_date?: string;
-  advisor_org?: string;
-  change?: Numeric;
-  change_pct?: Numeric;
-  high?: Numeric;
-  low?: Numeric;
-  prev_close?: Numeric;
-  turnover?: Numeric;
-  source?: string;
-  as_of?: string;
-  data_as_of?: string;
-  stale?: boolean;
-}
-
-interface TrendRow {
-  date: string;
-  close: Numeric;
-}
-
-interface Phase {
-  phase?: string;
-  phase_label?: string;
-  local_time?: string;
-  timezone?: string;
-  sessions?: unknown;
-}
-
-interface Slot<T> {
-  value: T | null;
-  error: string | null;
-  updatedAt: string | null;
-  loading: boolean;
-}
-
-interface WatchItem {
-  symbol: string;
-  region: WatchRegion;
-  quote: Quote | null;
-  quoteError: string | null;
-  quoteLoading: boolean;
-  trend: TrendRow[] | null;
-  trendError: string | null;
-}
-
-interface IndexRow {
-  region: Region;
-  code: string;
-  quote: Quote | null;
-  error: string | null;
-  loading: boolean;
-  updatedAt?: string | null;
-  trend: TrendRow[] | null;
-}
-
-interface Stats {
-  trade_date?: string | null;
-  up_count?: Numeric;
-  down_count?: Numeric;
-  flat_count?: Numeric;
-  limit_up_count?: Numeric;
-  limit_down_count?: Numeric;
-  median_change_pct?: Numeric;
-  total_turnover?: Numeric;
-  total_stocks?: Numeric;
-}
-
-interface Sector {
-  name: string;
-  change_pct?: Numeric;
-  leading_stock?: string;
-  leading_change_pct?: Numeric;
-}
-
-interface Snapshot {
-  watchlist: WatchItem[];
-  ribbon: IndexRow[];
-  phases: Partial<Record<Region, Phase | null>>;
-  market: { region: Region; indices: IndexRow[] };
-  stats: Partial<Record<Region, Slot<Stats>>>;
-  sectors: Slot<{ top: Sector[]; bottom: Sector[] }>;
-  pending: number;
-  plugin?: { name: string; version: string; latest: string | null } | null;
-  fetchedAt: string;
-}
+import { $, el, icon, skeleton } from "./dom.js";
+import {
+  clock,
+  dir,
+  fixed,
+  fmtAmount,
+  fmtPct,
+  fmtPrice,
+  fmtSigned,
+  num,
+  periodChange,
+  priceDigits,
+  shortDate,
+  stamp,
+} from "./format.js";
+import { clearDetachedSparkTip, pruneSparkCache, sparkCached } from "./spark.js";
+import type {
+  Direction,
+  IndexRow,
+  Numeric,
+  Phase,
+  PriceAlert,
+  Quote,
+  Region,
+  SearchHit,
+  Sector,
+  Slot,
+  Snapshot,
+  SortKey,
+  Stats,
+  TrendRow,
+  WatchItem,
+  WatchRegion,
+} from "./types.js";
 
 const POLL_IDLE = 15000;
 const POLL_BUSY = 5000;
@@ -112,21 +50,8 @@ const INDEX_NAMES: Record<string, string> = {
   "^DJI": "道琼斯", "^IXIC": "纳斯达克", "^GSPC": "标普500", "^RUT": "罗素2000",
   "^N225": "日经225", "^TOPX": "东证指数", "^KS11": "KOSPI", "^KQ11": "KOSDAQ", "^TWII": "台湾加权",
 };
-const SVG_NS = "http://www.w3.org/2000/svg";
 const SORT_KEYS = new Set<SortKey>(["order", "price", "change_pct", "change", "turnover", "trend"]);
 const EXACT_CODE_RE = /^(?:(?:sh|sz|bj)?\d{6}|\d{4,5}\.HK|\d{4}\.(?:T|TW|TWO)|\d{6}\.(?:KS|KQ)|TIAA\d{6})$/i;
-
-interface SearchHit {
-  symbol: string;
-  name: string;
-  region: WatchRegion;
-  score?: number | null;
-}
-
-interface PriceAlert {
-  above?: number;
-  below?: number;
-}
 
 const isRegion = (value: unknown): value is Region => typeof value === "string" && value in REGION_NAMES;
 const isWatchRegion = (value: unknown): value is WatchRegion => value === "fund" || value === "advisor" || isRegion(value);
@@ -159,215 +84,6 @@ const state = {
   // Set by the dsh shell when its plugin manager can open this bundle's page (with its Update button).
   pluginPage: false,
 };
-
-function $<T extends HTMLElement = HTMLElement>(id: string): T {
-  const node = document.getElementById(id);
-  if (!node) throw new Error(`missing #${id}`);
-  return node as T;
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: unknown): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined && text !== null) node.textContent = String(text);
-  return node;
-}
-
-function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number> = {}): SVGElementTagNameMap[K] {
-  const node = document.createElementNS(SVG_NS, tag);
-  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
-  return node;
-}
-
-function icon(paths: string[], size = 14): SVGSVGElement {
-  const node = svgEl("svg", { viewBox: "0 0 20 20", width: size, height: size, fill: "none", stroke: "currentColor", "stroke-width": 1.8, "stroke-linecap": "round", "aria-hidden": "true" });
-  for (const d of paths) node.append(svgEl("path", { d }));
-  return node;
-}
-
-// ---------- formatting ----------
-
-function num(value: Numeric): number | null {
-  if (value === null || value === undefined || value === "") return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
-
-const formatters = new Map<number, Intl.NumberFormat>();
-function fixed(value: number, digits: number): string {
-  let formatter = formatters.get(digits);
-  if (!formatter) {
-    formatter = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: digits, maximumFractionDigits: digits });
-    formatters.set(digits, formatter);
-  }
-  return formatter.format(value);
-}
-
-function priceDigits(symbol: string, region: WatchRegion, price: number | null, isIndex: boolean): number {
-  if (isIndex) return 2;
-  if (region === "fund") return 4;
-  if (region === "cn") return /^(?:sh|sz)?[15]\d{5}$/.test(symbol) ? 3 : 2;
-  if (region === "hk") return price !== null && price < 10 ? 3 : 2;
-  return 2;
-}
-
-function fmtPrice(value: Numeric, digits: number): string {
-  const parsed = num(value);
-  return parsed === null ? "—" : fixed(parsed, digits);
-}
-
-function fmtSigned(value: Numeric, digits: number, suffix = ""): string {
-  const parsed = num(value);
-  if (parsed === null) return "—";
-  return `${parsed > 0 ? "+" : parsed < 0 ? "−" : ""}${fixed(Math.abs(parsed), digits)}${suffix}`;
-}
-
-const fmtPct = (value: Numeric) => fmtSigned(value, 2, "%");
-
-function fmtAmount(value: Numeric): string {
-  const parsed = num(value);
-  if (parsed === null || parsed <= 0) return "—";
-  if (parsed >= 1e12) return `${fixed(parsed / 1e12, 2)}万亿`;
-  if (parsed >= 1e8) return `${fixed(parsed / 1e8, 2)}亿`;
-  if (parsed >= 1e4) return `${fixed(parsed / 1e4, 1)}万`;
-  return fixed(parsed, 0);
-}
-
-function dir(value: Numeric): Direction {
-  const parsed = num(value);
-  if (parsed === null) return "flat";
-  return parsed > 0 ? "up" : parsed < 0 ? "down" : "flat";
-}
-
-const clockFmt = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
-const clockSecFmt = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
-const stampFmt = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
-
-function clock(value: string | number, withSeconds = false): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  return (withSeconds ? clockSecFmt : clockFmt).format(date);
-}
-
-function stamp(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value || "");
-  return stampFmt.format(date);
-}
-
-const shortDate = (value: string) => (/^\d{4}-(\d{2})-(\d{2})/.exec(value || "") || []).slice(1).join("/") || value || "";
-
-function periodChange(rows: TrendRow[] | null | undefined): number | null {
-  if (!Array.isArray(rows) || rows.length < 2) return null;
-  const first = num(rows[0].close);
-  const last = num(rows[rows.length - 1].close);
-  return first && last ? (last / first - 1) * 100 : null;
-}
-
-function skeleton(width: number): HTMLSpanElement {
-  const node = el("span", "sk");
-  node.style.width = `${width}px`;
-  return node;
-}
-
-// ---------- sparkline with hover readout ----------
-
-let sparkSeq = 0;
-let activeSpark: SVGSVGElement | null = null;
-const sparkCache = new Map<string, { sig: string; svg: SVGSVGElement }>();
-
-function spark(rows: TrendRow[] | null | undefined, width: number, height: number, digits = 2, isNav = false): SVGSVGElement | null {
-  const points = Array.isArray(rows)
-    ? rows.map(row => ({ date: row.date, close: num(row.close) })).filter((row): row is { date: string; close: number } => row.close !== null && row.close > 0)
-    : [];
-  if (points.length < 2) return null;
-  const pad = 2;
-  const closes = points.map(row => row.close);
-  const first = closes[0];
-  const last = closes[closes.length - 1];
-  const min = Math.min(...closes);
-  const max = Math.max(...closes);
-  const range = max - min || 1;
-  const xs = points.map((_, index) => pad + index / (points.length - 1) * (width - pad * 2));
-  const ys = closes.map(close => pad + (max - close) / range * (height - pad * 2));
-  const line = xs.map((x, index) => `${index ? "L" : "M"}${x.toFixed(1)},${ys[index].toFixed(1)}`).join("");
-  const gradId = `sg-${++sparkSeq}`;
-  const svg = svgEl("svg", { class: `spark ${dir(last - first)}`, width, height, viewBox: `0 0 ${width} ${height}`, role: "img" });
-  svg.setAttribute("aria-label", `近 ${points.length} 个${isNav ? "净值日" : "交易日"}走势，区间 ${fmtPct(periodChange(points))}`);
-  const defs = svgEl("defs");
-  const grad = svgEl("linearGradient", { id: gradId, x1: 0, y1: 0, x2: 0, y2: 1 });
-  grad.append(
-    svgEl("stop", { offset: "0%", "stop-color": "currentColor", "stop-opacity": 0.2 }),
-    svgEl("stop", { offset: "100%", "stop-color": "currentColor", "stop-opacity": 0 }),
-  );
-  defs.append(grad);
-  svg.append(
-    defs,
-    svgEl("line", { class: "base", x1: pad, x2: width - pad, y1: ys[0], y2: ys[0] }),
-    svgEl("path", { class: "area", fill: `url(#${gradId})`, d: `${line}L${xs[xs.length - 1].toFixed(1)},${height}L${xs[0].toFixed(1)},${height}Z` }),
-    svgEl("path", { class: "line", d: line }),
-    svgEl("circle", { class: "end", cx: xs[xs.length - 1], cy: ys[ys.length - 1], r: 2 }),
-  );
-  let guide: SVGLineElement | null = null;
-  let dot: SVGCircleElement | null = null;
-  const tip = $("tip");
-  const hideTip = () => {
-    if (activeSpark === svg) {
-      tip.hidden = true;
-      activeSpark = null;
-    }
-    guide?.remove();
-    dot?.remove();
-    guide = null;
-    dot = null;
-  };
-  svg.addEventListener("pointermove", event => {
-    const box = svg.getBoundingClientRect();
-    const x = (event.clientX - box.left) / box.width * width;
-    let index = 0;
-    for (let i = 1; i < xs.length; i++) if (Math.abs(xs[i] - x) < Math.abs(xs[index] - x)) index = i;
-    if (!guide || !dot) {
-      guide = svgEl("line", { class: "guide", y1: 0, y2: height });
-      dot = svgEl("circle", { class: "hover-dot", r: 2.6 });
-      svg.append(guide, dot);
-    }
-    guide.setAttribute("x1", String(xs[index]));
-    guide.setAttribute("x2", String(xs[index]));
-    dot.setAttribute("cx", String(xs[index]));
-    dot.setAttribute("cy", String(ys[index]));
-    const change = (closes[index] / first - 1) * 100;
-    tip.replaceChildren(
-      document.createTextNode(`${shortDate(points[index].date)}  ${isNav ? "单位净值" : "收"} `),
-      el("b", "", fixed(closes[index], digits)),
-      document.createTextNode("  "),
-      el("span", "", `较首日 ${fmtPct(change)}`),
-    );
-    activeSpark = svg;
-    tip.hidden = false;
-    const left = Math.min(window.innerWidth - tip.offsetWidth - 8, Math.max(8, event.clientX - tip.offsetWidth / 2));
-    const above = box.top - tip.offsetHeight - 8;
-    const top = above >= 8 ? above : (box.bottom ?? box.top + height) + 8;
-    tip.style.left = `${left}px`;
-    tip.style.top = `${Math.max(8, top)}px`;
-  });
-  svg.addEventListener("pointerleave", hideTip);
-  svg.addEventListener("pointercancel", hideTip);
-  return svg;
-}
-
-function sparkCached(key: string, rows: TrendRow[] | null | undefined, width: number, height: number, digits = 2, isNav = false): SVGSVGElement | null {
-  if (!Array.isArray(rows) || rows.length < 2) {
-    sparkCache.delete(key);
-    return null;
-  }
-  const sig = `${width}x${height}:${digits}:${isNav ? 1 : 0}:${rows.length}:${rows[0]?.date}:${rows[0]?.close}:${rows[rows.length - 1]?.date}:${rows[rows.length - 1]?.close}`;
-  const cached = sparkCache.get(key);
-  if (cached && cached.sig === sig) return cached.svg;
-  const svg = spark(rows, width, height, digits, isNav);
-  if (svg) sparkCache.set(key, { sig, svg });
-  else sparkCache.delete(key);
-  return svg;
-}
 
 // ---------- storage ----------
 
@@ -744,12 +460,12 @@ function renderRows(flash: Map<string, Direction>) {
     return;
   }
   if (!state.snap.watchlist.length) {
-    for (const key of sparkCache.keys()) if (key.startsWith("watch:")) sparkCache.delete(key);
+    pruneSparkCache("watch:");
     body.append(emptyRow());
     return;
   }
   const activeWatchKeys = new Set(state.snap.watchlist.map(item => `watch:${item.symbol}`));
-  for (const key of sparkCache.keys()) if (key.startsWith("watch:") && !activeWatchKeys.has(key)) sparkCache.delete(key);
+  pruneSparkCache("watch:", activeWatchKeys);
   for (const item of items!) {
     const quote = item.quote;
     const price = watchPrice(item);
@@ -1040,10 +756,7 @@ function render(flash = new Map<string, Direction>()) {
   renderRows(flash);
   renderMarket();
   // Only hide tooltip if the chart being hovered was detached by a section rebuild.
-  if (activeSpark && !document.documentElement.contains?.(activeSpark)) {
-    $("tip").hidden = true;
-    activeSpark = null;
-  }
+  clearDetachedSparkTip();
 }
 
 function applySnapshot(snap: Snapshot, fromCache = false) {

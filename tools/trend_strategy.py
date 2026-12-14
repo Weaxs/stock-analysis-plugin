@@ -15,7 +15,8 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _subproc import run_tool, utf8_stdio
+from _inproc import run_tool_fast as run_tool
+from _subproc import utf8_stdio
 from stock_data import detect_market
 from technical import _trend_prices, ma_series
 

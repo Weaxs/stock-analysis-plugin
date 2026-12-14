@@ -1,0 +1,64 @@
+"""Market detection, A-share board/ETF classification, and price-limit helpers."""
+
+import re
+from decimal import ROUND_HALF_UP, Decimal
+
+# Explicitly exchange-prefixed A-share codes (sh600519 / sz000858 / bj920001).
+# Bare 6-digit codes are always stocks; the prefix is the disambiguation escape
+# hatch for index codes (sh000001 = 上证指数, not 平安银行).
+_A_PREFIXED_RE = re.compile(r"(?:sh|sz|bj)\d{6}", re.IGNORECASE)
+_A_INDEX_RE = re.compile(r"(?:sh000\d{3}|sz399\d{3})", re.IGNORECASE)
+# Yahoo has no Hang Seng Tech index; Tencent serves its live quote and daily history.
+_TENCENT_HK_INDEX = {"^HSTECH": "hkHSTECH"}
+
+
+def detect_market(symbol: str) -> str:
+    s = symbol.upper()
+    if _A_PREFIXED_RE.fullmatch(symbol):
+        return "A"
+    if s.endswith(".HK"):
+        return "HK"
+    if s.endswith(".T"):
+        return "JP"
+    if s.endswith((".KS", ".KQ")):
+        return "KR"
+    if s.endswith((".TW", ".TWO")):
+        return "TW"
+    if re.match(r"^\d{6}$", symbol):
+        return "A"
+    return "US"
+
+
+def normalize_stock_code(symbol: str) -> dict:
+    """Classify A-share stock code into board/type with limit-up/down ratio."""
+    info = {"market": detect_market(symbol), "board": "main", "is_etf": False, "limit_pct": 0.10}
+    if info["market"] != "A":
+        info["limit_pct"] = None
+        return info
+
+    code = symbol[2:] if _A_PREFIXED_RE.fullmatch(symbol) else symbol
+    prefix2 = code[:2]
+    prefix3 = code[:3]
+
+    if prefix3 == "688":
+        info["board"] = "STAR"
+        info["limit_pct"] = 0.20
+    elif prefix2 == "30":
+        info["board"] = "ChiNext"
+        info["limit_pct"] = 0.20
+    elif prefix2 in ("92", "43", "81", "82", "83", "87", "88"):
+        info["board"] = "BSE"
+        info["limit_pct"] = 0.30
+    elif prefix2 in ("51", "52", "56", "58", "15", "16", "18"):
+        info["is_etf"] = True
+        info["board"] = "ETF"
+        info["limit_pct"] = None
+
+    return info
+
+
+def calc_limit_price(pre_close: float, ratio: float, direction: str = "up") -> float:
+    """Calculate limit-up or limit-down price with decimal round-half-up."""
+    sign = 1 if direction == "up" else -1
+    price = Decimal(str(pre_close)) * (1 + sign * Decimal(str(ratio)))
+    return float(price.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))

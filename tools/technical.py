@@ -11,7 +11,8 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from _subproc import run_tool, utf8_stdio
+from _inproc import run_tool_fast as run_tool
+from _subproc import utf8_stdio
 
 
 def fetch_kline(symbol: str, period: str = "daily", count: int = 120) -> list:

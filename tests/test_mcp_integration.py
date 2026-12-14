@@ -670,3 +670,115 @@ def test_completed_intraday_call_frees_slot_before_response(monkeypatch):
         input_lines.put(None)
         t.join(5)
     assert not t.is_alive()
+
+
+def test_mcp_worker_pool_reuses_warm_worker_across_calls():
+    from mcp_host import server
+
+    call1 = {
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "tools/call",
+        "params": {"name": "get_market_capabilities", "arguments": {"market": "A"}},
+    }
+    call2 = {
+        "jsonrpc": "2.0",
+        "id": 11,
+        "method": "tools/call",
+        "params": {"name": "get_market_capabilities", "arguments": {"market": "US"}},
+    }
+    call3 = {
+        "jsonrpc": "2.0",
+        "id": 12,
+        "method": "tools/call",
+        "params": {"name": "parse_stock_list", "arguments": {"text": ""}},
+    }
+    got = _by_id(INIT, INITIALIZED, call1, call2, call3)
+    assert got[10]["result"]["isError"] is False
+    assert got[11]["result"]["isError"] is False
+    assert got[12]["result"]["isError"] is False
+    assert json.loads(got[10]["result"]["content"][0]["text"])["market"] == "A"
+    assert json.loads(got[11]["result"]["content"][0]["text"])["market"] == "US"
+    assert json.loads(got[12]["result"]["content"][0]["text"])["items"] == []
+    # Verify in-process pool reuse directly
+    pool = server._WorkerPool(max_idle=2)
+    try:
+        from hermes import tools as hermes_tools
+
+        py = hermes_tools._find_python()
+        p1 = pool.acquire(py, hermes_tools.TOOLS_DIR)
+        pid1 = p1.pid
+        pool.release(p1, py, hermes_tools.TOOLS_DIR)
+        p2 = pool.acquire(py, hermes_tools.TOOLS_DIR)
+        assert p2.pid == pid1
+        pool.release(p2, py, hermes_tools.TOOLS_DIR)
+    finally:
+        pool.shutdown()
+
+
+def test_mcp_worker_pool_cancel_timeout_and_crash_recovery(tmp_path, monkeypatch):
+    import shutil
+
+    import hermes.tools as hermes_tools
+    from mcp_host import server
+
+    shutil.copy2(ROOT / "tools" / "_worker.py", tmp_path / "_worker.py")
+    shutil.copy2(ROOT / "tools" / "_subproc.py", tmp_path / "_subproc.py")
+    (tmp_path / "cli_budgets.json").write_text("{}", encoding="utf-8")
+    pid_file = tmp_path / "worker-pids"
+    (tmp_path / "stock_data.py").write_text(
+        "import json, os, subprocess, sys, time\n"
+        "def main():\n"
+        "    sym = sys.argv[2]\n"
+        "    if sym == 'SLEEP':\n"
+        "        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"        open({str(pid_file)!r}, 'w').write(f'{{os.getpid()}} {{child.pid}}')\n"
+        "        time.sleep(60)\n"
+        "    if sym == 'CRASH':\n"
+        "        os._exit(2)\n"
+        "    print(json.dumps({'symbol': sym, 'pid': os.getpid()}))\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(hermes_tools, "TOOLS_DIR", tmp_path)
+    pool = server._WorkerPool(max_idle=2)
+    monkeypatch.setattr(server, "_WORKER_POOL", pool)
+    try:
+        # 1. Timeout disposes worker and next call recovers on a fresh worker
+        monkeypatch.setattr(hermes_tools, "command_timeout", lambda *_: -29.8)
+        timed_out = json.loads(server._run_slot(server._Call(), "stock_data.py", ["quote", "SLEEP"]))
+        assert timed_out == {"error": "Python command timed out"}
+        assert len(pool._idle) == 0
+
+        # 2. Crash (unexpected EOF) disposes cleanly and next call succeeds
+        monkeypatch.setattr(hermes_tools, "command_timeout", lambda *_: 10)
+        crashed = json.loads(server._run_slot(server._Call(), "stock_data.py", ["quote", "CRASH"]))
+        assert "error" in crashed
+        assert len(pool._idle) == 0
+        ok = json.loads(server._run_slot(server._Call(), "stock_data.py", ["quote", "OK"]))
+        assert ok["symbol"] == "OK"
+        assert len(pool._idle) == 1
+
+        # 3. Cancel kills pooled worker + nested child and does not return it to idle
+        pid_file.unlink(missing_ok=True)
+        call = server._Call()
+        result_box = []
+        t = threading.Thread(
+            target=lambda: result_box.append(server._run_slot(call, "stock_data.py", ["quote", "SLEEP"])),
+            daemon=True,
+        )
+        t.start()
+        deadline = time.time() + 10
+        while not pid_file.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        pids = [int(v) for v in pid_file.read_text().split()]
+        call.cancel()
+        t.join(10)
+        assert not t.is_alive()
+        assert json.loads(result_box[0]) == {"error": "Cancelled"}
+        assert len(pool._idle) == 0
+        deadline = time.time() + 5
+        while any(_alive(pid) for pid in pids) and time.time() < deadline:
+            time.sleep(0.05)
+        assert all(not _alive(pid) for pid in pids)
+    finally:
+        pool.shutdown()

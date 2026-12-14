@@ -234,6 +234,19 @@ def test_global_window_ends_at_newest_published_file(monkeypatch):
     assert result["indices"][0]["summary"]["latest"] == 60.0
 
 
+def test_global_cds_skips_us_holidays(monkeypatch):
+    import trading_calendar
+
+    monkeypatch.setattr(
+        trading_calendar,
+        "is_trading_day",
+        lambda market, day: {"is_trading_day": day != "2026-11-26"},
+    )
+    assert credit_data._is_global_cds_day(date(2026, 11, 25)) is True
+    assert credit_data._is_global_cds_day(date(2026, 11, 26)) is False
+    assert credit_data._is_global_cds_day(date(2026, 11, 28)) is False
+
+
 def test_unknown_index_error_keeps_the_query_case():
     with pytest.raises(ValueError, match="'CDX.NA.XX'"):
         credit_data.pick([(name, [name]) for name in credit_data.GLOBAL_INDICES], "CDX.NA.XX")
