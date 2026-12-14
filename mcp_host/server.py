@@ -8,6 +8,7 @@ stdout carries only JSON-RPC messages; anything else goes to stderr.
 """
 
 import argparse
+import collections
 import contextlib
 import json
 import os
@@ -242,7 +243,98 @@ def _run(script: str, argv: list) -> str:
         return _run_slot(call, script, argv)
 
 
-def _run_slot(call, script: str, argv: list) -> str:
+class _WorkerPool:
+    """Pool of warm persistent Python worker processes for MCP tool calls."""
+
+    def __init__(self, max_idle: int = 4):
+        self._lock = threading.Lock()
+        self._idle: collections.deque = collections.deque()
+        self._max_idle = max_idle
+
+    def acquire(self, python: str, tools_dir: Path) -> subprocess.Popen:
+        key = (python, str(tools_dir))
+        stale: list[subprocess.Popen] = []
+        chosen: subprocess.Popen | None = None
+        with self._lock:
+            while self._idle:
+                proc, proc_key = self._idle.pop()
+                if proc_key == key and proc.poll() is None:
+                    chosen = proc
+                    break
+                stale.append(proc)
+        for proc in stale:
+            self.discard(proc)
+        if chosen is not None:
+            return chosen
+        return subprocess.Popen(
+            [python, str(tools_dir / "_worker.py")],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            **tools.TREE_POPEN,
+        )
+
+    def release(self, proc: subprocess.Popen, python: str, tools_dir: Path) -> None:
+        if proc.poll() is not None:
+            self.discard(proc)
+            return
+        with self._lock:
+            if len(self._idle) < self._max_idle:
+                self._idle.append((proc, (python, str(tools_dir))))
+                return
+        self.discard(proc)
+
+    def discard(self, proc: subprocess.Popen) -> None:
+        with contextlib.suppress(Exception):
+            if proc.stdin:
+                proc.stdin.close()
+        if proc.poll() is None:
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=1)
+        if proc.poll() is None:
+            with contextlib.suppress(Exception):
+                tools.terminate_tree(proc)
+                proc.wait(timeout=2)
+        with contextlib.suppress(Exception):
+            if proc.stdout:
+                proc.stdout.close()
+
+    def shutdown(self) -> None:
+        with self._lock:
+            pending = list(self._idle)
+            self._idle.clear()
+        for proc, _ in pending:
+            self.discard(proc)
+
+
+_WORKER_POOL = _WorkerPool()
+
+
+def _format_cli_result(returncode: int, stdout: str) -> str:
+    failure = None
+    if returncode != 0:
+        failure = f"Python command failed (exit {returncode}); check interpreter/dependencies"
+    return tools._cli_json(stdout or "", failure)
+
+
+def _readline_with_timeout(stream, timeout: float) -> tuple[str | None, bool]:
+    box: list[str] = []
+
+    def reader() -> None:
+        with contextlib.suppress(Exception):
+            box.append(stream.readline())
+
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    t.join(timeout)
+    if t.is_alive():
+        return None, True
+    return (box[0] if box else ""), False
+
+
+def _run_direct(call, script: str, argv: list) -> str:
     try:
         with call.lock:
             if call.cancelled:
@@ -261,13 +353,77 @@ def _run_slot(call, script: str, argv: list) -> str:
     try:
         stdout, _ = proc.communicate(timeout=tools.command_timeout(script, argv) + 30)
     except subprocess.TimeoutExpired:
+        with call.lock:
+            call.proc = None
         tools.terminate_tree(proc)
         proc.communicate()
         return json.dumps({"error": "Python command timed out"})
-    failure = None
-    if proc.returncode != 0:
-        failure = f"Python command failed (exit {proc.returncode}); check interpreter/dependencies"
-    return tools._cli_json(stdout or "", failure)
+    with call.lock:
+        call.proc = None
+    return _format_cli_result(proc.returncode, stdout or "")
+
+
+def _run_slot(call, script: str, argv: list) -> str:
+    tools_dir = tools.TOOLS_DIR
+    if os.environ.get("STOCK_MCP_NO_POOL") == "1" or not (tools_dir / "_worker.py").is_file():
+        return _run_direct(call, script, argv)
+    with call.lock:
+        if call.cancelled:
+            return json.dumps({"error": "Cancelled"})
+    python = tools._find_python()
+    try:
+        proc = _WORKER_POOL.acquire(python, tools_dir)
+    except Exception:
+        return json.dumps({"error": "Python command failed; check interpreter/dependencies"})
+    with call.lock:
+        if call.cancelled:
+            cancelled_early = True
+        else:
+            call.proc = proc
+            cancelled_early = False
+    if cancelled_early:
+        _WORKER_POOL.release(proc, python, tools_dir)
+        return json.dumps({"error": "Cancelled"})
+    try:
+        payload = json.dumps({"script": script, "argv": [*map(str, argv)]}, ensure_ascii=False) + "\n"
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(payload)
+        proc.stdin.flush()
+    except Exception:
+        with call.lock:
+            call.proc = None
+        _WORKER_POOL.discard(proc)
+        return _run_direct(call, script, argv)
+
+    timeout = tools.command_timeout(script, argv) + 30
+    line, timed_out = _readline_with_timeout(proc.stdout, timeout)
+    with call.lock:
+        call.proc = None
+        cancelled = call.cancelled
+    if timed_out:
+        tools.terminate_tree(proc)
+        _WORKER_POOL.discard(proc)
+        return json.dumps({"error": "Python command timed out"})
+    if cancelled:
+        _WORKER_POOL.discard(proc)
+        return json.dumps({"error": "Cancelled"})
+    if not line:
+        _WORKER_POOL.discard(proc)
+        return json.dumps({"error": "Python command failed; check interpreter/dependencies"})
+    try:
+        result = json.loads(line)
+        returncode = int(result["returncode"])
+        stdout = str(result.get("stdout") or "")
+        retire = bool(result.get("retire"))
+    except (ValueError, KeyError, TypeError):
+        _WORKER_POOL.discard(proc)
+        return json.dumps({"error": "Python command returned non-JSON output"})
+    if retire:
+        tools.terminate_tree(proc)
+        _WORKER_POOL.discard(proc)
+    else:
+        _WORKER_POOL.release(proc, python, tools_dir)
+    return _format_cli_result(returncode, stdout)
 
 
 class RpcError(Exception):
@@ -443,61 +599,63 @@ def serve(stdin, stdout, *, discovery: bool = False, profile: str = "full") -> N
             if not call.cancelled:  # cancellation and response are ordered by the same lock
                 send(message)
 
-    for line in stdin:
-        if not line.strip():
-            continue
-        try:
-            msg = json.loads(line)
-        except ValueError:
-            send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
-            continue
-        if isinstance(msg, dict) and "method" not in msg and ("result" in msg or "error" in msg):
-            continue  # responses to server requests; this server sends none
-        params = msg.get("params") if isinstance(msg, dict) else None
-        if (
-            not isinstance(msg, dict)
-            or msg.get("jsonrpc") != "2.0"
-            or not isinstance(msg.get("method"), str)
-            or not isinstance(params if params is not None else {}, dict)
-            or type(msg.get("id")) not in (str, int, type(None))  # type(), not isinstance: JSON true is not an id
-        ):
-            request_id = msg.get("id") if isinstance(msg, dict) and type(msg.get("id")) in (str, int) else None
-            send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32600, "message": "Invalid Request"}})
-            continue
-        method, params = msg["method"], params or {}
-        if method == "notifications/cancelled":
-            target = params.get("requestId")
-            call = calls.get(target) if isinstance(target, (str, int)) else None
-            if call is not None:
-                call.cancel()
-            continue
-        if "id" not in msg:
-            continue  # other notifications (initialized, ...) need no reply
-        request_id = msg["id"]
-        if method == "tools/call":
-            intraday = params.get("name") == "analyze_intraday_t0"
-            if intraday:
-                # Only admitted calls may start a worker and stage their input.
-                if len(line) > _INTRADAY_MAX_REQUEST_BYTES:
-                    error = "Intraday MCP requests are limited to 8 MiB; use the standalone CLI for larger inputs"
-                elif not intraday_slots.acquire(blocking=False):
-                    error = "Intraday tool is busy; retry after an active call finishes"
-                else:
-                    error = None
-                if error is not None:
-                    send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32000, "message": error}})
-                    continue
-            call = calls[request_id] = _Call()
-            worker = threading.Thread(target=run_call, args=(request_id, params, call, intraday), daemon=True)
-            worker.start()
-            workers = [w for w in workers if w.is_alive()] + [worker]
-            continue
-        send(reply(request_id, handle, method, params, session_state=session_state))
-
-    for call in list(calls.values()):  # client closed stdin: stop outstanding work
-        call.cancel()
-    for worker in workers:
-        worker.join()
+    try:
+        for line in stdin:
+            if not line.strip():
+                continue
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
+                continue
+            if isinstance(msg, dict) and "method" not in msg and ("result" in msg or "error" in msg):
+                continue  # responses to server requests; this server sends none
+            params = msg.get("params") if isinstance(msg, dict) else None
+            if (
+                not isinstance(msg, dict)
+                or msg.get("jsonrpc") != "2.0"
+                or not isinstance(msg.get("method"), str)
+                or not isinstance(params if params is not None else {}, dict)
+                or type(msg.get("id")) not in (str, int, type(None))  # type(), not isinstance: JSON true is not an id
+            ):
+                request_id = msg.get("id") if isinstance(msg, dict) and type(msg.get("id")) in (str, int) else None
+                send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32600, "message": "Invalid Request"}})
+                continue
+            method, params = msg["method"], params or {}
+            if method == "notifications/cancelled":
+                target = params.get("requestId")
+                call = calls.get(target) if isinstance(target, (str, int)) else None
+                if call is not None:
+                    call.cancel()
+                continue
+            if "id" not in msg:
+                continue  # other notifications (initialized, ...) need no reply
+            request_id = msg["id"]
+            if method == "tools/call":
+                intraday = params.get("name") == "analyze_intraday_t0"
+                if intraday:
+                    # Only admitted calls may start a worker and stage their input.
+                    if len(line) > _INTRADAY_MAX_REQUEST_BYTES:
+                        error = "Intraday MCP requests are limited to 8 MiB; use the standalone CLI for larger inputs"
+                    elif not intraday_slots.acquire(blocking=False):
+                        error = "Intraday tool is busy; retry after an active call finishes"
+                    else:
+                        error = None
+                    if error is not None:
+                        send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32000, "message": error}})
+                        continue
+                call = calls[request_id] = _Call()
+                worker = threading.Thread(target=run_call, args=(request_id, params, call, intraday), daemon=True)
+                worker.start()
+                workers = [w for w in workers if w.is_alive()] + [worker]
+                continue
+            send(reply(request_id, handle, method, params, session_state=session_state))
+    finally:
+        for call in list(calls.values()):  # client closed stdin or interrupted: stop outstanding work
+            call.cancel()
+        for worker in workers:
+            worker.join()
+        _WORKER_POOL.shutdown()
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -19,7 +19,8 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _subproc import command_timeout, run_tool, utf8_stdio
+from _inproc import run_tool_fast as run_tool
+from _subproc import command_timeout, utf8_stdio
 from market_review import market_temperature
 
 DEFAULT_FILTERS = {

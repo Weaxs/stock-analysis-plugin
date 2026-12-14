@@ -234,6 +234,33 @@ def test_global_window_ends_at_newest_published_file(monkeypatch):
     assert result["indices"][0]["summary"]["latest"] == 60.0
 
 
+def test_global_cds_retains_european_trades_on_us_holiday(monkeypatch):
+    # DTCC bundles US CDX and European iTraxx in the same daily file: US Thanksgiving still has valid EU trades.
+    names = ["CFTC_CUMULATIVE_CREDITS_2026_11_26.zip"]
+    listing = {"CFTC_CR": [{"fileName": name, "fullFilePath": f"https://bucket/{name}"} for name in names]}
+
+    def get(url, **kwargs):
+        if url.endswith("Cumulative.json"):
+            return Response(listing)
+        return Response(
+            content=zipped(
+                [
+                    trade(
+                        name="ITRAXX EUROPE",
+                        spread="0.006474",
+                        **{"Execution Timestamp": "2026-11-26T14:00:00Z"},
+                    )
+                ]
+            )
+        )
+
+    monkeypatch.setattr("requests.get", get)
+    result = credit_data.cds_index(Namespace(source="global", days=1, index="ITRAXX EUROPE", tenor=""))
+    assert result["start_date"] == result["end_date"] == "2026-11-26"
+    assert result["indices"][0]["name"] == "ITRAXX EUROPE"
+    assert result["indices"][0]["summary"]["latest"] == 64.74
+
+
 def test_unknown_index_error_keeps_the_query_case():
     with pytest.raises(ValueError, match="'CDX.NA.XX'"):
         credit_data.pick([(name, [name]) for name in credit_data.GLOBAL_INDICES], "CDX.NA.XX")

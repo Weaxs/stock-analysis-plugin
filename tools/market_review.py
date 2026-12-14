@@ -22,8 +22,8 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import trading_calendar
+from _inproc import run_tool_fast as _run_tool
 from _subproc import command_timeout, error_message, utf8_stdio
-from _subproc import run_tool as _run_tool
 from signal_tracker import _append_record, _load_records, _store_lock
 from trading_calendar import market_now
 

@@ -124,15 +124,14 @@ def atomic_write(path, *, binary=False):
                 tmp.unlink(missing_ok=True)
 
 
-def cached(key: str, ttl: int, fetch):
+def cached(key: str, ttl: int, fetch, *, lock_timeout: float = 5):
     path = CACHE_DIR / f"{_namespace_prefix(key.partition(':')[0])}-{hashlib.sha256(key.encode()).hexdigest()}.json"
     entry = _read(path, ttl)
     if entry and "data" in entry:
         return entry["data"]
     with contextlib.ExitStack() as stack:
-        # shortcut: slow fetches may outlast lock wait; prefer duplicate work to blocking callers indefinitely.
         with contextlib.suppress(OSError):
-            stack.enter_context(file_lock(path.with_suffix(".lock")))
+            stack.enter_context(file_lock(path.with_suffix(".lock"), timeout=lock_timeout))
             # A held lock must look fresh so another key's prune never unlinks it mid-fetch.
             os.utime(path.with_suffix(".lock"))
         entry = _read(path, ttl)

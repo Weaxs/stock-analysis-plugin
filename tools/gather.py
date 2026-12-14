@@ -10,7 +10,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _subproc import command_timeout, json_safe, run_tool, utf8_stdio  # noqa: E402
+from _inproc import run_tool_fast as run_tool  # noqa: E402
+from _subproc import command_timeout, json_safe, utf8_stdio  # noqa: E402
 from risk_screening import screen_risk  # noqa: E402
 from stock_data import detect_market  # noqa: E402
 

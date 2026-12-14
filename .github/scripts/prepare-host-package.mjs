@@ -47,6 +47,7 @@ const requiredFiles = [
   "dist/index.js",
   "scripts/setup-python.mjs",
   "tools/requirements.txt",
+  "tools/tool_dispatch.json",
   "tools/tool_schemas.json",
   ...(host === "openclaw"
     ? ["index.ts", "openclaw.plugin.json"]

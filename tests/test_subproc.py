@@ -367,3 +367,70 @@ def test_http_get_session_does_not_persist_response_cookies(monkeypatch):
         server.shutdown()
         server.server_close()
     assert received_cookies == [None, None]
+
+
+def test_run_tool_fast_dispatches_stock_data_in_process(monkeypatch):
+    import tools._inproc as inproc
+    import tools.stock_data as sd
+
+    monkeypatch.delenv("STOCK_SUBPROC_ONLY", raising=False)
+    monkeypatch.setattr(sd, "cmd_quote", lambda args: {"symbol": args.symbol, "price": 123.45})
+    with patch("tools._inproc.run_tool", side_effect=AssertionError("should not spawn subprocess")):
+        result = inproc.run_tool_fast("stock_data.py", ["quote", "AAPL"])
+    assert result == {"symbol": "AAPL", "price": 123.45}
+
+    monkeypatch.setenv("STOCK_SUBPROC_ONLY", "1")
+    with patch("tools._inproc.run_tool", return_value={"fallback": True}) as mock_sub:
+        assert inproc.run_tool_fast("stock_data.py", ["quote", "AAPL"]) == {"fallback": True}
+    mock_sub.assert_called_once()
+
+
+def test_run_tool_fast_diverts_stdout_and_enforces_wall_timeout(monkeypatch, capsys):
+    import threading
+
+    import tools._inproc as inproc
+    import tools.stock_data as sd
+
+    monkeypatch.delenv("STOCK_SUBPROC_ONLY", raising=False)
+
+    def noisy_quote(args):
+        print("noisy provider stdout")
+        return {"symbol": args.symbol, "price": 10.0}
+
+    monkeypatch.setattr(sd, "cmd_quote", noisy_quote)
+    assert inproc.run_tool_fast("stock_data.py", ["quote", "AAPL"]) == {"symbol": "AAPL", "price": 10.0}
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "noisy provider stdout" in captured.err
+
+    release = threading.Event()
+    finished = []
+
+    def slow_quote(args):
+        release.wait(2)
+        finished.append(1)
+        return {"symbol": args.symbol, "price": 10.0}
+
+    monkeypatch.setattr(inproc, "_poisoned_by_timeout", False)
+    monkeypatch.setattr(sd, "cmd_quote", slow_quote)
+    try:
+        assert inproc.run_tool_fast("stock_data.py", ["quote", "AAPL"], timeout=0.05) is None
+        assert inproc.is_poisoned() is True
+        print('{"caller": "ok"}')
+        after_timeout = capsys.readouterr()
+        assert after_timeout.out.strip() == '{"caller": "ok"}'
+        # Once poisoned, subsequent calls fall back to killable run_tool instead of piling up in-process.
+        with patch("tools._inproc.run_tool", return_value={"fallback": True}) as mock_sub:
+            assert inproc.run_tool_fast("stock_data.py", ["quote", "AAPL"], timeout=0.05) == {"fallback": True}
+        mock_sub.assert_called_once()
+        # Reset poisoned state to verify preserve_errors timeout JSON directly.
+        monkeypatch.setattr(inproc, "_poisoned_by_timeout", False)
+        err = inproc.run_tool_fast("stock_data.py", ["quote", "AAPL"], timeout=0.05, preserve_errors=True)
+        assert err["error_code"] == "timeout"
+    finally:
+        release.set()
+        for _ in range(40):
+            if len(finished) >= 2:
+                break
+            threading.Event().wait(0.02)
+        monkeypatch.setattr(inproc, "_poisoned_by_timeout", False)

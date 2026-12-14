@@ -217,3 +217,21 @@ print(cached("shared", 60, fetch), flush=True)
             if child.poll() is None:
                 child.kill()
             child.wait()
+
+
+def test_cached_forwards_custom_lock_timeout(monkeypatch, tmp_path):
+    import contextlib
+
+    import _cache
+
+    seen_timeouts = []
+
+    @contextlib.contextmanager
+    def fake_lock(path, timeout=5):
+        seen_timeouts.append(timeout)
+        yield
+
+    monkeypatch.setattr(_cache, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(_cache, "file_lock", fake_lock)
+    assert _cache.cached("slow:item", 60, lambda: {"ok": 1}, lock_timeout=15) == {"ok": 1}
+    assert seen_timeouts == [15]

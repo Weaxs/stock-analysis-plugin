@@ -154,6 +154,9 @@ def run_tool(
         return failure(f"Python command failed ({type(exc).__name__})", "process_failed")
 
 
+run_tool._stock_builtin_run_tool = True
+
+
 def utf8_stdio() -> None:
     """Force UTF-8 stdio. Windows defaults stdio to a legacy code page (cp1252)
     that cannot encode the Chinese text these tools emit — call at CLI entry."""

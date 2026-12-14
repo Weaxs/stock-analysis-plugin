@@ -201,7 +201,8 @@ def global_index(days, query):
     for item in response.json().get("CFTC_CR") or []:
         stamp = item["fileName"].removesuffix(".zip").rsplit("_", 3)[-3:]
         day = date(*map(int, stamp))
-        # Weekend files carry no index trades. shortcut: holidays are not skipped, add a calendar if they matter.
+        # Weekend files carry no index trades; keep US/EU weekdays because DTCC bundles
+        # North American CDX and European iTraxx in the same daily file (e.g. EU trades on US holidays).
         if day.weekday() < 5:
             listed.append((day, item["fullFilePath"]))
     if not listed:

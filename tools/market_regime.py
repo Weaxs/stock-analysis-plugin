@@ -10,7 +10,7 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from _subproc import run_tool as _run_tool
+from _inproc import run_tool_fast as _run_tool
 from _subproc import utf8_stdio
 from technical import bollinger_series, ma_series, macd_series, rsi_series
 

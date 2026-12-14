@@ -17,7 +17,8 @@ import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from _subproc import error_message, json_safe, run_tool, utf8_stdio
+from _inproc import run_tool_fast as run_tool
+from _subproc import error_message, json_safe, utf8_stdio
 from stock_data import detect_market
 from technical import (
     bollinger_series,
