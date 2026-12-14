@@ -34,6 +34,7 @@ export interface DashboardPoolOptions {
 export class PythonWorkerPool {
   private readonly idle: WorkerSlot[] = [];
   private readonly active = new Set<cp.ChildProcess>();
+  private fallbackActive = 0;
   private readonly maxIdle: number;
   private disposed = false;
 
@@ -68,12 +69,17 @@ export class PythonWorkerPool {
     return { proc, buffer: Buffer.alloc(0) };
   }
 
+  private trimIdle() {
+    const allowedIdle = Math.max(0, this.maxIdle - this.active.size - this.fallbackActive);
+    while (this.idle.length > allowedIdle) this.discard(this.idle.shift()!);
+  }
+
   private release(slot: WorkerSlot) {
     if (this.disposed || slot.proc.exitCode !== null || slot.proc.killed || !slot.proc.stdin?.writable) {
       this.discard(slot);
       return;
     }
-    if (this.idle.length >= this.maxIdle) {
+    if (this.idle.length + this.active.size + this.fallbackActive >= this.maxIdle) {
       this.discard(slot);
       return;
     }
@@ -89,7 +95,13 @@ export class PythonWorkerPool {
 
   async run(script: string, args: string[], timeoutMs?: number, signal?: AbortSignal): Promise<string> {
     if (!this.canPool(script, args)) {
-      return this.opts.fallback(script, args, timeoutMs, signal);
+      this.fallbackActive += 1;
+      this.trimIdle();
+      try {
+        return await this.opts.fallback(script, args, timeoutMs, signal);
+      } finally {
+        this.fallbackActive -= 1;
+      }
     }
     if (signal?.aborted) {
       return cliJson("", failureMessage({ name: "AbortError" }));

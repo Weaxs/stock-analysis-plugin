@@ -702,12 +702,28 @@ try {
       assert.equal(r2.mode, "ok2");
       assert.equal(r1.pid, r2.pid, "consecutive pooled calls reuse the same warm worker");
 
-      // 2. quotes and klines bypass the pool via fallback
-      const q = JSON.parse(await pool.run("stock_data.py", ["quotes", "600519"], 10_000));
-      const k = JSON.parse(await pool.run("stock_data.py", ["klines", "600519"], 10_000));
-      assert.equal(q.fallback, true);
-      assert.equal(k.fallback, true);
-      assert.deepEqual(fallbacks, ["stock_data.py:quotes", "stock_data.py:klines"]);
+      // 2. quotes and klines bypass the pool via fallback and evict idle workers to stay within maxIdle budget
+      const singleBudgetPool = new PythonWorkerPool({
+        pythonBin: () => resolvePython(repoRoot),
+        toolsDir: poolDir,
+        fallback: async (script, args) => {
+          fallbacks.push(`${script}:${args[0]}`);
+          return JSON.stringify({ fallback: true });
+        },
+        maxIdle: 1,
+      });
+      try {
+        const before = JSON.parse(await singleBudgetPool.run("probe.py", ["ok1"], 10_000));
+        const q = JSON.parse(await singleBudgetPool.run("stock_data.py", ["quotes", "600519"], 10_000));
+        const k = JSON.parse(await singleBudgetPool.run("stock_data.py", ["klines", "600519"], 10_000));
+        const after = JSON.parse(await singleBudgetPool.run("probe.py", ["ok2"], 10_000));
+        assert.equal(q.fallback, true);
+        assert.equal(k.fallback, true);
+        assert.notEqual(after.pid, before.pid, "fallback execution evicted the idle worker to stay within maxIdle=1");
+        assert.deepEqual(fallbacks, ["stock_data.py:quotes", "stock_data.py:klines"]);
+      } finally {
+        singleBudgetPool.dispose();
+      }
 
       // 3. Mid-flight timeout kills worker and next call recovers on a fresh PID
       const timedOut = JSON.parse(await pool.run("probe.py", ["sleep"], 150));
