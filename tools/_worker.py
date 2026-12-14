@@ -56,7 +56,9 @@ def _execute(script: str, argv: list[str]) -> dict:
         sys.argv = [str(TOOLS_DIR / script), *argv]
         sys.stdin = io.StringIO("")
         with contextlib.redirect_stdout(buf):
-            main_fn()
+            ret = main_fn()
+        if isinstance(ret, int) and not isinstance(ret, bool):
+            returncode = ret
     except SystemExit as exc:
         code = exc.code
         if code is None:
@@ -70,7 +72,9 @@ def _execute(script: str, argv: list[str]) -> dict:
     finally:
         sys.argv = old_argv
         sys.stdin = old_stdin
-    return {"returncode": returncode, "stdout": buf.getvalue()}
+    inproc = sys.modules.get("_inproc") or sys.modules.get("tools._inproc")
+    retire = bool(inproc and getattr(inproc, "is_poisoned", lambda: False)())
+    return {"returncode": returncode, "stdout": buf.getvalue(), "retire": retire}
 
 
 def main() -> None:

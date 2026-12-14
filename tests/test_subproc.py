@@ -411,12 +411,20 @@ def test_run_tool_fast_diverts_stdout_and_enforces_wall_timeout(monkeypatch, cap
         finished.append(1)
         return {"symbol": args.symbol, "price": 10.0}
 
+    monkeypatch.setattr(inproc, "_poisoned_by_timeout", False)
     monkeypatch.setattr(sd, "cmd_quote", slow_quote)
     try:
         assert inproc.run_tool_fast("stock_data.py", ["quote", "AAPL"], timeout=0.05) is None
+        assert inproc.is_poisoned() is True
         print('{"caller": "ok"}')
         after_timeout = capsys.readouterr()
         assert after_timeout.out.strip() == '{"caller": "ok"}'
+        # Once poisoned, subsequent calls fall back to killable run_tool instead of piling up in-process.
+        with patch("tools._inproc.run_tool", return_value={"fallback": True}) as mock_sub:
+            assert inproc.run_tool_fast("stock_data.py", ["quote", "AAPL"], timeout=0.05) == {"fallback": True}
+        mock_sub.assert_called_once()
+        # Reset poisoned state to verify preserve_errors timeout JSON directly.
+        monkeypatch.setattr(inproc, "_poisoned_by_timeout", False)
         err = inproc.run_tool_fast("stock_data.py", ["quote", "AAPL"], timeout=0.05, preserve_errors=True)
         assert err["error_code"] == "timeout"
     finally:
@@ -425,3 +433,4 @@ def test_run_tool_fast_diverts_stdout_and_enforces_wall_timeout(monkeypatch, cap
             if len(finished) >= 2:
                 break
             threading.Event().wait(0.02)
+        monkeypatch.setattr(inproc, "_poisoned_by_timeout", False)

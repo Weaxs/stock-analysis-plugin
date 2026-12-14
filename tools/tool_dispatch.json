@@ -477,7 +477,7 @@
       {
         "if_truthy": "symbol",
         "then": ["--symbol", { "pos": "symbol" }],
-        "else": ["--market", { "pos": "market", "default": "A" }]
+        "else": ["--market", { "pos": "market", "default": "A", "default_if_empty": true }]
       }
     ]
   },

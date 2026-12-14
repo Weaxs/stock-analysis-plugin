@@ -13,7 +13,9 @@ function expandTokens(tokens, p, inputPath, out) {
       continue;
     }
     if ("pos" in token) {
-      const value = p[token.pos] ?? token.default;
+      const raw = p[token.pos];
+      const useDefault = token.default_if_empty ? !raw : raw == null;
+      const value = useDefault && "default" in token ? token.default : raw;
       out.push(String(value));
       continue;
     }

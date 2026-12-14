@@ -414,10 +414,15 @@ def _run_slot(call, script: str, argv: list) -> str:
         result = json.loads(line)
         returncode = int(result["returncode"])
         stdout = str(result.get("stdout") or "")
+        retire = bool(result.get("retire"))
     except (ValueError, KeyError, TypeError):
         _WORKER_POOL.discard(proc)
         return json.dumps({"error": "Python command returned non-JSON output"})
-    _WORKER_POOL.release(proc, python, tools_dir)
+    if retire:
+        tools.terminate_tree(proc)
+        _WORKER_POOL.discard(proc)
+    else:
+        _WORKER_POOL.release(proc, python, tools_dir)
     return _format_cli_result(returncode, stdout)
 
 

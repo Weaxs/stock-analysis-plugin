@@ -198,19 +198,18 @@ _BAOSTOCK_LOCK = threading.Lock()
 
 
 def _kline_baostock(symbol: str, period: str, count: int) -> list:
-    import io
-
     import baostock as bs
     import pandas as pd
+    from _inproc import silence_thread_stdout
 
     freq_map = {"daily": "d", "weekly": "w", "monthly": "m"}
     end = _cn_now()
     start = end - timedelta(days=count * 7 if period == "weekly" else count * 31 if period == "monthly" else count * 2)
-    # baostock login/logout print status lines to stdout — silence them so the
-    # tool's JSON output on stdout stays clean for the calling host.
+    # baostock login/logout print status lines to stdout — silence only this thread's stdout
+    # so concurrent or timed-out calls never hijack another thread's JSON output stream.
     # One global baostock session per process: `klines` threads must not interleave login/query/logout.
     with _BAOSTOCK_LOCK:
-        with contextlib.redirect_stdout(io.StringIO()):
+        with silence_thread_stdout():
             bs.login()
         try:
             rs = bs.query_history_k_data_plus(
@@ -226,7 +225,7 @@ def _kline_baostock(symbol: str, period: str, count: int) -> list:
                 rows.append(rs.get_row_data())
             df = pd.DataFrame(rows, columns=rs.fields)
         finally:
-            with contextlib.redirect_stdout(io.StringIO()):
+            with silence_thread_stdout():
                 bs.logout()
     if df.empty:
         raise ValueError("baostock returned empty data")

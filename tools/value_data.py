@@ -533,7 +533,8 @@ def hk_stock_connect() -> set[str]:
     from concurrent.futures import ThreadPoolExecutor
 
     def fetch_sh():
-        rows = []
+        codes: list[str] = []
+        seen: set[str] = set()
         total = None
         page_size = 1000
         for page_no in range(1, 21):
@@ -558,12 +559,18 @@ def hk_stock_connect() -> set[str]:
                 raw_total = (payload.get("pageHelp") or {}).get("total")
                 if isinstance(raw_total, int) and not isinstance(raw_total, bool):
                     total = raw_total
-            rows.extend(page_rows)
-            if total is None or len(rows) >= total:
+            for row in page_rows:
+                raw_code = str(row.get("SECURITY_CODE", "")).strip()
+                norm = raw_code.zfill(5) if raw_code.isdigit() else raw_code
+                if not norm or norm in seen:
+                    raise ValueError("incomplete SSE Stock Connect list")
+                seen.add(norm)
+                codes.append(norm)
+            if total is None or len(codes) >= total:
                 break
-        if not rows or not isinstance(total, int) or len(rows) != total:
+        if not codes or not isinstance(total, int) or len(codes) != total:
             raise ValueError("incomplete SSE Stock Connect list")
-        return [str(row.get("SECURITY_CODE", "")).strip() for row in rows]
+        return codes
 
     def fetch_sz():
         sz = http_get(

@@ -83,7 +83,8 @@ def _expand_tokens(tokens: list, args: dict, input_path: str | None, out: list) 
         if "pos" in token:
             key = token["pos"]
             raw = args.get(key)
-            value = token["default"] if (raw is None and "default" in token) else args[key]
+            use_default = (not raw) if token.get("default_if_empty") else (raw is None)
+            value = token["default"] if (use_default and "default" in token) else args[key]
             out.append(value)
             continue
         if "opt_pos" in token:

@@ -693,13 +693,21 @@ def test_mcp_worker_pool_reuses_warm_worker_across_calls():
         "method": "tools/call",
         "params": {"name": "parse_stock_list", "arguments": {"text": ""}},
     }
-    got = _by_id(INIT, INITIALIZED, call1, call2, call3)
+    call4 = {
+        "jsonrpc": "2.0",
+        "id": 13,
+        "method": "tools/call",
+        "params": {"name": "get_market_capabilities", "arguments": {"market": ""}},
+    }
+    got = _by_id(INIT, INITIALIZED, call1, call2, call3, call4)
     assert got[10]["result"]["isError"] is False
     assert got[11]["result"]["isError"] is False
     assert got[12]["result"]["isError"] is False
+    assert got[13]["result"]["isError"] is False
     assert json.loads(got[10]["result"]["content"][0]["text"])["market"] == "A"
     assert json.loads(got[11]["result"]["content"][0]["text"])["market"] == "US"
     assert json.loads(got[12]["result"]["content"][0]["text"])["items"] == []
+    assert json.loads(got[13]["result"]["content"][0]["text"])["market"] == "A"
     # Verify in-process pool reuse directly
     pool = server._WorkerPool(max_idle=2)
     try:
@@ -736,6 +744,9 @@ def test_mcp_worker_pool_cancel_timeout_and_crash_recovery(tmp_path, monkeypatch
         "        time.sleep(60)\n"
         "    if sym == 'CRASH':\n"
         "        os._exit(2)\n"
+        "    if sym == 'RET1':\n"
+        "        print(json.dumps({'symbol': sym}))\n"
+        "        return 1\n"
         "    print(json.dumps({'symbol': sym, 'pid': os.getpid()}))\n",
         encoding="utf-8",
     )
@@ -757,6 +768,8 @@ def test_mcp_worker_pool_cancel_timeout_and_crash_recovery(tmp_path, monkeypatch
         ok = json.loads(server._run_slot(server._Call(), "stock_data.py", ["quote", "OK"]))
         assert ok["symbol"] == "OK"
         assert len(pool._idle) == 1
+        ret1 = json.loads(server._run_slot(server._Call(), "stock_data.py", ["quote", "RET1"]))
+        assert "exit 1" in ret1["error"]
 
         # 3. Cancel kills pooled worker + nested child and does not return it to idle
         pid_file.unlink(missing_ok=True)
@@ -767,10 +780,16 @@ def test_mcp_worker_pool_cancel_timeout_and_crash_recovery(tmp_path, monkeypatch
             daemon=True,
         )
         t.start()
+        pids: list[int] = []
         deadline = time.time() + 10
-        while not pid_file.exists() and time.time() < deadline:
+        while time.time() < deadline:
+            if pid_file.exists():
+                parts = pid_file.read_text().split()
+                if len(parts) == 2 and all(p.isdigit() for p in parts):
+                    pids = [int(v) for v in parts]
+                    break
             time.sleep(0.05)
-        pids = [int(v) for v in pid_file.read_text().split()]
+        assert len(pids) == 2
         call.cancel()
         t.join(10)
         assert not t.is_alive()

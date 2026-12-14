@@ -83,3 +83,29 @@ def test_stock_connect_paginates_multi_page_sse_list(monkeypatch):
     monkeypatch.setattr(requests, "get", fetch)
     assert value_data.hk_stock_connect() == {"00700", "09988", "03690"}
     assert seen_pages == [1, 2]
+
+
+def test_stock_connect_rejects_overlapping_sse_pages(monkeypatch):
+    pages = {
+        1: {
+            "actionErrors": [],
+            "pageHelp": {"total": 3},
+            "result": [{"SECURITY_CODE": "00700"}, {"SECURITY_CODE": "09988"}],
+        },
+        2: {"actionErrors": [], "pageHelp": {"total": 3}, "result": [{"SECURITY_CODE": "700"}]},
+    }
+
+    def fetch(url, params=None, **kwargs):
+        response = requests.Response()
+        response.status_code = 200
+        if "query.sse.com.cn" in url:
+            response._content = json.dumps(pages[params["pageHelp.pageNo"]]).encode()
+        else:
+            content = BytesIO()
+            pd.DataFrame({"证券代码": ["00700"]}).to_excel(content, index=False)
+            response._content = content.getvalue()
+        return response
+
+    monkeypatch.setattr(requests, "get", fetch)
+    with pytest.raises(ValueError, match="incomplete"):
+        value_data.hk_stock_connect()

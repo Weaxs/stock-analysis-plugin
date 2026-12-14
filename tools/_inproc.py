@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import io
 import json
 import os
 import subprocess
@@ -25,20 +26,27 @@ _INPROC_COMMANDS = frozenset(
 )
 
 _stdout_lock = threading.Lock()
-_diverted_tids: set[int] = set()
+_thread_stdout_targets: dict[int, Any] = {}
 _stdout_proxy = None
+_import_lock = threading.Lock()
 _parser_lock = threading.Lock()
 _cached_parser: argparse.ArgumentParser | None = None
+_poisoned_by_timeout = False
+
+
+def is_poisoned() -> bool:
+    """True when an in-process call timed out and left unfinished thread work behind."""
+    return _poisoned_by_timeout
 
 
 class _ThreadAwareStdout:
-    """Route stdout to stderr only for active in-process worker threads; leave caller threads untouched."""
+    """Route stdout per thread so background provider work never hijacks caller threads."""
 
     def __init__(self, wrapped):
         self._wrapped = wrapped
 
     def _target(self):
-        return sys.stderr if threading.get_ident() in _diverted_tids else self._wrapped
+        return _thread_stdout_targets.get(threading.get_ident(), self._wrapped)
 
     def write(self, data):
         return self._target().write(data)
@@ -51,33 +59,46 @@ class _ThreadAwareStdout:
 
 
 @contextlib.contextmanager
-def _divert_stdout_to_stderr():
-    """Thread-scoped stdout->stderr diversion so timed-out threads never hijack the caller's stdout."""
+def thread_redirect_stdout(target):
+    """Thread-scoped stdout redirect that supports nesting and never affects other threads."""
     global _stdout_proxy
     tid = threading.get_ident()
     with _stdout_lock:
-        if not _diverted_tids:
+        if not _thread_stdout_targets:
             _stdout_proxy = _ThreadAwareStdout(sys.stdout)
             sys.stdout = _stdout_proxy
-        _diverted_tids.add(tid)
+        prev = _thread_stdout_targets.get(tid)
+        _thread_stdout_targets[tid] = target
     try:
         yield
     finally:
         with _stdout_lock:
-            _diverted_tids.discard(tid)
-            if not _diverted_tids and _stdout_proxy is not None:
+            if prev is None:
+                _thread_stdout_targets.pop(tid, None)
+            else:
+                _thread_stdout_targets[tid] = prev
+            if not _thread_stdout_targets and _stdout_proxy is not None:
                 if sys.stdout is _stdout_proxy:
                     sys.stdout = _stdout_proxy._wrapped
                 _stdout_proxy = None
 
 
-def _load_stock_data():
-    mod = sys.modules.get("tools.stock_data") or sys.modules.get("stock_data")
-    if mod is not None:
-        return mod
-    import stock_data
+@contextlib.contextmanager
+def silence_thread_stdout():
+    """Drop stdout writes from the current thread only (safe under concurrent threads)."""
+    with thread_redirect_stdout(io.StringIO()):
+        yield
 
-    return stock_data
+
+def _load_stock_data():
+    with _import_lock:
+        for name in ("tools.stock_data", "stock_data"):
+            mod = sys.modules.get(name)
+            if mod is not None and hasattr(mod, "_build_parser"):
+                return mod
+        import stock_data
+
+        return stock_data
 
 
 def _get_parser(stock_data) -> argparse.ArgumentParser:
@@ -89,6 +110,7 @@ def _get_parser(stock_data) -> argparse.ArgumentParser:
 
 
 def _dispatch_stock_data(argv: list[str], timeout: float) -> Any:
+    global _poisoned_by_timeout
     stock_data = _load_stock_data()
     parsed = _get_parser(stock_data).parse_args(argv)
     handlers = {
@@ -105,7 +127,7 @@ def _dispatch_stock_data(argv: list[str], timeout: float) -> Any:
 
     def target() -> None:
         try:
-            with _divert_stdout_to_stderr(), socket_timeout(timeout):
+            with thread_redirect_stdout(sys.stderr), socket_timeout(timeout):
                 box.append(json_safe(handlers[parsed.command](parsed)))
         except BaseException as exc:
             err_box.append(exc)
@@ -114,6 +136,7 @@ def _dispatch_stock_data(argv: list[str], timeout: float) -> Any:
     worker.start()
     worker.join(timeout)
     if worker.is_alive():
+        _poisoned_by_timeout = True
         raise TimeoutError(f"Command timed out after {timeout}s")
     if err_box:
         raise err_box[0]
@@ -137,7 +160,8 @@ def run_tool_fast(
             script, str_args, timeout=timeout, parse_json=parse_json, preserve_errors=preserve_errors
         )
     if (
-        os.environ.get("STOCK_SUBPROC_ONLY") == "1"
+        _poisoned_by_timeout
+        or os.environ.get("STOCK_SUBPROC_ONLY") == "1"
         or script != "stock_data.py"
         or not str_args
         or str_args[0] not in _INPROC_COMMANDS

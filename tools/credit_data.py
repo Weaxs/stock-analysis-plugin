@@ -191,17 +191,6 @@ def dtcc_day(path, day):
     return global_day(list(csv.DictReader(io.StringIO(text))), day)
 
 
-def _is_global_cds_day(day: date) -> bool:
-    if day.weekday() >= 5:
-        return False
-    try:
-        from trading_calendar import is_trading_day
-
-        return bool(is_trading_day("US", day.isoformat()).get("is_trading_day", True))
-    except Exception:
-        return True
-
-
 def global_index(days, query):
     import requests
 
@@ -212,7 +201,9 @@ def global_index(days, query):
     for item in response.json().get("CFTC_CR") or []:
         stamp = item["fileName"].removesuffix(".zip").rsplit("_", 3)[-3:]
         day = date(*map(int, stamp))
-        if _is_global_cds_day(day):
+        # Weekend files carry no index trades; keep US/EU weekdays because DTCC bundles
+        # North American CDX and European iTraxx in the same daily file (e.g. EU trades on US holidays).
+        if day.weekday() < 5:
             listed.append((day, item["fullFilePath"]))
     if not listed:
         raise ValueError("DTCC listing has no daily files")
