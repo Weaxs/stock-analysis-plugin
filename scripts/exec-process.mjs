@@ -1,6 +1,6 @@
 import * as cp from "node:child_process";
 
-function terminateTree(child) {
+export function terminateTree(child) {
   if (!child.pid) return;
   if (process.platform === "win32") {
     cp.execFile("taskkill", ["/F", "/T", "/PID", String(child.pid)], { timeout: 10_000 }, () => {});
@@ -20,6 +20,11 @@ function failure(stdout, code, extra = {}) {
 // POSIX children run in their own session, so the host's terminal hangup no longer reaches them.
 const live = new Set();
 process.on("exit", () => { for (const child of live) terminateTree(child); });
+
+export function trackChild(child) {
+  live.add(child);
+  child.once("close", () => live.delete(child));
+}
 
 /** execFile-compatible stdout collection that also terminates nested CLI children.
  * @param {string} bin

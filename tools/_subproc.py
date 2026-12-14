@@ -198,6 +198,7 @@ def socket_timeout(seconds: float):
                             kwargs["timeout"] = min(_active_timeouts.values())
                     return original_send(session, request, **kwargs)
 
+                bounded_send._stock_orig_send = original_send
                 requests.sessions.Session.send = bounded_send
         _active_timeouts[token] = seconds
         socket.setdefaulttimeout(min(_active_timeouts.values()))
@@ -205,7 +206,7 @@ def socket_timeout(seconds: float):
         yield
     finally:
         with _timeout_lock:
-            del _active_timeouts[token]
+            _active_timeouts.pop(token, None)
             if _active_timeouts:
                 socket.setdefaulttimeout(min(_active_timeouts.values()))
             else:

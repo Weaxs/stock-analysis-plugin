@@ -1,6 +1,7 @@
 """Exercise real HTTP and overlapping guards without external providers."""
 
 import socket
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -9,6 +10,29 @@ import pytest
 import requests
 
 from tools._subproc import socket_timeout
+
+
+@pytest.fixture(autouse=True)
+def isolate_socket_timeout_state(monkeypatch):
+    """Ensure lingering daemon threads from earlier tests never leak socket_timeout guards into these assertions."""
+    prev_sock = socket.getdefaulttimeout()
+    prev_send = requests.sessions.Session.send
+    base_send = prev_send
+    while hasattr(base_send, "_stock_orig_send"):
+        base_send = base_send._stock_orig_send
+    for mod_name in ("tools._subproc", "_subproc"):
+        mod = sys.modules.get(mod_name)
+        if mod is not None:
+            with mod._timeout_lock:
+                monkeypatch.setattr(mod, "_active_timeouts", {})
+                monkeypatch.setattr(mod, "_original_socket_timeout", None)
+                monkeypatch.setattr(mod, "_original_send", None)
+    monkeypatch.setattr(requests.sessions.Session, "send", base_send)
+    socket.setdefaulttimeout(None)
+    try:
+        yield
+    finally:
+        socket.setdefaulttimeout(prev_sock)
 
 
 @pytest.fixture

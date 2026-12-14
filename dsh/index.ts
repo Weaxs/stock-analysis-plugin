@@ -13,6 +13,7 @@ import type {} from "@deepseek-ai/dsh-skill";
 import { resolvePython, venvPythonPath } from "../scripts/venv-python.mjs";
 import { registerStockTools } from "./discovery.js";
 import { registerDashboard } from "./dashboard.js";
+import { PythonWorkerPool } from "./worker-pool.js";
 
 // Indirected so tests can replace the executor without touching node:child_process.
 type Executor = (bin: string, argv: string[], timeoutMs?: number, signal?: AbortSignal) => Promise<string>;
@@ -147,7 +148,13 @@ export function apply(ctx: Context, config: {toolDiscovery?: boolean} = {}) {
     tools.push(tool);
   }
 
-  registerDashboard(ctx, runPy);
+  const dashboardPool = executor === __defaultExecutor
+    ? new PythonWorkerPool({ pythonBin, toolsDir, fallback: runPy })
+    : undefined;
+  const dashboardRunPy: typeof runPy = dashboardPool
+    ? (script, args, timeoutMs, signal) => dashboardPool.run(script, args, timeoutMs, signal)
+    : runPy;
+  registerDashboard(ctx, dashboardRunPy, () => dashboardPool?.dispose());
   registerSkills(ctx);
   return registerStockTools(ctx, tools, config.toolDiscovery !== false);
 }

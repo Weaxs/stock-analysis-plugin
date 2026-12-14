@@ -804,7 +804,7 @@ async function npmLatest(name: string, installedVersion: string, knownUpdate: st
   return null;
 }
 
-export function registerDashboard(ctx: Context, runPy: RunPy) {
+export function registerDashboard(ctx: Context, runPy: RunPy, onDispose?: () => void) {
   // Unit fixtures and headless profiles do not necessarily expose the Web carrier.
   if (typeof ctx.inject !== "function") return;
   const here = dirname(fileURLToPath(import.meta.url));
@@ -822,6 +822,7 @@ export function registerDashboard(ctx: Context, runPy: RunPy) {
       return () => {
         handler.dispose();
         disposeRoute();
+        onDispose?.();
       };
     });
   });

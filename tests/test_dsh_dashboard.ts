@@ -661,7 +661,84 @@ try {
   assert(clientSource.includes(`id: "${pkg.name}"`), "the scoped bundle registers under its package name");
   assert(clientSource.includes(`openBundle?.("${pkg.name}")`), "the update pill opens this bundle's plugin page, rewritten for the twin");
 
-  console.log("dsh dashboard: snapshot, warmer freshness, failures, watchlist, security, assets, and package manifest passed");
+  // ---------- persistent Python worker pool ----------
+  {
+    const { PythonWorkerPool } = await import("../dsh/worker-pool.js");
+    const { resolvePython } = await import("../scripts/venv-python.mjs");
+    const { copyFileSync, mkdirSync, writeFileSync } = await import("node:fs");
+    const poolDir = join(temp, "worker-pool-tools");
+    mkdirSync(poolDir, { recursive: true });
+    copyFileSync(join(repoRoot, "tools", "_worker.py"), join(poolDir, "_worker.py"));
+    copyFileSync(join(repoRoot, "tools", "_subproc.py"), join(poolDir, "_subproc.py"));
+    writeFileSync(join(poolDir, "cli_budgets.json"), "{}\n");
+    writeFileSync(
+      join(poolDir, "probe.py"),
+      [
+        "import json, os, sys, time",
+        "def main():",
+        "    mode = sys.argv[1]",
+        "    if mode == 'sleep':",
+        "        time.sleep(30)",
+        "    if mode == 'crash':",
+        "        os._exit(2)",
+        "    print(json.dumps({'mode': mode, 'pid': os.getpid()}))",
+      ].join("\n") + "\n",
+    );
+    const fallbacks: string[] = [];
+    const pool = new PythonWorkerPool({
+      pythonBin: () => resolvePython(repoRoot),
+      toolsDir: poolDir,
+      fallback: async (script, args) => {
+        fallbacks.push(`${script}:${args[0]}`);
+        return JSON.stringify({ fallback: true });
+      },
+      maxIdle: 2,
+    });
+    try {
+      // 1. Warm reuse: consecutive calls share the same worker PID
+      const r1 = JSON.parse(await pool.run("probe.py", ["ok1"], 10_000));
+      const r2 = JSON.parse(await pool.run("probe.py", ["ok2"], 10_000));
+      assert.equal(r1.mode, "ok1");
+      assert.equal(r2.mode, "ok2");
+      assert.equal(r1.pid, r2.pid, "consecutive pooled calls reuse the same warm worker");
+
+      // 2. quotes and klines bypass the pool via fallback
+      const q = JSON.parse(await pool.run("stock_data.py", ["quotes", "600519"], 10_000));
+      const k = JSON.parse(await pool.run("stock_data.py", ["klines", "600519"], 10_000));
+      assert.equal(q.fallback, true);
+      assert.equal(k.fallback, true);
+      assert.deepEqual(fallbacks, ["stock_data.py:quotes", "stock_data.py:klines"]);
+
+      // 3. Mid-flight timeout kills worker and next call recovers on a fresh PID
+      const timedOut = JSON.parse(await pool.run("probe.py", ["sleep"], 150));
+      assert.ok(typeof timedOut.error === "string");
+      const r3 = JSON.parse(await pool.run("probe.py", ["after_timeout"], 10_000));
+      assert.equal(r3.mode, "after_timeout");
+      assert.notEqual(r3.pid, r1.pid, "timed-out worker is discarded and replaced");
+
+      // 4. Mid-flight AbortSignal cancels and cleans up worker
+      const ac = new AbortController();
+      setTimeout(() => ac.abort(), 80);
+      const midAbort = JSON.parse(await pool.run("probe.py", ["sleep"], 10_000, ac.signal));
+      assert.ok(typeof midAbort.error === "string");
+
+      // 5. Worker crash (EOF/exit 2) recovers cleanly on next call
+      const crashed = JSON.parse(await pool.run("probe.py", ["crash"], 10_000));
+      assert.ok(typeof crashed.error === "string");
+      const r4 = JSON.parse(await pool.run("probe.py", ["after_crash"], 10_000));
+      assert.equal(r4.mode, "after_crash");
+
+      // 6. Pre-aborted signal rejects cleanly without spawning
+      const preAbort = new AbortController();
+      preAbort.abort();
+      const preRes = JSON.parse(await pool.run("probe.py", ["ok"], 10_000, preAbort.signal));
+      assert.ok(typeof preRes.error === "string");
+    } finally {
+      pool.dispose();
+    }
+  }
+
+  console.log("dsh dashboard: snapshot, warmer freshness, failures, watchlist, security, assets, worker pool, and package manifest passed");
 } finally {
   Date.now = realNow;
   rmSync(temp, { recursive: true, force: true });

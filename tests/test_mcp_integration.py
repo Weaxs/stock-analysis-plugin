@@ -801,3 +801,42 @@ def test_mcp_worker_pool_cancel_timeout_and_crash_recovery(tmp_path, monkeypatch
         assert all(not _alive(pid) for pid in pids)
     finally:
         pool.shutdown()
+
+
+def test_worker_execute_edge_cases_and_module_cleanup(tmp_path, monkeypatch):
+    import tools._worker as worker
+
+    monkeypatch.setattr(worker, "TOOLS_DIR", tmp_path)
+    monkeypatch.setattr(worker, "_MODULES", {})
+
+    # Unknown / traversal script rejected
+    assert worker._execute("../outside.py", [])["returncode"] == 1
+
+    # Script without main() fails cleanly
+    (tmp_path / "no_main.py").write_text("X = 1\n", encoding="utf-8")
+    assert worker._execute("no_main.py", [])["returncode"] == 1
+
+    # SystemExit variants: None -> 0, int -> int, str -> 1
+    (tmp_path / "exits.py").write_text(
+        "import sys\n"
+        "def main():\n"
+        "    mode = sys.argv[1]\n"
+        "    if mode == 'none': raise SystemExit(None)\n"
+        "    if mode == 'two': raise SystemExit(2)\n"
+        "    raise SystemExit('boom')\n",
+        encoding="utf-8",
+    )
+    assert worker._execute("exits.py", ["none"])["returncode"] == 0
+    assert worker._execute("exits.py", ["two"])["returncode"] == 2
+    assert worker._execute("exits.py", ["str"])["returncode"] == 1
+
+    # Failed exec_module does not poison sys.modules
+    (tmp_path / "broken_mod.py").write_text("raise RuntimeError('init failed')\n", encoding="utf-8")
+    assert worker._execute("broken_mod.py", [])["returncode"] == 1
+    assert "broken_mod" not in sys.modules
+    # Fixing the script lets a subsequent load succeed
+    (tmp_path / "broken_mod.py").write_text("def main(): print('ok')\n", encoding="utf-8")
+    res = worker._execute("broken_mod.py", [])
+    assert res["returncode"] == 0
+    assert res["stdout"].strip() == "ok"
+    sys.modules.pop("broken_mod", None)

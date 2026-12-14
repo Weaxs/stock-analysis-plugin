@@ -1,0 +1,354 @@
+"""Market breadth and summary statistics (A-share / HK / US) extracted from stock_data."""
+
+import math
+import re
+import sys
+from datetime import date
+
+from _subproc import error_message, socket_timeout
+
+
+def _sd():
+    mod = sys.modules.get("tools.stock_data") or sys.modules.get("stock_data")
+    if mod is None:
+        import stock_data as mod
+    return mod
+
+
+def _clist_symbol(market: str, code) -> str:
+    code = str(code)
+    if market == "HK":
+        if not re.fullmatch(r"[0-9]{1,5}", code) or not int(code):
+            raise ValueError("invalid HK equity symbol")
+        return f"{code.zfill(5)}.HK"
+    return _sd().normalize_us_symbol(code) if market == "US" else code
+
+
+def _clist_change(market: str, item: dict) -> float | None:
+    raw = item.get("f3")
+    change = _sd()._parse_float(raw)
+    if market == "HK" and raw != "-" and (change is None or not math.isfinite(change)):
+        raise ValueError("invalid Eastmoney HK change")
+    return change
+
+
+def _clist_change_at(market: str, rank: int, desc: bool = True):
+    _, rows = _sd()._em_clist(market, "f3", "f3", page=rank, size=1, desc=desc)
+    if market == "HK" and len(rows) != 1:
+        raise ValueError("Eastmoney HK change rank unavailable")
+    return _clist_change(market, rows[0]) if rows else None
+
+
+def _leading_count(market: str, total: int, desc: bool) -> int:
+    """Ranks with a strictly positive (desc) / negative (asc) change, by binary search over single-row pages."""
+    lo, hi = 0, total
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        change = _clist_change_at(market, mid, desc) or 0
+        if change > 0 if desc else change < 0:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
+def _movers(market: str, desc: bool) -> tuple:
+    total, rows = _sd()._em_clist(market, "f3", "f12,f14,f3", size=5, desc=desc)
+    if market == "HK" and (not total or len(rows) != min(5, total)):
+        raise ValueError("incomplete Eastmoney HK movers list")
+    movers = [
+        {"symbol": _clist_symbol(market, r.get("f12")), "name": r.get("f14"), "change_pct": _clist_change(market, r)}
+        for r in rows
+    ]
+    return total, movers if desc else movers[::-1]  # losers keep the old order: least negative first
+
+
+def _median_change(market: str, total: int, up: int, flat: int, counted: int):
+    """Median of the counted stocks; unchanged and unquoted rows rank between gainers and losers."""
+    if counted <= 0:
+        return None
+    k = (counted + 1) // 2
+    if up < k <= up + flat:
+        return 0.0
+    if not total:
+        return None
+    return _clist_change_at(market, k if k <= up else k + total - counted)
+
+
+_EM_LIMIT_POOL = {"ut": "7eea3edcaed734bea9cbfc24409ed989", "dpt": "wz.ztzt"}
+
+
+def _limit_samples(endpoint: str, sort: str, trade_date: str) -> list:
+    params = {**_EM_LIMIT_POOL, "Pageindex": 0, "pagesize": 5, "sort": sort, "date": trade_date}
+    body = _sd()._get_json(f"https://push2ex.eastmoney.com/{endpoint}", params)
+    data = _sd()._eastmoney_data(body, "limit samples")
+    if "data" not in body:
+        raise ValueError("Eastmoney limit samples unavailable")
+    pool = [] if data is None else data.get("pool")
+    reported_total = _sd()._parse_float(data.get("tc")) if data is not None else None
+    if pool is None and reported_total == 0:
+        pool = []
+    if not isinstance(pool, list) or (not pool and reported_total is not None and reported_total > 0):
+        raise ValueError("invalid Eastmoney limit samples")
+    return [
+        {
+            "symbol": p.get("c"),
+            "name": p.get("n"),
+            "change_pct": _sd()._sanitize(round(p["zdp"], 2) if isinstance(p.get("zdp"), (int, float)) else None),
+        }
+        for p in pool
+    ]
+
+
+def _breadth_trade_date(value) -> str | None:
+    # Eastmoney returns YYYYMMDD; LeGu embeds YYYY-MM-DD in display text.
+    dates = re.findall(r"(?<!\d)(?:\d{4}-\d{2}-\d{2}|\d{8})(?!\d)", str(value))
+    if len(dates) != 1:
+        return None
+    day = dates[0]
+    if len(day) == 8:
+        day = f"{day[:4]}-{day[4:6]}-{day[6:]}"
+    try:
+        return date.fromisoformat(day).isoformat()
+    except ValueError:
+        return None
+
+
+def _market_stats_a() -> dict:
+    """A-share breadth from eastmoney's 涨跌分布 (buckets ±11 are limit moves) — no per-stock rows."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    warnings = []
+
+    def optional(future, field, default):
+        try:
+            value = future.result() if future is not None else None
+            if value is not None:
+                return value
+        except Exception:
+            pass
+        warnings.append(f"{field} unavailable")
+        return default
+
+    turnover_secids = ["1.000001", "0.399001", "0.899050"]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        fenbu_f = pool.submit(_sd()._get_json, "https://push2ex.eastmoney.com/getTopicZDFenBu", _EM_LIMIT_POOL)
+        index_f = pool.submit(_sd()._em_ulist, turnover_secids, "f6")
+        gainers_f = pool.submit(_movers, "A", True)
+        losers_f = pool.submit(_movers, "A", False)
+        body = _sd()._eastmoney_data(fenbu_f.result(), "breadth distribution") or {}
+        buckets = {int(k): int(v) for item in body.get("fenbu") or [] for k, v in item.items()}
+        if not buckets:
+            raise ValueError("eastmoney breadth distribution unavailable")
+        index_rows = optional(index_f, "total_turnover", None)
+        gainers_total, gainers = optional(gainers_f, "top5_gainers", (0, []))
+        losers_total, losers = optional(losers_f, "top5_losers", (0, []))
+        total = gainers_total or losers_total
+
+    up = sum(v for k, v in buckets.items() if k > 0)
+    down = sum(v for k, v in buckets.items() if k < 0)
+    flat = buckets.get(0, 0)
+    trade_date = _breadth_trade_date(body.get("qdate"))
+    turnovers = (
+        [_sd()._parse_float(r.get("f6")) if isinstance(r, dict) else None for r in index_rows]
+        if isinstance(index_rows, list)
+        else []
+    )
+    complete_turnover = len(turnovers) == len(turnover_secids) and all(
+        value is not None and math.isfinite(value) for value in turnovers
+    )
+    if index_rows is not None and not complete_turnover:
+        warnings.append("total_turnover unavailable")
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        median_f = pool.submit(_median_change, "A", total, up, flat, up + down + flat)
+        zt_samples, dt_samples = [], []
+        if trade_date:
+            pool_date = trade_date.replace("-", "")
+            zt_f = pool.submit(_limit_samples, "getTopicZTPool", "fbt:asc", pool_date)
+            dt_f = pool.submit(_limit_samples, "getTopicDTPool", "fund:asc", pool_date)
+            zt_samples = optional(zt_f, "limit_up_samples", [])
+            dt_samples = optional(dt_f, "limit_down_samples", [])
+        else:
+            warnings.append("limit_up_samples and limit_down_samples unavailable: unknown trade date")
+        median_change = optional(median_f, "median_change_pct", None)
+
+    return {
+        "total_stocks": up + down + flat,
+        "up_count": up,
+        "down_count": down,
+        "flat_count": flat,
+        "limit_up_count": buckets.get(11, 0),
+        "limit_down_count": buckets.get(-11, 0),
+        "median_change_pct": median_change,
+        "total_turnover": round(sum(turnovers), 0) if complete_turnover else None,
+        "top5_gainers": gainers,
+        "top5_losers": losers,
+        "limit_up_samples": zt_samples,
+        "limit_down_samples": dt_samples,
+        "source": "eastmoney",
+        "trade_date": trade_date,
+        **({"warnings": warnings} if warnings else {}),
+    }
+
+
+def _market_stats_a_legu() -> dict:
+    """Legu (乐咕) A-share breadth as the eastmoney fallback (issue #115).
+
+    Provides up/down/flat and limit-up/down counts only; median, turnover and
+    per-stock mover/limit samples are eastmoney-only and stay null here."""
+    import akshare as ak
+
+    df = _sd()._akshare_retry(ak.stock_market_activity_legu)
+    if df is None or df.empty:
+        raise ValueError("legu market activity returned empty")
+    activity = {str(r["item"]).strip(): r["value"] for _, r in df.iterrows()}
+
+    def count(key):
+        v = _sd()._parse_float(activity.get(key))
+        return int(v) if v is not None else 0
+
+    up, down, flat = count("上涨"), count("下跌"), count("平盘")
+    if up + down + flat <= 0:
+        raise ValueError("legu market activity has no breadth counts")
+    return {
+        "total_stocks": up + down + flat,
+        "up_count": up,
+        "down_count": down,
+        "flat_count": flat,
+        "limit_up_count": count("涨停"),
+        "limit_down_count": count("跌停"),
+        "median_change_pct": None,
+        "total_turnover": None,
+        "top5_gainers": [],
+        "top5_losers": [],
+        "limit_up_samples": [],
+        "limit_down_samples": [],
+        "source": "legu",
+        "trade_date": _breadth_trade_date(activity.get("统计日期")),
+        "warnings": [
+            "LeGu breadth does not provide: median_change_pct, total_turnover, top5_gainers, top5_losers, "
+            "limit_up_samples, limit_down_samples"
+        ],
+    }
+
+
+def _market_stats_clist(market: str) -> dict:
+    """HK/US breadth: the up/down boundaries of the change-ranked list, found by binary search."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    total, gainers = _movers(market, True)
+    if not total:
+        raise ValueError(f"eastmoney {market} list unavailable")
+    # The two binary searches (~15 sequential requests each) and the loser list are independent.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        losers_f = pool.submit(_movers, market, False)
+        up_f, down_f = (pool.submit(_leading_count, market, total, rising) for rising in (True, False))
+        _, losers = losers_f.result()
+        up, down = up_f.result(), down_f.result()
+    flat = total - up - down
+    return {
+        "total_stocks": total,
+        "up_count": up,
+        "down_count": down,
+        "flat_count": flat,
+        "median_change_pct": _median_change(market, total, up, flat, total),
+        "top5_gainers": gainers,
+        "top5_losers": losers,
+        # No daily price limits; a turnover total would need every row.
+        **dict.fromkeys(("limit_up_count", "limit_down_count", "limit_up_samples", "limit_down_samples")),
+        "total_turnover": None,
+        "market": market,
+        "source": "eastmoney_rank",
+        "turnover_currency": "HKD" if market == "HK" else "USD",
+    }
+
+
+def _market_stats_tradingview_hk() -> dict:
+    """Fetch quoted HK breadth and movers with bounded, server-ranked requests."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def ranked(operation, size, offset=0, order="desc"):
+        payload = _sd()._tradingview_scan(
+            "hongkong",
+            {
+                "columns": ["name", "description", "change"],
+                "filter": [*_sd()._TV_HK_STOCK_FILTERS, {"left": "change", "operation": operation, "right": 0}],
+                "sort": {"sortBy": "change", "sortOrder": order},
+                "range": [offset, offset + size],
+            },
+        )
+        count, data = payload.get("totalCount"), payload.get("data")
+        if (
+            type(count) is not int
+            or count < 0
+            or not isinstance(data, list)
+            or len(data) != min(size, max(0, count - offset))
+        ):
+            raise ValueError("invalid TradingView HK market breadth response")
+        rows = []
+        for item in data:
+            code, name, change = item["d"]
+            if not isinstance(change, (int, float)) or not math.isfinite(change):
+                raise ValueError("invalid TradingView HK market breadth row")
+            rows.append({"symbol": _clist_symbol("HK", code), "name": name, "change_pct": round(change, 4)})
+        return count, rows
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        up_f = pool.submit(ranked, "greater", 5)
+        down_f = pool.submit(ranked, "less", 5, order="asc")
+        flat_f = pool.submit(ranked, "equal", 1)
+        up, gainers = up_f.result()
+        down, losers = down_f.result()
+        flat, _ = flat_f.result()
+    total = up + down + flat  # Only quotes with a reported percent change count.
+    if not total:
+        raise ValueError("TradingView HK market breadth unavailable")
+    mid = (total + 1) // 2
+    median = 0.0
+    if mid <= up:
+        _, rows = ranked("greater", 1, mid - 1)
+        median = rows[0]["change_pct"] if rows else None
+    elif mid > up + flat:
+        _, rows = ranked("less", 1, total - mid, order="asc")
+        median = rows[0]["change_pct"] if rows else None
+    return {
+        "total_stocks": total,
+        "up_count": up,
+        "down_count": down,
+        "flat_count": flat,
+        "median_change_pct": median,
+        "top5_gainers": gainers,
+        "top5_losers": losers[::-1],
+        **dict.fromkeys(
+            ("limit_up_count", "limit_down_count", "limit_up_samples", "limit_down_samples", "total_turnover")
+        ),
+        "market": "HK",
+        "source": "tradingview_rank",
+        "turnover_currency": "HKD",
+    }
+
+
+def cmd_market_stats(args):
+    market = getattr(args, "market", "A")
+    try:
+        with socket_timeout(25):
+            if market == "HK":
+                stats = _sd()._failover(
+                    [
+                        ("eastmoney", lambda: _sd()._market_stats_clist("HK")),
+                        ("tradingview", _sd()._market_stats_tradingview_hk),
+                    ],
+                    label="market_stats_hk",
+                )
+            elif market == "A":
+                stats = _sd()._failover(
+                    [("eastmoney", _sd()._market_stats_a), ("legu", _sd()._market_stats_a_legu)],
+                    label="market_stats_a",
+                )
+            else:
+                stats = _sd()._market_stats_clist(market)
+        # The mean needs every stock's change; the key stays for the JSON contract.
+        return _sd()._clean_row({"avg_change_pct": None, **stats})
+    except Exception as e:
+        return {"error": error_message(e)}
