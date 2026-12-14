@@ -207,10 +207,8 @@ def socket_timeout(seconds: float):
         yield
     finally:
         with _timeout_lock:
-            if active_map is not _active_timeouts or token not in active_map:
-                pass
-            else:
-                active_map.pop(token, None)
+            removed = active_map.pop(token, None)
+            if removed is not None and active_map is _active_timeouts:
                 if active_map:
                     socket.setdefaulttimeout(min(active_map.values()))
                 else:
