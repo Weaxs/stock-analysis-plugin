@@ -154,9 +154,14 @@ def test_volume_analysis_cli_analyze_and_missing_command(monkeypatch, capsys, se
     set_kline(make_records(RISING_20, [100.0] * 20))
     monkeypatch.setattr(sys, "argv", ["volume_analysis.py", "analyze", SYMBOL, "--period", "daily", "--count", "20"])
     volume_analysis.main()
-    out = json.loads(capsys.readouterr().out)
+
+    def reject_non_finite(token):
+        raise ValueError(f"non-finite JSON constant: {token}")
+
+    out = json.loads(capsys.readouterr().out, parse_constant=reject_non_finite)
     assert out["symbol"] == SYMBOL
     assert out["data_points"] == 20
+    assert out["vol_price_correlation"] is None
 
     monkeypatch.setattr(sys, "argv", ["volume_analysis.py"])
     with pytest.raises(SystemExit) as exc:

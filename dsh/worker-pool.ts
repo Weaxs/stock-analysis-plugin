@@ -8,6 +8,13 @@ import { terminateTree, trackChild } from "../scripts/exec-process.mjs";
 const UNPOOLED_SUBCOMMANDS = new Set(["quotes", "klines"]);
 const MAX_LINE_BYTES = 32 * 1024 * 1024;
 
+function setProcRef(proc: cp.ChildProcess, ref: boolean) {
+  const fn = ref ? "ref" : "unref";
+  proc[fn]?.();
+  (proc.stdin as unknown as { ref?: () => void; unref?: () => void } | null)?.[fn]?.();
+  (proc.stdout as unknown as { ref?: () => void; unref?: () => void } | null)?.[fn]?.();
+}
+
 interface WorkerSlot {
   proc: cp.ChildProcess;
   buffer: Buffer;
@@ -57,7 +64,7 @@ export class PythonWorkerPool {
     });
     trackChild(proc);
     proc.stdin?.on("error", () => { /* EPIPE handled by close/error settlement */ });
-    proc.unref();
+    setProcRef(proc, false);
     return { proc, buffer: Buffer.alloc(0) };
   }
 
@@ -70,7 +77,7 @@ export class PythonWorkerPool {
       this.discard(slot);
       return;
     }
-    slot.proc.unref();
+    setProcRef(slot.proc, false);
     this.idle.push(slot);
   }
 
@@ -89,7 +96,7 @@ export class PythonWorkerPool {
     }
     const slot = this.acquire();
     const { proc } = slot;
-    proc.ref();
+    setProcRef(proc, true);
     this.active.add(proc);
     const budget = timeoutMs ?? commandTimeout(join(this.opts.toolsDir, script), args);
 

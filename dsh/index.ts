@@ -148,13 +148,17 @@ export function apply(ctx: Context, config: {toolDiscovery?: boolean} = {}) {
     tools.push(tool);
   }
 
-  const dashboardPool = executor === __defaultExecutor
-    ? new PythonWorkerPool({ pythonBin, toolsDir, fallback: runPy })
+  const createDashboardRunner = executor === __defaultExecutor
+    ? () => {
+        const pool = new PythonWorkerPool({ pythonBin, toolsDir, fallback: runPy });
+        return {
+          runPy: (script: string, args: string[], timeoutMs?: number, signal?: AbortSignal) =>
+            pool.run(script, args, timeoutMs, signal),
+          dispose: () => pool.dispose(),
+        };
+      }
     : undefined;
-  const dashboardRunPy: typeof runPy = dashboardPool
-    ? (script, args, timeoutMs, signal) => dashboardPool.run(script, args, timeoutMs, signal)
-    : runPy;
-  registerDashboard(ctx, dashboardRunPy, () => dashboardPool?.dispose());
+  registerDashboard(ctx, runPy, createDashboardRunner);
   registerSkills(ctx);
   return registerStockTools(ctx, tools, config.toolDiscovery !== false);
 }

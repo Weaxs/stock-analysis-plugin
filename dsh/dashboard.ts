@@ -804,7 +804,11 @@ async function npmLatest(name: string, installedVersion: string, knownUpdate: st
   return null;
 }
 
-export function registerDashboard(ctx: Context, runPy: RunPy, onDispose?: () => void) {
+export function registerDashboard(
+  ctx: Context,
+  runPy: RunPy,
+  createRunner?: () => { runPy: RunPy; dispose: () => void },
+) {
   // Unit fixtures and headless profiles do not necessarily expose the Web carrier.
   if (typeof ctx.inject !== "function") return;
   const here = dirname(fileURLToPath(import.meta.url));
@@ -816,13 +820,14 @@ export function registerDashboard(ctx: Context, runPy: RunPy, onDispose?: () => 
   ctx.inject(["webServer"], nested => {
     const c = nested as WebServerContext;
     c.effect(() => {
-      // The warmer lives exactly as long as the route: no Web carrier, no background requests.
-      const handler = createDashboardHandler({ runPy, watchlistFile, webDir, warm: true, plugin });
+      // Fresh worker pool per webServer activation so Cordis service restarts do not reuse a disposed pool.
+      const runner = createRunner?.();
+      const handler = createDashboardHandler({ runPy: runner?.runPy ?? runPy, watchlistFile, webDir, warm: true, plugin });
       const disposeRoute = c.webServer.register({ kind: "prefix", path: DASHBOARD_BASE, handler });
       return () => {
         handler.dispose();
         disposeRoute();
-        onDispose?.();
+        runner?.dispose();
       };
     });
   });
