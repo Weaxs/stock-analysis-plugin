@@ -115,7 +115,7 @@ python3 scripts/gather.py <symbol>
 - 信号持久化在本地 JSONL（`$STOCK_SIGNAL_STORE` 或 `~/.stock-analysis/signals.jsonl`）；是否记录由宿主 Agent 决定，不阻塞报告输出。
 
 ## 注意事项
-- `get_kline` 的 A 股股票/ETF 数据为前复权，每条记录 `adjusted="qfq"`；显式指数 `sh000xxx` / `sz399xxx` 为原始点位，`adjusted="none"`。复权数据源全部失败时说明数据缺失，不用未复权价格补算指标或信号。
+- `get_kline` 的 `count` 必须是正整数，默认 60。A 股股票/ETF 数据为前复权，每条记录 `adjusted="qfq"`；显式指数 `sh000xxx` / `sz399xxx` 为原始点位，`adjusted="none"`。复权数据源全部失败时说明数据缺失，不用未复权价格补算指标或信号。
 - `get_quote` 的 PE 必须连同 `pe_basis` 解读；dynamic、trailing 与 unknown 不是同一口径，不能直接比较。
 - `get_financials` 的 Yahoo 顶层快照按 `snapshot_units` 解读：`roe/profit_margin/dividend_yield=ratio`，`debt_to_equity=percent`，例如 150 表示 150%，不是 150 倍。
 - `detect_market_regime` 用 `index.as_of` 核对实际日期并披露 `warnings`；`above_ma60=null` 表示历史不足，不能当作高于或低于 MA60。
@@ -151,7 +151,7 @@ get_shareholder_structure 的 northbound 优先使用沪深官方季度总量；
 
 实际披露股票持仓可用 get_etf_details(include_full_holdings=true) 获取半年度/年度表；按 as_of 解释，数量为股、市值为人民币元。默认不取大量明细；不是实时全资产组合，不与 PCF 对价数量混同。
 
-信号价格使用原始报价口径，自动记录的默认 `record_date` 与 `price_date` 均按标的市场时区确定（显式 `date` 不变），并保存原始 `price_as_of`；`price_date` 晚于 `record_date` 时拒绝记录与结算。多头 target 必须高于 entry、stop 必须低于 entry，空头相反，否则拒绝记录。开盘先触 stop 按 open 结算，先触 target 按 target 保守结算；日内顺序未知的双触发仍 stop 优先。复权 K 线需有该报价日的可核实 adjustment_factor，才能换算入场/目标/止损及收益；缺失时 skipped_price_basis 并保持未结算，不得猜测拆股或除权比例，重复日期返回 skipped_no_data。记录日无 K 线时仅在前后因子一致（或已有明确报价日）时使用最近锚点；旧信号缺少报价时点且记录日因子发生变化时必须保持未结算。evaluate_signals 返回 complete/deferred/warnings；预算耗尽时已完成结果保存，未处理记录下次重试。当前仅日线 Tushare、Alpha Vantage 提供可验证换算系数，其余复权来源可能跳过结算。
+信号价格使用原始报价口径，自动记录的默认 `record_date` 与 `price_date` 均按标的市场时区确定（显式 `date` 不变），并保存原始 `price_as_of`；`price_date` 晚于 `record_date` 时拒绝记录与结算。多头 target 必须高于 entry、stop 必须低于 entry，空头相反，否则拒绝记录。开盘先触 stop 按 open 结算，先触 target 按 target 保守结算；日内顺序未知的双触发仍 stop 优先。复权 K 线需有该报价日的可核实 adjustment_factor，才能换算入场/目标/止损及收益；缺失时 skipped_price_basis 并保持未结算，不得猜测拆股或除权比例，重复日期、最高价低于最低价或开收盘价超出高低区间时返回 skipped_no_data。记录日无 K 线时仅在前后因子一致（或已有明确报价日）时使用最近锚点；旧信号缺少报价时点且记录日因子发生变化时必须保持未结算。到期持平（timeout_flat）计入已结算总数，不计为盈利或亏损。evaluate_signals 返回 complete/deferred/warnings；预算耗尽时已完成结果保存，未处理记录下次重试。当前仅日线 Tushare、Alpha Vantage 提供可验证换算系数，其余复权来源可能跳过结算。
 
 用户说“我的自选股”且未提供代码时，先调用 get_watchlist 读取 dsh 侧栏列表，再把 symbols 传给 run_watchlist_analysis 或 build_watchlist_context；空列表要如实说明，不自行补股票池。
 

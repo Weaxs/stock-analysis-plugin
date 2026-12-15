@@ -159,7 +159,6 @@ def _review_report_once(client, model, case, report, *, request_context=None, to
     """Review all final claims in a fresh model context, separate from the author."""
     response = client.chat.completions.create(
         model=model,
-        timeout=120,
         tools=[
             {
                 "type": "function",
@@ -191,6 +190,7 @@ def _review_report_once(client, model, case, report, *, request_context=None, to
                     "核对整份报告所有数字和自然语言结论，包括core_conclusion、intelligence、battle_plan、"
                     "risk_warning及data_quality.limitations。引用列表正确不能替正文背书。"
                     "报告的事实数值、时间、单位与来源必须由源数据支持；不得偷换期间或小数/百分数。"
+                    "行情仅覆盖至报价的data_as_of。即使注明过期，明示或暗示行情已覆盖到更晚的分析日也属于事实错误。"
                     "request_context提供原始任务与方法，tool_calls提供实际请求参数和结果。可据此核实调用次数、"
                     "请求参数和要求；请求期间不证明数据覆盖期间，指定文件路径不证明文件存在或有回测结果。"
                     "工具能力/方法说明不是已经取得的数据，不得据此填造来源和数值。"

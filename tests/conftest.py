@@ -133,3 +133,15 @@ def no_sec_throttle(monkeypatch):
 
     for module in (sec_edgar, importlib.import_module("sec_edgar")):
         monkeypatch.setattr(module, "SEC_MIN_INTERVAL", 0)
+
+
+@pytest.fixture
+def offline_kline_symbol(tmp_path, monkeypatch):
+    """JP has only one K-line provider, stubbed for CLI and MCP subprocesses."""
+    (tmp_path / "yfinance.py").write_text(
+        "import pandas as pd\ndef download(*args, **kwargs):\n    return pd.DataFrame({'Close': range(1, 61)})\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("STOCK_CACHE_DIR", str(tmp_path / "cache"))
+    return "7203.T"

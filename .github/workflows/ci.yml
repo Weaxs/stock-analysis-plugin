@@ -252,7 +252,7 @@ jobs:
           # Live-provider waits must not serialize fixed-evidence report evaluation.
           pytest tests/e2e/test_hermes_llm.py -m integration_llm -v --capture=tee-sys &
           hermes_pid=$!
-          pytest tests/e2e/test_analysis_quality.py -m integration_llm -v --capture=tee-sys &
+          pytest tests/e2e/test_analysis_quality.py -m integration_llm -n 5 -v --durations=0 &
           quality_pid=$!
           llm_failed=0
           wait "$hermes_pid" || llm_failed=1

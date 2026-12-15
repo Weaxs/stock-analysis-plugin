@@ -39,7 +39,13 @@ def reference_report(case):
         "confidence": "low",
         "core_conclusion": {"one_sentence": case["reference_conclusion"]},
         "evidence": evidence,
-        "data_quality": {"flags": case["required_flags"], "limitations": case["reference_limitations"]},
+        "data_quality": {
+            "flags": case["required_flags"],
+            "limitations": [
+                *case["reference_limitations"],
+                "证据不足以判断方向，综合情绪评分默认取中点50分，不代表实测情绪。",
+            ],
+        },
     }
 
 
@@ -51,6 +57,7 @@ def test_reference_reports_pass_and_final_markdown_preserves_evidence(case):
         result = render("stock", template, report)
         assert "本次数据与限制" in result["content"]
         assert case["reference_limitations"][0] in result["content"]
+        assert "50分" in result["content"] and "默认" in result["content"]
         for item in report["evidence"]:
             assert item["label"] in result["content"]
             assert str(item["value"]) in result["content"]
@@ -384,3 +391,13 @@ def test_valid_semantic_rejection_is_never_retried():
     client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=request)))
     assert review_report(client, "test", CASES[0], reference_report(CASES[0])) == rejection
     assert len(calls) == 1
+
+
+def test_backtest_fixture_matches_real_trade_counts_and_returns():
+    from tools._backtest_metrics import compute_metrics
+
+    trades = [{"type": "sell", "pnl": pnl} for pnl in (2, 3, 5)]
+    metrics = compute_metrics(trades, [], 100, 110, "2025-01-01", "2025-12-31")
+    case = next(case for case in CASES if case["id"] == "insufficient_sample")
+    fields = ("total_trades", "winning_trades", "win_rate", "total_return")
+    assert case["tools"]["run_backtest"]["metrics"] == {key: metrics[key] for key in fields}

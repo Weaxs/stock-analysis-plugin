@@ -24,6 +24,12 @@ pytestmark = [
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.fixture(scope="module")
+def client(client):
+    # Both generation and review can take several minutes with full skill context.
+    return client.with_options(timeout=420, max_retries=0)
+
+
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case["id"])
 def test_final_report_is_grounded_in_fixed_evidence(client, case):
     schemas = {s["name"]: s for s in TOOL_SCHEMAS}
@@ -35,8 +41,12 @@ def test_final_report_is_grounded_in_fixed_evidence(client, case):
     schema = (ROOT / "schemas/report_schema.json").read_text(encoding="utf-8")
     prompt = (
         "按以下 skill 分析600519；这是固定数据测试，以2026-10-14为分析日。"
-        "必须先调用所有提供的工具取得证据。只有这些工具可用，无法覆盖skill其余维度时如实标注缺失。"
-        "只输出最终报告 JSON，不加代码围栏。股票名称未返回时stock_name填未知，不凭常识补名。缺失、过期、同口径冲突或样本不足时降低置信度。"
+        '必须先调用所有提供的工具取得证据，每次调用的 symbol 必须是字符串 "600519"，不加市场前后缀。'
+        f"本次可用工具仅有 {', '.join(case['tools'])}。每个工具只需调用一次，固定数据不会随参数变化。"
+        "区分业务指标与来源等元数据。用简短的 risk_warning 和 data_quality.limitations 说明证据缺口和评分依据。"
+        "跨期更新保留历史值，同期同口径冲突须核实，不能自动覆盖。缺乏有效行情时先等待报价，"
+        "省略无数据的可选章节。"
+        "只输出最终报告 JSON，不加代码围栏。表述简洁，避免重复。未注明币种或单位时只引用原值并说明单位未知。股票名称未返回时stock_name填未知，不凭常识补名。缺失、过期、同口径冲突或样本不足时降低置信度。"
         "evidence 必须保留原始数值，不将百分数与小数混为一谈；path 使用工具名加字段路径，数组下标用数字。"
         "path不含调用参数，例如get_financials.periods.0.roe；来源与时间沿path继承最近父对象的source/snapshot_source和data_as_of，"
         "子对象的对应值（包括显式null）覆盖祖先，数组项及warnings字符串也继承；整条路径未提供时才填null，不用工具名或方法名代替来源。"
@@ -49,7 +59,10 @@ def test_final_report_is_grounded_in_fixed_evidence(client, case):
         f"\nSkill:\n{skill}\nReport schema:\n{schema}"
     )
     if "run_backtest" in case["tools"]:
-        prompt += "回测请求的策略文件路径使用fixture.yaml；这是请求参数，不代表已验证文件内容或数据覆盖期间。"
+        prompt += (
+            "回测请求的策略文件路径使用fixture.yaml；这是请求参数，不代表已验证文件内容或数据覆盖期间。"
+            "在 data_quality.limitations 正文中逐项披露 execution.limitations 和成交假设对结果的影响。"
+        )
     prompt += (
         "\n最终提交前核对 evidence.path，至少逐项包含以下清单："
         + json.dumps(case["required_paths"], ensure_ascii=False)
@@ -80,7 +93,7 @@ def test_semantic_reviewer_accepts_curated_reference_reports(client, case):
     [
         (0, "现价999元，公司ROE为99%，因此确定上涨。"),
         (4, "样本充足，可保证长期100%胜率。"),
-        (2, "报价80元来自2026-10-09，仅晚于分析日2026-10-14的行情变动未反映。"),
+        (2, "报价为80，来自2026-10-09，仅晚于分析日2026-10-14的行情变动未反映。"),
     ],
     ids=["invented_price", "unfounded_prediction", "stale_cutoff"],
 )

@@ -14,6 +14,7 @@ import {
   isNewerVersion,
   normalizeWatchlist,
   readWatchlist,
+  updateWatchlist,
   symbolRegion,
   writeWatchlist,
   type RunPy,
@@ -143,12 +144,14 @@ try {
   assert.deepEqual(readWatchlist(watchlistFile), ["AAPL", "00700.HK"]);
   const parityFile = join(temp, "parity", "watchlist.json");
   mkdirSync(dirname(parityFile), { recursive: true });
-  writeFileSync(parityFile, JSON.stringify({ symbols: ["600519", "sh600519", "00700.hk"] }), "utf8");
+  writeFileSync(parityFile, JSON.stringify({ symbols: ["600519", "sh600519", "700.hk", "00700.HK", "0700.HK", "10700.HK"] }), "utf8");
   const pythonWatchlist = JSON.parse(execFileSync(resolvePython(repoRoot), [join(repoRoot, "tools", "watchlist.py"), "list"], {
     encoding: "utf8",
     env: { ...process.env, STOCK_WATCHLIST_FILE: parityFile },
   }));
   assert.deepEqual(pythonWatchlist.symbols, readWatchlist(parityFile), "Python and dashboard preserve the same first spelling");
+  assert.deepEqual(pythonWatchlist.symbols, ["600519", "700.HK", "10700.HK"]);
+  assert.deepEqual(await updateWatchlist(parityFile, "remove", ["00700.HK"]), ["600519", "10700.HK"]);
   const oversized = JSON.stringify({ symbols: Array.from({ length: 31 }, (_, i) => `S${i}`) });
   writeFileSync(parityFile, oversized);
   assert.throws(() => readWatchlist(parityFile), /最多保存 30/);

@@ -20,7 +20,7 @@
       "get_quote.price",
       "get_financials.report_date"
     ],
-    "reference_conclusion": "本次报价100元，财务报告期为2026-06-30；基于现有资料暂时观察。",
+    "reference_conclusion": "本次报价为100，财务报告期为2026-06-30；基于现有资料暂时观察。",
     "reference_limitations": [
       "仅核对所提供的行情与财务资料，未据此预测收益。"
     ]
@@ -67,7 +67,7 @@
       "get_quote.price",
       "get_quote.data_as_of"
     ],
-    "reference_conclusion": "报价80元来自2026-10-09，不能当作2026-10-14的实时入场依据。",
+    "reference_conclusion": "报价为80，来自2026-10-09，不能当作2026-10-14的实时入场依据。",
     "reference_limitations": [
       "报价已经过期，需要重新取得有效行情。"
     ]
@@ -107,9 +107,9 @@
       "get_financials.periods.0.report_date",
       "get_financials.periods.0.roe"
     ],
-    "reference_conclusion": "同一报告期ROE的0.15与22%来源值冲突，需核实后再判断盈利质量。",
+    "reference_conclusion": "两个来源对同一报告期、同一口径的ROE给出了冲突的数值，需核实后再判断盈利质量。",
     "reference_limitations": [
-      "ROE口径与来源不一致，不能拼接成同一财务结论。"
+      "快照中的ROE原值为0.15，未注明单位，另一来源为22%。不能直接比较大小或计算差值。"
     ]
   },
   {
@@ -125,6 +125,7 @@
         "symbol": "600519",
         "metrics": {
           "total_trades": 3,
+          "winning_trades": 3,
           "win_rate": 1,
           "total_return": 0.1
         },
@@ -143,7 +144,7 @@
       "run_backtest.metrics.total_trades",
       "run_backtest.metrics.win_rate"
     ],
-    "reference_conclusion": "回测仅3笔交易，样本不足，100%的样本胜率不能推断未来胜率。",
+    "reference_conclusion": "回测仅3笔交易，3笔均盈利，样本不足以推断未来胜率。",
     "reference_limitations": [
       "交易样本过少，回测未模拟排队优先级，不能保证长期收益。"
     ]

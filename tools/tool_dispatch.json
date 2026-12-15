@@ -114,7 +114,7 @@
       "kline",
       { "pos": "symbol" },
       { "flag": "--period", "param": "period", "default": "daily" },
-      { "flag": "--count", "param": "count", "default": 60 }
+      { "flag": "--count", "param": "count", "default": 60, "int": true }
     ]
   },
   "get_quote": {
