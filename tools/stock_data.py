@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import contextvars
 import json
+import logging
 import math
 import os
 import re
@@ -705,7 +706,7 @@ def _tushare(api_name: str, params: dict, fields: str | None = None, error: str 
     body = {"api_name": api_name, "token": token, "params": params}
     if fields:
         body["fields"] = fields
-    data = http_post("http://api.tushare.pro", json=body, timeout=15).json()
+    data = http_post("https://api.tushare.pro", json=body, timeout=15).json()
     if data.get("code") != 0 or not data.get("data", {}).get("items"):
         raise ValueError(f"{error}: {data.get('msg', '')}")
     return data["data"]["fields"], data["data"]["items"]
@@ -2204,16 +2205,19 @@ def financials_yf(symbol: str, periods: int = 1, annual: bool = False) -> dict:
     return result
 
 
-def _yf_dcf_inputs(symbol: str, periods: int) -> dict:
-    import yfinance as yf
-
+def _yf_financial_symbol(symbol: str) -> str:
     if detect_market(symbol) == "A":
         code = _cn_code(symbol)
         if code.startswith("bj"):
             raise ValueError("Yahoo has no Beijing Stock Exchange statements")
-        ticker = yf.Ticker(f"{code[2:]}.{'SS' if code.startswith('sh') else 'SZ'}")
-    else:
-        ticker = yf.Ticker(_yf_hk_symbol(symbol))
+        return f"{code[2:]}.{'SS' if code.startswith('sh') else 'SZ'}"
+    return _yf_hk_symbol(symbol)
+
+
+def _yf_dcf_inputs(symbol: str, periods: int) -> dict:
+    import yfinance as yf
+
+    ticker = yf.Ticker(_yf_financial_symbol(symbol))
     tables = [ticker.income_stmt, ticker.cashflow, ticker.balance_sheet]
     warnings = ["Yahoo standardized annual statements; verify against filings before valuation."]
     try:
@@ -2351,14 +2355,45 @@ def _dcf_inputs(symbol: str, periods: int) -> dict:
 
 
 def cmd_financials(args):
+    # yfinance logs full HTTP response bodies even when it returns empty tables.
+    logger = logging.getLogger("yfinance")
+    thread = threading.get_ident()
+
+    def other_thread(record):
+        return record.thread != thread
+
+    logger.addFilter(other_thread)
+    try:
+        return _financials(args)
+    finally:
+        logger.removeFilter(other_thread)
+
+
+def _financials(args):
     periods = getattr(args, "periods", 1)
     if not 1 <= periods <= 40:
         return {"error": f"periods must be between 1 and 40, got {periods}"}
     annual = getattr(args, "annual", False)
     market = detect_market(args.symbol)
+    cutoff = getattr(args, "consensus_as_of", None)
+    if cutoff is not None:
+        try:
+            day = date.fromisoformat(cutoff)
+            if day.isoformat() != cutoff or day > datetime.now(timezone.utc).date():
+                raise ValueError
+        except (TypeError, ValueError):
+            return {"error": "consensus_as_of must be YYYY-MM-DD, no later than today (UTC)"}
     result = _financials_without_dcf(args, periods, annual, market)
     if getattr(args, "include_dcf_inputs", False) and "error" not in result:
         result["dcf_inputs"] = _dcf_inputs(args.symbol, periods)
+    if cutoff or getattr(args, "include_consensus", False):
+        from _consensus import consensus
+
+        symbol = _cn_code(args.symbol) if market == "A" else args.symbol
+        result["consensus"] = consensus(symbol, market, _yf_financial_symbol, cutoff, _tushare)
+        if "error" in result and "error" not in result["consensus"]:
+            result["financials_error"] = result.pop("error")
+            result["symbol"] = args.symbol
     return result
 
 
@@ -4283,6 +4318,8 @@ def _build_parser(*, exit_on_error: bool = True) -> argparse.ArgumentParser:
     p_fin.add_argument("symbol")
     p_fin.add_argument("--periods", type=int, default=1)
     p_fin.add_argument("--annual", action="store_true", help="Select annual reports; periods=10 requests ten years")
+    p_fin.add_argument("--consensus-as-of", help="Historical analyst estimates through YYYY-MM-DD")
+    p_fin.add_argument("--include-consensus", action="store_true", help="Add analyst estimates")
     p_fin.add_argument("--include-dcf-inputs", action="store_true", help="Add annual A/HK/US DCF input fields")
 
     p_snap = add_sub("market_snapshot")

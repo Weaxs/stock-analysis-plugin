@@ -238,3 +238,16 @@ if __name__ == "__main__":
 
     r = subprocess.run([sys.executable, "-m", "pytest", __file__, "-q"], cwd=os.path.dirname(os.path.dirname(__file__)))
     sys.exit(r.returncode)
+
+
+def test_fiscal_service_shows_key_readiness_without_claiming_access(monkeypatch):
+    def fiscal():
+        return next(s for s in diagnostics.diagnose("US")["services"] if s["name"] == "fiscal_ai")
+
+    monkeypatch.delenv("FISCAL_API_KEY", raising=False)
+    assert not fiscal()["available"] and "FISCAL_API_KEY" in fiscal()["reason"]
+    monkeypatch.setenv("FISCAL_API_KEY", "private-fixture-key")
+    service = fiscal()
+    assert service["available"] and service["reachable"] is None
+    assert "subscription" in service["note"].lower()
+    assert "private-fixture-key" not in str(service)

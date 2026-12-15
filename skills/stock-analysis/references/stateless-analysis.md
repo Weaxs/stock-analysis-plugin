@@ -11,6 +11,13 @@
 
 ## 公告财报比较：analyze_disclosure_changes
 
+财务质量检查时传 `financial_quality=true`。先核实前后为同一企业相邻且等长的可比期间，每项 metric 的 unit 写明币种和金额单位，basis 统一标明期间类型、会计口径和合并范围。保留原始 source，缺失或口径不符的指标返回 null。使用以下指标名：
+
+- `cash_conversion` = operating_cash_flow / net_income，仅净利润为正时计算。
+- `accruals_to_avg_assets` = (net_income − operating_cash_flow) / 两期 total_assets 均值。使用合并净利润，避免混用归母口径。
+- `receivables_growth_minus_revenue_pp` = accounts_receivable 增速减 revenue 增速，单位为百分点，两项基期均需为正。结合账期和季节性解释。
+- `cash_to_debt_due_12m` = unrestricted_cash / debt_due_12m，分母为未来十二个月到期的有息债务本金，须为正。不可拿货币资金和总债务代填。结合 [支付时间表](mehrling.md) 核对期内缺口。以上比值均为小数，指标异常只提示进一步核查。
+
 传 `previous/current`，每项 `{text, source, period, metrics}`；正文上限200000字符，metrics 形状同上（可为空），`max_changes` 默认30、上限100。
 
 先查询原始公告；HTML/PDF 可用 extract_article，默认3000字符。用于披露比较时按所需正文设置 max_chars（上限200000）并检查 truncated；truncated=true 不能当作全文。无文本层的 PDF 仍需宿主 OCR 或用户提供，MUST NOT 把标题、链接或搜索摘要冒充全文。缺少正文时仍可分析已核实的财务指标，但不要调用要求正文的比较工具。
@@ -54,6 +61,8 @@ lot_size 来自用户或可核实交易规则，尤其港股不能统一猜100�
 A/港/美股可先调用 `get_financials(symbol, annual=true, periods=5, include_dcf_inputs=true)` 取年度收入、营业利润、税、现金流、资本开支、现金、债务、少数股东权益和股本。美股优先 SEC companyfacts，A 股和港股配置 `LIXINGER_TOKEN` 时优先理杏仁；主源缺失字段按同财年同币种用 Yahoo 补齐（租赁口径不同，不跨源补），并在 `field_sources` 标注。A 股 `operating_income` 是营业利润（含投资收益和公允价值变动），不等于 EBIT，用作经营利润率前需剔除。仍缺的字段列在 `missing_fields` 且为 null，MUST 向用户索取或另行核实，不能补默认值。`total_debt` 不含租赁；租赁负债在 `lease_liabilities`，是否计入 `debt` 由调用方明确。传给 `calculate_dcf_valuation` 时 `minority_interest` 对应 `minority_interests`，`total_debt`（加上选定的租赁）对应 `debt`。
 
 必需 `currency,units,base_revenue,revenue_growth,operating_margin,tax_rate,sales_to_capital,wacc,terminal_growth,terminal_wacc,terminal_roic,diluted_shares`。逐年数组长度相同且为1..10年；比例均为小数。可选 `cash,debt,minority_interests,nonoperating_assets,other_claims,current_price`。所有金额和股数口径一致。
+
+反向估值传 `reverse=true` 和同币种正数 `current_price`。保留原正向估值，另返回 `reverse_dcf`。固定预测年数、各年利润率、税率、资本效率、折现率及终值假设，求能解释现价的恒定年营收增速。growth_rates 为小数，范围沿用正向模型的 −99% 到 1000%。仅在 unique 时报告单一数值。multiple 列出所有通过回算的解，no_solution 表示区间内未找到可验证解，indeterminate 表示无法从价格识别增速。数值求根可能无法区分极接近的解。不得把隐含增速当作一致预期。
 
 工具按达摩达兰 FCFF 口径计算：税后营业利润减去收入增量/销售资本比得到FCFF，终值再投资率为 `terminal_growth/terminal_roic`。输出企业价值、股权价值、每股价值、终值占比和 3x3 终值 WACC/增长敏感性。它不估计 WACC、ERP、国家风险、β或行业销售资本比，也不处理期权、租赁、金融企业和失败概率。结果是假设驱动估值，MUST NOT 当作买卖信号。
 
@@ -101,7 +110,25 @@ positions 每项含 symbol、weight，总和为 1。直持不填 holdings，基�
 
 ### 盈利预期变化 analyze_earnings_revisions（revisions）
 
-传同一标的 period、currency 和 previous、current 两份 {date,eps,price}。两份快照可附 symbol，若都提供必须指向同一证券。使用同财年的历史预测快照，核对机构样本和拆股口径，禁止用已实现利润替代预测。先固定旧市盈率更新 EPS，再按新 EPS 更新市盈率，两个 contribution 相加为价格收益。旧 EPS 非正时不算增长率，任一期非正时不拆估值。
+查询市场预期先用 `get_financials(symbol, include_consensus=true)`。按 consensus.estimates 中的 source、period、metric 分列 mean、count、currency、basis 和 as_of。Yahoo 0q/+1q、0y/+1y 为当前/下一财季、当前/下一财年，trend 是同一期间较早的 EPS 预测值。同花顺 FY 年度净利润已换算为元。不要跨来源合并样本或把相对期间直接当作确定的财报期。
+
+A 股按来源分列。米筐 rqdata 提供年度预测，snapshot_date 是交易日，as_of 包含已知入库延迟。unit=provider_native 的金额须先核实数量级。Tushare method=reconstructed 是过去 180 天各机构最新研报的等权均值，须标注重建、样本数和日期，不能冒充历史一致预期快照。只有重建样本时仅报告相对研报样本的偏差，不作为 `kind=consensus`。两者均不得用全年数比较单季业绩。
+
+核对 A 股和美股历史预期时用 `get_financials(symbol, consensus_as_of="YYYY-MM-DD")`，截止日至少早于首次公告一天。仅 consensus 受截止日约束。选匹配的财季或财年，使用行内 as_of，禁止把 fetched_at、截止日或报告期末代作快照日。各指标日期不同时分开比较。adjusted EPS 不可直接与 GAAP EPS 比较。展示 Fiscal.ai 结果须附 [Data provided by Zacks Investment Research, Inc., www.zacksdata.com](https://www.zacksdata.com)。日期不明、历史缺失或口径无法确认时不判断超预期。
+
+财报超预期用 `mode="surprise"`。例：
+
+```json
+{
+  "mode":"surprise","period":"FY2025Q4","currency":"USD",
+  "previous":{"symbol":"AAPL","period":"FY2025Q4","currency":"USD","basis":"GAAP diluted","kind":"consensus","source":"fixture:archive","date":"2025-10-28","eps":2},
+  "current":{"symbol":"AAPL","period":"FY2025Q4","currency":"USD","basis":"GAAP diluted","kind":"actual","source":"fixture:release","date":"2025-10-29","eps":2.3}
+}
+```
+
+两侧传同一组 eps、revenue 或两者。传营收需两侧提供一致的 revenue_unit。日期为预期快照日和首次公告日，精确到日，拒绝同日或事后快照。逐项返回实绩减预期的差额、方向和 surprise_pct（差额除以预期绝对值乘 100，预期为零时百分比为 null）。示例仅为假设。宿主须核实历史一致预期出处、拆股调整及会计口径，工具只校验所传字段。只有报告期、最新预测或事后回填值时，明确缺少公告前快照，不能判断是否超预期。
+
+默认 `mode="revision"`。传同一标的 period、currency 和 previous、current 两份 {date,eps,price}。两份快照可附 symbol，若都提供必须指向同一证券。使用同财年的历史预测快照，核对机构样本和拆股口径，禁止用已实现利润替代预测。先固定旧市盈率更新 EPS，再按新 EPS 更新市盈率，两个 contribution 相加为价格收益。旧 EPS 非正时不算增长率，任一期非正时不拆估值。
 
 ### 策略容量 estimate_strategy_capacity（capacity）
 

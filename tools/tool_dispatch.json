@@ -154,6 +154,8 @@
       { "pos": "symbol" },
       { "flag": "--periods", "param": "periods", "when": "neq", "neq": 1 },
       { "switch": "--annual", "param": "annual" },
+      { "flag": "--consensus-as-of", "param": "consensus_as_of", "when": "defined" },
+      { "switch": "--include-consensus", "param": "include_consensus" },
       { "switch": "--include-dcf-inputs", "param": "include_dcf_inputs" }
     ]
   },

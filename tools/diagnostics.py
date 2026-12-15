@@ -28,6 +28,7 @@ PROVIDERS = {
     # see stock_data._kline_tushare) — the tushare package is not in requirements,
     # so availability is the token, not a package probe
     "tushare": ("requests", ["TUSHARE_TOKEN"], ["A"], "pure-HTTP API (api.tushare.pro); no tushare package needed"),
+    "rqdata": ("rqdatac", ["RQDATAC_CONF"], ["A"], "optional annual consensus. Subscription permissions not probed"),
     "lixinger": (
         "requests",
         ["LIXINGER_TOKEN"],
@@ -59,6 +60,12 @@ PROVIDERS = {
 # Non-quote auxiliary services: search engines, filings, sentiment, credit/macro
 # service -> (category, import_name, required_env_vars, note)
 SERVICES = {
+    "fiscal_ai": (
+        "consensus",
+        "requests",
+        ["FISCAL_API_KEY"],
+        "Fiscal.ai US analyst estimates. Subscription access is not checked.",
+    ),
     "tavily": ("search", "requests", ["TAVILY_API_KEY"], "Tavily web search"),
     "brave": ("search", "requests", ["BRAVE_API_KEY"], "Brave web search"),
     "serpapi": ("search", "requests", ["SERPAPI_KEY"], "SerpAPI Google search"),

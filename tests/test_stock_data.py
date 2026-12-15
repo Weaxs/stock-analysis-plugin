@@ -845,3 +845,192 @@ def test_quotes_prefetch_shares_single_absolute_deadline_with_batch(monkeypatch)
     assert elapsed < 0.65
     assert [r["symbol"] for r in out] == [*eight_cn, "AAPL"]
     assert all("price" in r for r in out)
+
+
+def test_consensus_a_annual_net_income_survives_yahoo_failure(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    import pandas as pd
+
+    from tools import stock_data
+
+    monkeypatch.delenv("RQDATAC_CONF", raising=False)
+    monkeypatch.delenv("TUSHARE_TOKEN", raising=False)
+
+    def forecast(symbol, indicator):
+        assert symbol == "600519"
+        return pd.DataFrame([{"年度": "2027", "预测机构数": 8, "均值": 1.5 if indicator == "预测年报每股收益" else 3}])
+
+    monkeypatch.setitem(sys.modules, "akshare", SimpleNamespace(stock_profit_forecast_ths=forecast))
+    monkeypatch.setitem(sys.modules, "yfinance", None)
+    monkeypatch.setattr(stock_data, "financials_a", lambda *args: {"symbol": "600519"})
+    data = stock_data.cmd_financials(SimpleNamespace(symbol="600519", include_consensus=True))["consensus"]
+    assert [(r["metric"], r["mean"]) for r in data["estimates"]] == [("eps", 1.5), ("net_income", 300000000)]
+    assert all(r["period"] == "FY2027" and r["currency"] == "CNY" and r["source"] == "ths" for r in data["estimates"])
+    assert data["warnings"]
+
+
+def test_consensus_fiscal_fallback_and_history_isolation(monkeypatch):
+    from types import SimpleNamespace
+
+    import _consensus
+
+    from tools import stock_data
+
+    monkeypatch.setenv("FISCAL_API_KEY", "private-key")
+    monkeypatch.setattr(stock_data, "financials_yf", lambda *args: {"error": "Financial data unavailable"})
+    monkeypatch.setattr(_consensus, "_yahoo", lambda *args: [{"source": "yfinance"}])
+
+    def fail(*args, **kwargs):
+        raise ValueError("private-key")
+
+    monkeypatch.setattr(_consensus, "http_get", fail)
+    args = SimpleNamespace(symbol="AAPL", include_consensus=True)
+    result = stock_data.cmd_financials(args)
+    assert result["financials_error"] and "error" not in result
+    assert result["consensus"]["estimates"] == [{"source": "yfinance"}]
+    assert "private-key" not in str(result)
+    args.consensus_as_of = "2025-01-01"
+    result = stock_data.cmd_financials(args)
+    assert result["error"] and result["consensus"]["error"] and not result["consensus"]["estimates"]
+
+
+def test_consensus_withdrawn_estimate_does_not_revive_old_mean(monkeypatch):
+    from types import SimpleNamespace
+
+    import _consensus
+
+    from tools import stock_data
+
+    monkeypatch.setenv("FISCAL_API_KEY", "fixture")
+    monkeypatch.setattr(stock_data, "financials_yf", lambda *args: {"symbol": "AAPL"})
+    payload = {
+        "companyKey": "NASDAQ_AAPL",
+        "currency": "USD",
+        "history": [
+            dict(periodId="FY2025", metricId="analyst_eps", asOf=day, mean=v, numEstimates=n)
+            for day, v, n in [("2025-01-02", None, 0), ("2025-01-01", 3, 5)]
+        ],
+    }
+    monkeypatch.setattr(
+        _consensus, "http_get", lambda *a, **kw: SimpleNamespace(raise_for_status=lambda: None, json=lambda: payload)
+    )
+    result = stock_data.cmd_financials(SimpleNamespace(symbol="AAPL", consensus_as_of="2025-01-03"))
+    assert result["consensus"]["error"] and not result["consensus"]["estimates"]
+
+
+def test_rq_consensus_filters_future_ingestion_and_uses_report_year(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    import pandas as pd
+
+    from tools import stock_data
+
+    def get_comp_indicators(code, start_date, end_date, fields, report_range):
+        assert code == "600519.XSHG" and end_date == "2025-02-10" and report_range == 3
+        assert "comp_con_eps_t1" in fields
+        return pd.DataFrame(
+            [
+                dict(
+                    order_book_id=code,
+                    date=pd.Timestamp(day),
+                    rice_create_tm=ts,
+                    create_tm=pd.NaT,
+                    report_year_t="2023",
+                    comp_con_eps_t1=eps,
+                    comp_con_net_profit_t2=500,
+                    comp_con_operating_revenue_t3=800,
+                )
+                for day, ts, eps in [
+                    ("2025-02-11", "2025-02-11", 99),
+                    ("2025-02-10", "2025-02-12", 98),
+                    ("2025-02-08", "2025-02-10T18:00:00+00:00", 97),
+                    ("2025-02-07", "2025-02-07", 3),
+                ]
+            ]
+        ).set_index(["order_book_id", "date"])
+
+    monkeypatch.delenv("TUSHARE_TOKEN", raising=False)
+    monkeypatch.setenv("RQDATAC_CONF", "fixture")
+    monkeypatch.setitem(
+        sys.modules,
+        "rqdatac",
+        SimpleNamespace(init=lambda **kw: None, consensus=SimpleNamespace(get_comp_indicators=get_comp_indicators)),
+    )
+    monkeypatch.setattr(stock_data, "financials_a", lambda *args: {"symbol": "600519"})
+    result = stock_data.cmd_financials(SimpleNamespace(symbol="600519", consensus_as_of="2025-02-10"))["consensus"]
+    assert {r["period"]: r["mean"] for r in result["estimates"]} == {"FY2024": 3, "FY2025": 500, "FY2026": 800}
+    assert all(r["source"] == "rqdata" and r["as_of"] == "2025-02-07" for r in result["estimates"])
+
+    # A newer snapshot with withdrawn fields must not revive an older forecast.
+    table = get_comp_indicators("600519.XSHG", None, "2025-02-10", ["comp_con_eps_t1"], 3)
+    latest = ("600519.XSHG", pd.Timestamp("2025-02-10"))
+    table.loc[latest, "rice_create_tm"] = "2025-02-10"
+    for col in ("report_year_t", "comp_con_eps_t1", "comp_con_net_profit_t2", "comp_con_operating_revenue_t3"):
+        table.loc[latest, col] = None
+    monkeypatch.setattr(sys.modules["rqdatac"].consensus, "get_comp_indicators", lambda *a, **kw: table)
+    withdrawn = stock_data.cmd_financials(SimpleNamespace(symbol="600519", consensus_as_of="2025-02-10"))["consensus"]
+    assert withdrawn["error"] and not withdrawn["estimates"]
+
+
+def test_consensus_current_a_sources_remain_distinct(monkeypatch):
+    from types import SimpleNamespace
+
+    import _consensus
+
+    from tools import stock_data
+
+    monkeypatch.setenv("TUSHARE_TOKEN", "fixture")
+    monkeypatch.setenv("RQDATAC_CONF", "fixture")
+    monkeypatch.setattr(stock_data, "financials_a", lambda *a: {"symbol": "600519"})
+    monkeypatch.setattr(_consensus, "_rqdata", lambda symbol, end: [{"source": "rqdata"}])
+    monkeypatch.setattr(_consensus, "_yahoo", lambda *a: [{"source": "yfinance"}])
+    monkeypatch.setattr(_consensus, "_ths", lambda *a: [{"source": "ths"}])
+    monkeypatch.setattr(stock_data, "_tushare", lambda *a: (_ for _ in ()).throw(ValueError("fixture-secret")))
+    result = stock_data.cmd_financials(SimpleNamespace(symbol="600519", include_consensus=True))["consensus"]
+    assert [r["source"] for r in result["estimates"]] == ["rqdata", "yfinance", "ths"]
+    assert result["warnings"] and "fixture-secret" not in str(result) and "attribution" not in result
+
+
+def test_financials_cli_logs_no_provider_response_and_reports_empty_estimates(tmp_path, monkeypatch):
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("STOCK_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.delenv("FISCAL_API_KEY", raising=False)
+    (tmp_path / "yfinance.py").write_text("""
+import logging
+import pandas as pd
+class Ticker:
+    def __init__(self, symbol):
+        self.info = {} if symbol == "FAIL" else {"shortName": "Stock"}
+    @property
+    def earnings_estimate(self):
+        logging.getLogger("yfinance").error("PRIVATE_RESPONSE")
+        return pd.DataFrame()
+    revenue_estimate = pd.DataFrame()
+    eps_trend = pd.DataFrame()
+""")
+    for symbol, flags, expected in [
+        ("AAPL", ["--include-consensus"], 0),
+        ("FAIL", ["--include-consensus"], 1),
+        ("AAPL", ["--consensus-as-of", "not-a-date"], 1),
+    ]:
+        run = subprocess.run(
+            [sys.executable, Path(__file__).parents[1] / "tools/stock_data.py", "financials", symbol, *flags],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert run.returncode == expected
+        result = json.loads(run.stdout)
+        assert ("error" in result) == bool(expected)
+        assert "PRIVATE_RESPONSE" not in run.stdout + run.stderr
+        if "--include-consensus" in flags:
+            assert result["consensus"]["error"]
+            assert "yfinance eps unavailable" in result["consensus"]["warnings"]

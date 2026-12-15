@@ -8,6 +8,12 @@ Stock analysis, screening, and backtesting live in the shared Python CLIs under 
 | [Hermes](hermes/__init__.py), [MCP](mcp_host/server.py) | Hermes plugin registration and MCP stdio JSON-RPC via [hermes/tools.py](hermes/tools.py) |
 | [dsh dashboard](dsh/dashboard.ts), [client](dsh/client.ts), [web UI](dsh/web/app.ts) | Snapshot cache, watchlist HTTP API, and web and desktop UI backed by Python tools |
 
+## Feature boundaries
+
+- Prefer stateless, reusable market data access and deterministic financial calculations in Python. Extend a suitable existing tool with optional inputs before adding another tool. Preserve default behavior and document units, evidence, missing data and comparability.
+- Put research methods, evidence gathering and interpretation in Skills. Leave personal holdings, memory, historical snapshots, decision journals, scheduling, notifications and long-running workflows to the user's harness. Accept explicit inputs and return results the harness can store.
+- Before expanding the catalog or dashboard, identify the cross-host capability that existing tools and Skills cannot provide. Keep existing stateful interfaces compatible. Do not add a simulated brokerage or account manager unless explicitly requested.
+
 ## Working on a change
 
 1. **Define the contract.** Trace the entry point across the Python CLI, adapters, dashboard routes, and [skills/](skills/) callers. State what changes and which defaults or output keys callers rely on. For read-only questions, cite the inspected files and separate observed behavior from inference.

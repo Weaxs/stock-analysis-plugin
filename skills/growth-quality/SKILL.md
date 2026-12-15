@@ -7,7 +7,7 @@ description: 成长质量分析：用多期收入、利润、现金流和盈利�
 
 ## 无状态分析扩展
 
-财报前后期变化或同行验证时，MUST 读取[无状态研究工具](../stock-analysis/references/stateless-analysis.md)中的同行和公告财报比较，使用 compare_stocks/analyze_disclosure_changes 整理同口径指标与正文证据，再解释经济含义。
+财报前后期变化或同行验证时，MUST 读取[无状态研究工具](../stock-analysis/references/stateless-analysis.md)中的同行和公告财报比较，使用 compare_stocks/analyze_disclosure_changes 整理同口径指标与正文证据。检查财务质量时给 analyze_disclosure_changes 加 `financial_quality=true`，再解释经济含义。
 
 ## 输入数据说明
 
@@ -37,6 +37,7 @@ Yahoo 顶层快照单位以 `snapshot_units` 为准：`roe/profit_margin/dividen
 ### 1. 成长性评估
 
 核心财务指标分析：
+- 市场预测通过 `get_financials(symbol, include_consensus=true)` 获取，与已披露业绩分列，不能把预测值用于历史评分。
 - **营收增速**：同比增长率、环比变化趋势
 - **净利润增速**：与营收增速的匹配度
 - **经营现金流**：是否与利润同步增长
@@ -46,7 +47,8 @@ Yahoo 顶层快照单位以 `snapshot_units` 为准：`roe/profit_margin/dividen
 
 判断成长是否可持续：
 - **ROE 稳定性**：连续多期保持高水平 vs 大幅波动
-- **现金流匹配**：经营现金流/净利润 > 0.8 为优质
+- **现金流匹配**：仅在同期、同币种、同单位、同合并范围且净利润为正时计算经营现金流净额/净利润。净利润为零或负数时分别列出两项金额和方向。检查回款、存货和延付供应商的影响，不能凭单期比值评优。
+- **偿付能力**：按 [Mehrling 多主体资产负债表与支付时间表](../stock-analysis/references/mehrling.md) 追踪客户回款、供应商账期和银行借款之间的关系。分开判断账面净资产与到期支付能力，列出首次缺口、融资依赖或缺失证据。
 - **毛利率趋势**：稳中有升 = 竞争优势增强
 - **应收账款**：大幅增加可能意味着放宽信用条件换取增长
 
@@ -70,7 +72,7 @@ Yahoo 顶层快照单位以 `snapshot_units` 为准：`roe/profit_margin/dividen
 基准分 50，根据以下条件调整：
 - 营收+利润+现金流+ROE 全面改善：+15
 - 行业高景气 + 公司份额提升（共振）：+6
-- PEG < 1 且增速 > 20%：+6
+- 盈利为正、基期每股收益为正、PE > 0、同口径每股收益年增速 > 20% 且 0 < PEG < 1 时 +6。PEG = PE / 增速的百分数值（25% 用 25），不使用营收增速或扭亏增速。
 - 高估值（PE > 50）但增速尚未验证：-8
 - 增收不增利（毛利率下滑）：-12
 - 现金流与利润严重背离：-10
@@ -79,7 +81,7 @@ Yahoo 顶层快照单位以 `snapshot_units` 为准：`roe/profit_margin/dividen
 ## 输出格式
 
 1. 成长画像（一句话概括公司成长阶段）
-2. 核心财务指标分析表
+2. 核心财务指标分析表，附资产负债与到期支付分析
 3. 成长质量评级（优质/一般/存疑）
 4. 综合评分（0-100）及理由
 5. 投资建议与关注风险点
