@@ -378,14 +378,9 @@ def evaluate_conditions(df: pd.DataFrame, conditions: list, logic: str, idx: int
     return _evaluate_compiled([(s, op, val, label) for s, label, op, val in compiled], logic, idx)
 
 
-def _entry_warmup_warnings(df: pd.DataFrame, strategy: dict, start: str, execution: str) -> list[str]:
-    dates = pd.to_datetime(df["date"], errors="coerce")
-    window = np.flatnonzero((dates >= start).to_numpy())
-    first_bar = max(1, int(window[0]))
-    signal_idx = first_bar if execution == "same_close" else first_bar - 1
+def _entry_warmup_warnings(df: pd.DataFrame, conditions: list, signal_idx: int, cache: dict) -> list[str]:
     warnings = []
-    cache = {}
-    for cond in strategy.get("entry", {}).get("conditions", []):
+    for cond in conditions:
         series, label = _condition_series(df, cond, cache)
         indices = [signal_idx]
         if cond["operator"] in ("cross_above", "cross_below"):
@@ -807,6 +802,7 @@ def run_backtest(strategy_path: str, symbol: str, start: str | None, end: str | 
                 )
         execution = (strategy.get("simulation") or {}).get("execution", "next_open")
         sim = simulate_portfolio(datasets, strategy, capital, start=actual_start)
+        warnings.extend(sim["warnings"])
         session_dates = [row["date"] for row in sim["equity_curve"]]
         for sym, item in coverage.items():
             span = bisect_right(session_dates, item["end"]) - bisect_left(session_dates, item["start"])
@@ -881,7 +877,9 @@ def run_backtest(strategy_path: str, symbol: str, start: str | None, end: str | 
         warnings.append(f"Actual data covers {actual_start} to {actual_end}; requested {requested_period}")
     start, end = actual_start, actual_end
     execution = strategy.get("simulation", {}).get("execution", "next_open")
-    warnings.extend(_entry_warmup_warnings(df, strategy, start, execution))
+    first_bar = max(1, int(df["date"].searchsorted(pd.Timestamp(start))))
+    signal_idx = first_bar if execution == "same_close" else first_bar - 1
+    warnings.extend(_entry_warmup_warnings(df, (strategy.get("entry") or {}).get("conditions", []), signal_idx, {}))
     sim = simulate(df, strategy, capital, symbol, start=start)
     final = sim["final_equity"]
     metrics = compute_metrics(sim["trades"], sim["equity_curve"], capital, final, start, end)

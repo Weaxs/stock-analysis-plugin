@@ -16,7 +16,7 @@ def _backtest_helpers():
     mod = sys.modules.get("tools.backtest") or sys.modules.get("backtest")
     if mod is None:
         import backtest as mod
-    return mod._condition_series, mod._condition_value, mod._validate_adjustment_basis, mod.evaluate_conditions
+    return mod
 
 
 _BIWEEKLY_ANCHOR = date(1970, 1, 5)  # Monday epoch for continuous 14-day buckets across year boundaries
@@ -165,7 +165,7 @@ def simulate_portfolio(
     start: str | None = None,
 ) -> dict:
     """Multi-asset portfolio simulation with optional periodic rebalancing, DCA, and multi-position signals."""
-    _condition_series, _condition_value, _validate_adjustment_basis, evaluate_conditions = _backtest_helpers()
+    bt = _backtest_helpers()
     if not datasets:
         raise ValueError("datasets must contain at least one symbol")
     if not math.isfinite(capital) or capital <= 0:
@@ -245,7 +245,7 @@ def simulate_portfolio(
     all_dates: set[pd.Timestamp] = set()
     for sym, raw_df in datasets.items():
         df = raw_df.copy().reset_index(drop=True)
-        _validate_adjustment_basis(df)
+        bt._validate_adjustment_basis(df)
         if not np.isfinite(df["close"]).all() or (df["close"] <= 0).any():
             raise ValueError(f"backtest prices for {sym} must be finite and positive")
         if execution == "next_open" and (
@@ -257,8 +257,8 @@ def simulate_portfolio(
             raise ValueError(f"backtest dates for {sym} must be valid, unique and increasing")
         cache: dict = {}
         for cond in entry_conditions + exit_conditions:
-            _condition_series(df, cond, cache)
-            _condition_value(cond)
+            bt._condition_series(df, cond, cache)
+            bt._condition_value(cond)
         date_to_idx = {ts: idx for idx, ts in enumerate(dates)}
         per_sym[sym] = {"df": df, "dates": dates, "bars": df.to_dict("records"), "idx": date_to_idx, "cache": cache}
         all_dates.update(dates.tolist())
@@ -289,6 +289,16 @@ def simulate_portfolio(
     last_dca_bucket = None
     last_rebal_bucket = None
     target_symbols = [sym for sym in symbols if cfg["weights"].get(sym, 0.0) > 0]
+    custom = cfg["weighting"] == "custom"
+    warnings = []
+    if signal_mode:
+        for sym in target_symbols:
+            info = per_sym[sym]
+            first = int(info["dates"].searchsorted(eval_dates[0]))
+            signal_idx = first if execution == "same_close" else max(0, first - 1)
+            if first < len(info["df"]):
+                for warning in bt._entry_warmup_warnings(info["df"], entry_conditions, signal_idx, info["cache"]):
+                    warnings.append(f"{sym}: {warning}")
     initially_allocated: set[str] = set()
     has_explicit_exits = bool(
         stop_loss is not None or take_profit is not None or trailing_stop is not None or exit_conditions
@@ -353,6 +363,9 @@ def simulate_portfolio(
         h["cost"] -= cost_portion
         if h["shares"] <= 0:
             del holdings[sym]
+
+    def portfolio_value(prices: dict[str, float]) -> float:
+        return cash + sum(h["shares"] * prices.get(s, h["buy_price"]) for s, h in holdings.items())
 
     def buy_amount(sym: str, budget: float, row: dict, date_str: str, reason: str) -> bool:
         nonlocal cash, commission_paid, trade_id
@@ -425,7 +438,7 @@ def simulate_portfolio(
             elif take_profit is not None and pnl_pct >= take_profit:
                 sell, reason = True, f"止盈触发 ({round(pnl_pct * 100, 1)}% >= {round(take_profit * 100, 1)}%)"
             elif exit_conditions:
-                sell, reason = evaluate_conditions(info["df"], exit_conditions, exit_logic, sig_idx, info["cache"])
+                sell, reason = bt.evaluate_conditions(info["df"], exit_conditions, exit_logic, sig_idx, info["cache"])
 
             if sym in pending_exits:
                 sell, reason, sig_date = True, pending_exits[sym][0], pending_exits[sym][1]
@@ -471,9 +484,7 @@ def simulate_portfolio(
 
         pre_deposit_equity = None
         if dca_added > 0:
-            pre_deposit_equity = cash + sum(
-                h["shares"] * exec_prices.get(s, h["buy_price"]) for s, h in holdings.items()
-            )
+            pre_deposit_equity = portfolio_value(exec_prices)
             if prev_equity > 0:
                 twr_factor *= pre_deposit_equity / prev_equity
             cash += dca_added
@@ -485,28 +496,33 @@ def simulate_portfolio(
             sold_today = process_exits(ts, date_str)
 
             # Entries for non-held symbols (excluding symbols sold on this same bar) up to max_positions
-            open_slots = cfg["max_positions"] - len(holdings)
-            if open_slots > 0 and cash > 0:
-                candidates = []
-                for sym in symbols:
-                    if sym in holdings or sym in sold_today:
-                        continue
-                    info = per_sym[sym]
-                    idx = info["idx"].get(ts)
-                    if idx is None:
-                        continue
-                    sig_idx = idx if execution == "same_close" else idx - 1
-                    if sig_idx < 0:
-                        continue
-                    hit, reason = evaluate_conditions(info["df"], entry_conditions, entry_logic, sig_idx, info["cache"])
-                    if hit:
-                        candidates.append((sym, info["bars"][idx], reason))
-                for sym, row, reason in candidates[:open_slots]:
-                    if not is_tradable(row, "buy"):
-                        blocked_orders += 1
-                        continue
-                    remaining_slots = max(1, cfg["max_positions"] - len(holdings))
-                    buy_amount(sym, cash * cfg["size"] / remaining_slots, row, date_str, reason)
+            if custom:
+                entry_equity = portfolio_value(exec_prices)
+            for sym in target_symbols:
+                remaining_slots = cfg["max_positions"] - len(holdings)
+                if remaining_slots <= 0 or cash <= 0:
+                    break
+                if sym in holdings or sym in sold_today:
+                    continue
+                info = per_sym[sym]
+                idx = info["idx"].get(ts)
+                if idx is None:
+                    continue
+                sig_idx = idx if execution == "same_close" else idx - 1
+                if sig_idx < 0:
+                    continue
+                hit, reason = bt.evaluate_conditions(info["df"], entry_conditions, entry_logic, sig_idx, info["cache"])
+                if not hit:
+                    continue
+                row = info["bars"][idx]
+                if not is_tradable(row, "buy"):
+                    blocked_orders += 1
+                    continue
+                if custom:
+                    budget = entry_equity * cfg["weights"][sym] * cfg["size"]
+                else:
+                    budget = cash * cfg["size"] / remaining_slots
+                buy_amount(sym, budget, row, date_str, reason)
         else:
             # Allocation / Rebalance / DCA mode
             if has_explicit_exits or pending_exits:
@@ -525,7 +541,7 @@ def simulate_portfolio(
                     last_rebal_bucket = bucket
                     rebal_due = True
 
-            port_value = cash + sum(h["shares"] * exec_prices.get(s, h["buy_price"]) for s, h in holdings.items())
+            port_value = portfolio_value(exec_prices)
             rebalanced_today = False
 
             # First: complete initial allocation for any target-weight symbol not yet deployed (handles staggered start dates)
@@ -552,7 +568,7 @@ def simulate_portfolio(
                         avail_cash_for_init = max(0.0, avail_cash_for_init - budget)
                         unalloc_weight = max(0.0, unalloc_weight - cfg["weights"][sym])
                 # Recompute port_value after initial buys
-                port_value = cash + sum(h["shares"] * exec_prices.get(s, h["buy_price"]) for s, h in holdings.items())
+                port_value = portfolio_value(exec_prices)
 
             # Credit scheduled DCA budgets per active symbol before rebalance/deployment so suspended bars retain them
             if dca_added > 0:
@@ -672,7 +688,7 @@ def simulate_portfolio(
             idx = info["idx"].get(ts)
             if idx is not None:
                 last_close[sym] = float(info["bars"][idx]["close"])
-        equity = cash + sum(h["shares"] * last_close.get(s, h["buy_price"]) for s, h in holdings.items())
+        equity = portfolio_value(last_close)
         if dca_added > 0 and pre_deposit_equity is not None:
             post_deposit_base = pre_deposit_equity + dca_added
             if post_deposit_base > 0:
@@ -700,6 +716,7 @@ def simulate_portfolio(
         )
 
     out = {
+        "warnings": warnings,
         "mode": "portfolio_signal" if signal_mode else "portfolio_allocation",
         "symbols": symbols,
         "market": market,

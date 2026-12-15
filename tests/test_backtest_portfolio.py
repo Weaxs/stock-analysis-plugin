@@ -399,3 +399,73 @@ def test_rebalance_clears_overweight_missing_bar_dca_and_reserves_cash_for_suspe
         start="2025-01-03",
     )
     assert res_unfilled["execution"]["unfilled_order"] is True
+
+
+@pytest.mark.parametrize(
+    "weights, expected",
+    [({"AAPL": 1, "MSFT": 0}, {"AAPL": 5000}), ({"AAPL": 0.6, "MSFT": 0.2}, {"AAPL": 3000, "MSFT": 1000})],
+)
+def test_signal_custom_weights_scale_entry_equity(weights, expected):
+    dates = pd.bdate_range("2025-01-02", periods=3)
+    df = _make_df(dates, [10] * 3)
+    strategy = {
+        "entry": {"conditions": [{"indicator": "close", "operator": ">", "value": 5}]},
+        "position": {"size": 0.5},
+        "portfolio": {"weighting": "custom", "weights": weights},
+        "simulation": {"slippage": 0, "commission": 0},
+    }
+    result = backtest.simulate_portfolio({"MSFT": df, "AAPL": df}, strategy, 10000)
+    assert {t["symbol"]: t["amount"] for t in result["trades"]} == expected
+    assert result["final_cash"] == 10000 - sum(expected.values())
+
+
+@pytest.mark.parametrize("price, volume, blocked", [(10, 0, 1), (20000, 1000, 0)])
+def test_signal_slot_remains_open_after_failed_buy(price, volume, blocked):
+    dates = pd.bdate_range("2025-01-02", periods=3)
+    frames = {
+        "AAPL": _make_df(dates, [price] * 3, volume=volume),
+        "MSFT": _make_df(dates, [10] * 3),
+        "META": _make_df(dates, [10] * 3),
+    }
+    strategy = {
+        "entry": {"conditions": [{"indicator": "close", "operator": ">", "value": 5}]},
+        "position": {"max_positions": 1, "size": 0.5},
+    }
+    result = backtest.simulate_portfolio(frames, strategy, 10000)
+    assert [t["symbol"] for t in result["trades"]] == ["MSFT"]
+    assert result["execution"]["blocked_orders"] == blocked
+
+
+@pytest.mark.parametrize("execution", ["next_open", "same_close"])
+def test_portfolio_warns_only_for_unavailable_entry_history(tmp_path, monkeypatch, capsys, execution):
+    dates = pd.bdate_range("2024-01-02", periods=340)
+    frames = {"AAPL": _make_df(dates, [10] * 340), "MSFT": _make_df(dates[-40:], [10] * 40)}
+    monkeypatch.setattr(backtest, "fetch_kline", lambda sym, *args: frames[sym])
+    path = tmp_path / "momentum.yaml"
+    path.write_text(
+        "entry:\n  conditions: [{indicator: monthly_momentum, period: 252, operator: '>', value: 0}]\n"
+        f"simulation: {{execution: {execution}}}\n",
+        encoding="utf-8",
+    )
+    start = str(dates[-40].date())
+    monkeypatch.setattr(
+        sys, "argv", ["backtest.py", "run", str(path), "AAPL,MSFT", "--start", start, "--end", str(dates[-1].date())]
+    )
+    assert backtest.main() is None
+    result = json.loads(capsys.readouterr().out)
+    (warning,) = result["warnings"]
+    assert "MSFT" in warning and "Entry indicator is unavailable: monthly_momentum(252)" in warning
+    assert start in warning
+
+
+def test_later_signal_sizes_from_current_equity_including_existing_holdings():
+    dates = pd.bdate_range("2025-01-02", periods=3)
+    frames = {"AAPL": _make_df(dates, [10, 10, 12]), "MSFT": _make_df(dates, [4, 10, 10])}
+    strategy = {
+        "entry": {"conditions": [{"indicator": "close", "operator": ">", "value": 5}]},
+        "portfolio": {"weighting": "custom", "weights": {"AAPL": 0.5, "MSFT": 0.25}},
+        "simulation": {"slippage": 0, "commission": 0},
+    }
+    result = backtest.simulate_portfolio(frames, strategy, 10000)
+    # The second entry uses 25% of 5000 cash plus 500 shares at the new open of 12.
+    assert [(t["symbol"], t["amount"]) for t in result["trades"]] == [("AAPL", 5000), ("MSFT", 2750)]

@@ -106,7 +106,8 @@ export function readWatchlist(file: string): string[] {
   try {
     const value = JSON.parse(raw) as { symbols?: unknown };
     return normalizeWatchlist(value.symbols);
-  } catch {
+  } catch (error) {
+    if (error instanceof HttpError) throw new Error(error.message);
     throw new Error("自选股文件已损坏，请先修复或移走该文件");
   }
 }

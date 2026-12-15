@@ -93,6 +93,8 @@ def get_watchlist() -> dict:
         if key not in keys:
             keys.add(key)
             symbols.append(symbol)
+    if len(symbols) > 30:
+        raise ValueError("Watchlist may contain at most 30 unique symbols")
     return {"symbols": symbols, "count": len(symbols)}
 
 
