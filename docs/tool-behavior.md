@@ -2,6 +2,10 @@
 
 本文说明各工具输出字段的语义、部分失败与缺失数据的处理方式，以及命令预算和分析质量验证。工具清单见 [README · 工具列表](../README.md#工具列表)。
 
+## 信号结算
+
+`evaluate_signals` 遇到高低价倒置、开盘价或收盘价超出高低区间时返回 `skipped_no_data`，信号保持未结算。新结算的信号到期价等于入场价时记为 `timeout_flat`，在 `get_signal_summary.summary.timeout_flat` 中单列。胜率仍为获胜数除以全部已结算数，持平只计入分母。旧记录保留原分类。
+
 ## 趋势研究
 
 `trend_temperature` 是独立趋势温度指标：`(EMA20-EMA60)/ATR14`，ATR 使用包含跳空的真实波幅简单均值。附分数、EMA差方向 `direction`、七档研究标签、前一期信息、数据日期和价格口径；`validation_status=not_validated`，真实股票试验未支持默认温度交易映射。方向按零轴计算，“平”标签不代表零方向；默认需 60 根预热，零 ATR 或坏行情返回不可用。±0.5/±1.5/±3 的分档尚未校准，不是趋势动物公式、肥尾指标、上涨概率或自动买卖信号，也不修改原综合评分。无需个人持仓存储；[公式、边界及回测说明](../skills/bull-trend/references/trend-temperature.md)。

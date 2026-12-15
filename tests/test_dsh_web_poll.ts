@@ -115,13 +115,18 @@ function payload(tradeDate: string | null = null) {
     pending: 0, fetchedAt: new Date().toISOString(),
   };
 }
+let snapshotFailed = false;
+let refreshFailed = false;
 async function fetch(path: string, options: { method?: string; body?: string } = {}) {
   if (path.startsWith("./api/snapshot")) {
     snapshotCalls.push(path);
+    if (snapshotFailed) throw new Error("offline");
     const value = snapshotCalls.length === 1 ? await firstSnapshot
       : snapshotCalls.length === 2 ? await followUpSnapshot : payload();
     return { ok: true, status: 200, json: async () => value };
   }
+  if (path === "./api/refresh" && refreshFailed) throw new Error("offline");
+  if (path === "./api/refresh") return { ok: true, status: 200, json: async () => ({}) };
   if (path === "./api/watchlist") {
     writeCalls.push(JSON.parse(options.body ?? "{}"));
     return { ok: true, status: 200, json: async () => ({ symbols: ["AAPL"] }) };
@@ -171,8 +176,12 @@ const result = await build({
   platform: "browser",
   target: "es2020",
 });
+storage.set("stock-dashboard:v2:prefs", JSON.stringify({ alerts: { "018147": { above: 1.6 } } }));
+storage.set("stock-dashboard:v3:snapshot", JSON.stringify({ savedAt: Date.now(), snap: payload() }));
 vm.runInNewContext(result.outputFiles[0].text, sandbox, { filename: "app.js" });
 
+const cachedRows = JSON.stringify(byId("rows").children);
+assert(cachedRows.includes("1.7160") && !cachedRows.includes("触达"), "cached data cannot trigger alerts");
 assert.equal(snapshotCalls.length, 1, "page load starts the first snapshot request");
 byId("symbol-input").value = "AAPL";
 for (const listener of byId("add-form").listeners.get("submit") ?? []) {
@@ -204,6 +213,7 @@ for (const label of ["场外基金", "1.7160", "净值日 2026-11-18", "投顾�
 const filters = JSON.stringify(byId("filters").children);
 assert(filters.includes("场外基金 1") && filters.includes("投顾组合 1"));
 assert(!rows.includes("美股"));
+assert(rows.includes("触达 ≥ 1.6"), "first live snapshot restores alerts");
 
 // Undo bar appears after removing an item and re-adds it when clicked.
 const removeBtn = { dataset: { remove: "018147", label: "建信新兴市场混合(QDII)C" } };
@@ -281,6 +291,31 @@ for (const listener of byId("rows").listeners.get("click") ?? []) {
 assert(JSON.stringify(byId("watch-toast").children).includes("提醒格式无效"), "invalid alert format notifies user in toast");
 assert(JSON.stringify(byId("watch-undo").children).includes("撤销"), "invalid alert toast preserves undo bar");
 assert(JSON.stringify(byId("rows").children).includes("触达 ≥ 1.5"), "existing alert preserved after invalid input");
+
+// A retained price is still visible, but only a fresh quote can trigger an alert.
+async function checkAlert(expected: boolean) {
+  for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const rows = JSON.stringify(byId("rows").children);
+  assert(rows.includes("1.7160"));
+  assert.equal(rows.includes("触达 ≥ 1.5"), expected);
+}
+const fund = fundAndAdvisor[0];
+Object.assign(fund, { quoteError: "provider offline" });
+await checkAlert(false);
+Object.assign(fund, { quoteError: null });
+Object.assign(fund.quote!, { stale: true });
+await checkAlert(false);
+Object.assign(fund.quote!, { stale: false });
+await checkAlert(true);
+refreshFailed = true;
+await checkAlert(false);
+refreshFailed = false;
+await checkAlert(true);
+snapshotFailed = true;
+await checkAlert(false);
+snapshotFailed = false;
+await checkAlert(true);
 
 // Full pinyin search reaches /api/search, switching to another valid query clears stale suggestions immediately.
 byId("symbol-input").value = "guizhoumaotai";

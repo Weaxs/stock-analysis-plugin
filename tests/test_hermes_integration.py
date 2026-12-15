@@ -621,7 +621,7 @@ def test_registered_handler_drops_null_args(monkeypatch):
     monkeypatch.setattr(hermes_tools, "_run", lambda script, argv: calls.append(argv) or "{}")
     handler = next(t["handler"] for t in _make_ctx().tools if t["name"] == "get_kline")
     handler({"symbol": "600519", "period": None, "count": None})
-    assert calls[-1] == ["kline", "600519", "--period", "daily", "--count", 60]
+    assert calls[-1] == ["kline", "600519", "--period", "daily", "--count", "60"]
 
 
 @pytest.mark.parametrize(

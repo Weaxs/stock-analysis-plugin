@@ -436,7 +436,7 @@ class TestSummary:
         # close #1 target_hit (+20), close #2 timeout_loss (-10), keep #3 open
         mock_run_tool.side_effect = [
             [_bar("2026-09-01", 10, 10, 10), _bar("2026-09-02", 12.5, 10.0, 12.1)],
-            [_bar("2026-09-01", 10, 10, 10)] + [_bar(f"2026-09-0{d}", 10.1, 9.5, 9.0) for d in (2, 3, 4)],
+            [_bar("2026-09-01", 10, 10, 10)] + [_bar(f"2026-09-0{d}", 10.1, 8.9, 9.0) for d in (2, 3, 4)],
             [_bar("2026-09-01", 10, 10, 10), _bar("2026-09-02", 10.5, 9.9, 10.2)],
         ]
         st.cmd_evaluate(Namespace(symbol=None, store=str(store)))
@@ -1259,3 +1259,27 @@ def test_evaluate_slices_shared_kline_to_each_signals_window(store, mock_run_too
     by_id = {row["id"]: row for row in result["results"]}
     assert by_id[old_rec["id"]]["outcome"] == "skipped_no_data"
     assert by_id[recent_rec["id"]]["outcome"] == "target_hit"
+
+
+@pytest.mark.parametrize("invalid", [{"high": 9, "low": 11}, {"open": 12}, {"close": 12}])
+def test_invalid_ohlc_never_closes_signal(store, mock_run_tool, invalid):
+    st.cmd_record(_rec_args(store, horizon_days=1))
+    original = store.read_bytes()
+    mock_run_tool.return_value = [
+        _bar("2026-09-01", 10, 10, 10),
+        {**_bar("2026-09-02", 11, 9, 10), **invalid},
+    ]
+    result = st.cmd_evaluate(Namespace(symbol=None, store=str(store)))
+    assert result["results"][0]["outcome"] == "skipped_no_data"
+    assert store.read_bytes() == original
+
+
+@pytest.mark.parametrize("direction", ["buy", "sell"])
+def test_timeout_flat_is_neither_win_nor_loss(store, mock_run_tool, direction):
+    st.cmd_record(_rec_args(store, direction=direction, horizon_days=1, target_price=None, stop_price=None))
+    mock_run_tool.return_value = [_bar("2026-09-01", 10, 10, 10), _bar("2026-09-02", 11, 9, 10)]
+    result = st.cmd_evaluate(Namespace(symbol=None, store=str(store)))
+    assert result["results"][0]["outcome"] == "timeout_flat"
+    summary = st.cmd_summary(Namespace(store=str(store), source=None, symbol=None, status="all"))["summary"]
+    assert summary["timeout_flat"] == summary["closed"] == 1
+    assert summary["timeout_loss"] == summary["timeout_profit"] == summary["win_rate"] == 0

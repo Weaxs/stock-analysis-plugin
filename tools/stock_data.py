@@ -81,7 +81,11 @@ class _ExchangeQuoteMissing(RuntimeError):
     """All attempted providers explicitly reported no quote."""
 
 
-def _failover(sources: list, label: str, evidence: bool = False):
+def _valid_quote_price(price) -> bool:
+    return type(price) in (int, float) and math.isfinite(price) and price > 0
+
+
+def _failover(sources: list, label: str, evidence: bool = False, *, require_price: bool = False):
     """Return first truthy result or aggregate errors, preserving unanimous quote misses.
 
     Sticky ordering (issue #25): for chains in _STICKY_CHAINS (keyed by the label
@@ -103,6 +107,8 @@ def _failover(sources: list, label: str, evidence: bool = False):
     for name, fn in sources:
         try:
             result = fn()
+            if require_price and (not isinstance(result, dict) or not _valid_quote_price(result.get("price"))):
+                raise ValueError("Invalid quote price")
             if result:
                 if chain in _STICKY_CHAINS and name != sticky:
                     _disk_cache_set(f"sticky-{chain}", name)
@@ -278,9 +284,11 @@ def _cn_code(symbol: str) -> str:
 
 def _parse_float(value):
     """Provider string field → float; empty/garbage → None (never raises)."""
+    if isinstance(value, bool):
+        return None
     try:
         return float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -917,7 +925,7 @@ def _quote_longbridge(symbol: str) -> dict:
     q = quotes[0]
     timestamp = getattr(q, "timestamp", None)
     prev_close = float(q.prev_close) if q.prev_close else None
-    price = float(q.last_done) if q.last_done else None
+    price = _parse_float(q.last_done)
     return _clean_row(
         {
             "symbol": symbol,
@@ -1023,7 +1031,7 @@ def _quote_alphavantage(symbol: str) -> dict:
         {
             "symbol": symbol,
             "data_as_of": trading_day,
-            "price": float(gq.get("05. price", 0)),
+            "price": _parse_float(gq.get("05. price")),
             "change": float(gq.get("09. change", 0)),
             "change_pct": float(gq.get("10. change percent", "0").rstrip("%")),
             "volume": int(gq.get("06. volume", 0)),
@@ -1035,7 +1043,18 @@ def _quote_alphavantage(symbol: str) -> dict:
     )
 
 
-def _yf_failover(symbol: str, yfinance, tencent, finnhub, longbridge, alphavantage, label: str, evidence: bool = False):
+def _yf_failover(
+    symbol: str,
+    yfinance,
+    tencent,
+    finnhub,
+    longbridge,
+    alphavantage,
+    label: str,
+    evidence: bool = False,
+    *,
+    require_price: bool = False,
+):
     """Shared HK/US/JP/KR/TW failover chain. HK: yfinance → tencent → finnhub → longbridge;
     US: yfinance → finnhub → longbridge → tencent → alphavantage; JP/KR/TW: yfinance only.
 
@@ -1054,7 +1073,7 @@ def _yf_failover(symbol: str, yfinance, tencent, finnhub, longbridge, alphavanta
             ("tencent", tencent),
             ("alphavantage", alphavantage),
         ]
-    return _failover(sources, label=label, evidence=evidence)
+    return _failover(sources, label=label, evidence=evidence, require_price=require_price)
 
 
 def kline_yf(symbol: str, period: str, count: int, evidence: bool = False) -> list:
@@ -1075,7 +1094,17 @@ def kline_yf(symbol: str, period: str, count: int, evidence: bool = False) -> li
     )
 
 
+def _kline_count(value: str) -> int:
+    # Keep invalid counts in the JSON error path instead of argparse's usage text.
+    try:
+        return int(re.sub(r"\.0+$", "", value))
+    except ValueError:
+        return 0
+
+
 def cmd_kline(args):
+    if args.count <= 0:
+        return {"error": "count must be a positive integer"}
     market = detect_market(args.symbol)
     # Round counts up so 30/60/80/120/250-bar callers share one fetch; the last intraday bar may be up to 60 s stale.
     bucket = next((b for b in (60, 120, 250) if args.count <= b), args.count)
@@ -1249,7 +1278,7 @@ def quote_a(symbol: str, evidence: bool = False) -> dict:
     if _A_PREFIXED_RE.fullmatch(symbol):
         sources = [("tencent", lambda: _quote_tencent(symbol)), ("sina", lambda: _quote_sina(symbol))]
         with socket_timeout(25):
-            return _failover(sources, label=f"quote_a:{symbol}", evidence=evidence)
+            return _failover(sources, label=f"quote_a:{symbol}", evidence=evidence, require_price=True)
     is_etf = normalize_stock_code(symbol)["is_etf"]
     sources = [
         ("tencent", lambda: _quote_tencent(symbol)),
@@ -1259,7 +1288,15 @@ def quote_a(symbol: str, evidence: bool = False) -> dict:
     ]
     chain = "quote_a_etf" if is_etf else "quote_a"
     with socket_timeout(25):
-        return _failover(sources, label=f"{chain}:{symbol}", evidence=evidence)
+        return _failover(sources, label=f"{chain}:{symbol}", evidence=evidence, require_price=True)
+
+
+def _yahoo_price(info: dict) -> float:
+    for field in ("regularMarketPrice", "currentPrice"):
+        price = _sanitize(info.get(field))
+        if _valid_quote_price(price):
+            return price
+    raise ValueError("No data for quote price")
 
 
 def _quote_yfinance(symbol: str) -> dict:
@@ -1267,14 +1304,14 @@ def _quote_yfinance(symbol: str) -> dict:
 
     t = yf.Ticker(_yf_hk_symbol(symbol))
     info = t.info
-    if not info or "regularMarketPrice" not in info:
+    if not info:
         raise ValueError(f"No data for {symbol}")
     return _clean_row(
         {
             "symbol": symbol,
             "data_as_of": _unix_quote_time(info.get("regularMarketTime")),
             "name": info.get("shortName"),
-            "price": info.get("regularMarketPrice") or info.get("currentPrice"),
+            "price": _yahoo_price(info),
             "change": info.get("regularMarketChange"),
             "change_pct": info.get("regularMarketChangePercent"),
             "volume": info.get("regularMarketVolume"),
@@ -1321,7 +1358,7 @@ def quote_yf(symbol: str, evidence: bool = False) -> dict:
     """HK/US/JP/KR/TW quote; see _yf_failover for the chain."""
     if symbol.upper() in _TENCENT_HK_INDEX:
         sources = [("tencent", lambda: {"symbol": symbol, **_quote_tencent_hk_index(symbol.upper())})]
-        return _failover(sources, label=f"quote_hk_index:{symbol}", evidence=evidence)
+        return _failover(sources, label=f"quote_hk_index:{symbol}", evidence=evidence, require_price=True)
     return _yf_failover(
         symbol,
         lambda: _quote_yfinance(symbol),
@@ -1331,6 +1368,7 @@ def quote_yf(symbol: str, evidence: bool = False) -> dict:
         lambda: _quote_alphavantage(symbol),
         label=f"quote:{symbol}",
         evidence=evidence,
+        require_price=True,
     )
 
 
@@ -1525,6 +1563,8 @@ def cmd_quotes(args):
 
 
 def cmd_klines(args):
+    if args.count <= 0:
+        return {"error": "count must be a positive integer"}
     return _batch(
         args.symbols,
         lambda symbol: cmd_kline(argparse.Namespace(symbol=symbol, period="daily", count=args.count)),
@@ -2700,7 +2740,7 @@ def _quote_tencent_hk_index(symbol: str) -> dict:
     Volume is omitted: the index feed's volume field has no confirmed unit."""
     f = _tencent_fields(f"r_{_TENCENT_HK_INDEX[symbol]}")
     price = _parse_float(f[3]) if len(f) > 34 else None
-    if price is None or price <= 0:
+    if not _valid_quote_price(price):
         raise ValueError(f"tencent returned no quote for {symbol}")
     return {
         "price": price,
@@ -2744,7 +2784,7 @@ def _cn_indices_eastmoney() -> dict:
     quotes = {}
     for row in _em_ulist(list(secids), "f2,f3,f4,f5,f6,f12,f13,f14,f15,f16,f17,f18,f124"):
         code = secids.get(f"{row.get('f13')}.{row.get('f12')}")
-        if code and _parse_float(row.get("f2")) is not None:
+        if code and _valid_quote_price(_parse_float(row.get("f2"))):
             quotes[code] = {
                 "name": row.get("f14"),
                 "data_as_of": _unix_quote_time(_parse_float(row.get("f124"))),
@@ -2752,11 +2792,11 @@ def _cn_indices_eastmoney() -> dict:
     return quotes
 
 
-def _cn_indices_tencent() -> dict:
-    """One qt.gtimg.cn batch request for every CN index (eastmoney refuses some datacenter IPs)."""
+def _cn_indices_tencent(codes: list[str]) -> dict:
+    """Fetch missing CN index prices in one batch."""
     quotes = {}
-    for code, fields in _tencent_batch_fields([code for code, _ in _CN_INDICES]).items():
-        if _parse_float(fields[3]):
+    for code, fields in _tencent_batch_fields(codes).items():
+        if code in codes and _valid_quote_price(_parse_float(fields[3])):
             row = _tencent_payload_row(fields, code)
             keys = (
                 "name",
@@ -2780,9 +2820,15 @@ def cmd_market_indices(args):
     try:
         if region == "cn":
             with socket_timeout(25):
-                quotes = _failover(
-                    [("eastmoney", _cn_indices_eastmoney), ("tencent", _cn_indices_tencent)], label="market_indices_cn"
-                )
+                quotes = {}
+                with contextlib.suppress(Exception):
+                    quotes = _cn_indices_eastmoney()
+                missing = [code for code, _ in _CN_INDICES if code not in quotes]
+                if missing:
+                    with contextlib.suppress(Exception):
+                        quotes.update(_cn_indices_tencent(missing))
+                if not quotes:
+                    return {"error": "market_indices_cn: no valid quotes from eastmoney or tencent"}
             return [
                 _clean_row({"code": code, **quotes[code]})
                 if code in quotes
@@ -2806,7 +2852,7 @@ def cmd_market_indices(args):
                         {
                             "code": sym,
                             "name": name,
-                            "price": info.get("regularMarketPrice"),
+                            "price": _yahoo_price(info),
                             "change": info.get("regularMarketChange"),
                             "change_pct": info.get("regularMarketChangePercent"),
                             "volume": info.get("regularMarketVolume"),
@@ -4207,7 +4253,7 @@ def _build_parser(*, exit_on_error: bool = True) -> argparse.ArgumentParser:
     p_kline = add_sub("kline")
     p_kline.add_argument("symbol")
     p_kline.add_argument("--period", default="daily", choices=["daily", "weekly", "monthly"])
-    p_kline.add_argument("--count", type=int, default=60)
+    p_kline.add_argument("--count", type=_kline_count, default=60)
 
     p_quote = add_sub("quote")
     p_quote.add_argument("symbol")
@@ -4220,7 +4266,7 @@ def _build_parser(*, exit_on_error: bool = True) -> argparse.ArgumentParser:
 
     p_klines = add_sub("klines")
     p_klines.add_argument("symbols", help=f"comma-separated, at most {QUOTES_MAX}; daily bars")
-    p_klines.add_argument("--count", type=int, default=30)
+    p_klines.add_argument("--count", type=_kline_count, default=30)
 
     p_fund_quote = add_sub("fund_quote")
     p_fund_quote.add_argument("symbol")

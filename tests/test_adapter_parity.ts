@@ -216,18 +216,23 @@ for (const host of ["pi", "openclaw", "dsh"]) {
 }
 
 const issues: string[] = [];
-for (const [host, tools] of Object.entries(hosts)) {
-  const limit = tools.get_review_history?.props.limit;
-  if (limit === undefined || JSON.parse(limit).kind.join() !== "integer") {
-    issues.push(`${host}: get_review_history.limit must advertise integer`);
+for (const [name, param, args] of [
+  ["get_review_history", "limit", { limit: 1.5 }],
+  ["get_kline", "count", { symbol: "AAPL", count: 1.5 }],
+] as const) {
+  for (const [host, tools] of Object.entries(hosts)) {
+    const prop = tools[name]?.props[param];
+    if (prop === undefined || JSON.parse(prop).kind.join() !== "integer") {
+      issues.push(`${host}: ${name}.${param} must advertise integer`);
+    }
   }
-}
-for (const host of ["pi", "openclaw", "dsh"]) {
-  sink = [];
-  const result = await runners[host].get_review_history({ limit: 1.5 });
-  const text = typeof result === "string" ? result : (result as { content: { text: string }[] }).content[0].text;
-  if (sink.length || JSON.parse(text).error !== "limit must be an integer") {
-    issues.push(`${host}: get_review_history must reject a fractional limit without calling Python`);
+  for (const host of ["pi", "openclaw", "dsh"]) {
+    sink = [];
+    const result = await runners[host][name](args);
+    const text = typeof result === "string" ? result : (result as { content: { text: string }[] }).content[0].text;
+    if (sink.length || JSON.parse(text).error !== `${param} must be an integer`) {
+      issues.push(`${host}: ${name} must reject a fractional ${param} without calling Python`);
+    }
   }
 }
 for (const host of ["openclaw", "dsh", "hermes"]) {

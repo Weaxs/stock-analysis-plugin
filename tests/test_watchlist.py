@@ -117,7 +117,10 @@ class TestMain:
 
     def test_list_command_reads_dsh_watchlist(self, monkeypatch, tmp_path, capsys):
         path = tmp_path / "watchlist.json"
-        path.write_text(json.dumps({"version": 1, "symbols": ["600519", "sh600519", "00700.HK"]}), encoding="utf-8")
+        path.write_text(
+            json.dumps({"version": 1, "symbols": ["600519", "sh600519", "00700.HK", "700.hk", "0700.HK"]}),
+            encoding="utf-8",
+        )
         monkeypatch.setenv("STOCK_WATCHLIST_FILE", str(path))
         import tools.watchlist
 

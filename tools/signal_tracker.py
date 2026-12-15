@@ -230,7 +230,8 @@ def _evaluate_bars(rec: dict, bars: list):
             if not isinstance(close, (int, float)):
                 return None
             ret = (close - entry) / entry * 100 * (1 if direction == "buy" else -1)
-            return ("timeout_profit" if ret > 0 else "timeout_loss"), close, bar.get("date")
+            outcome = "timeout_flat" if ret == 0 else "timeout_profit" if ret > 0 else "timeout_loss"
+            return outcome, close, bar.get("date")
     return None
 
 
@@ -253,13 +254,15 @@ def _valid_bar(bar, require_open=True) -> bool:
     except (KeyError, TypeError, ValueError):
         return False
     keys = ("open", "high", "low", "close") if require_open or bar.get("open") is not None else ("high", "low", "close")
-    return date.strftime("%Y-%m-%d") == bar["date"] and all(
+    if date.strftime("%Y-%m-%d") != bar["date"] or not all(
         not isinstance(bar.get(key), bool)
         and isinstance(bar.get(key), (int, float))
         and math.isfinite(bar[key])
         and bar[key] > 0
         for key in keys
-    )
+    ):
+        return False
+    return all(bar["low"] <= bar[key] <= bar["high"] for key in ("open", "close") if bar.get(key) is not None)
 
 
 def _verify_no_corporate_action(rec: dict, bars: list, anchor_idx: int, has_price_date: bool, remaining: float) -> bool:
@@ -582,7 +585,7 @@ def cmd_summary(args):
     closed = len(closed_recs)
     counts = {
         o: sum(1 for r in closed_recs if r.get("outcome") == o)
-        for o in ("target_hit", "stop_hit", "timeout_profit", "timeout_loss")
+        for o in ("target_hit", "stop_hit", "timeout_profit", "timeout_loss", "timeout_flat")
     }
     wins = counts["target_hit"] + counts["timeout_profit"]
     returns = [
@@ -613,10 +616,7 @@ def cmd_summary(args):
             "total": len(filtered),
             "open": sum(1 for r in filtered if r.get("status") == "open"),
             "closed": closed,
-            "target_hit": counts["target_hit"],
-            "stop_hit": counts["stop_hit"],
-            "timeout_profit": counts["timeout_profit"],
-            "timeout_loss": counts["timeout_loss"],
+            **counts,
             "win_rate": round(wins / closed * 100, 2) if closed else None,
             "avg_return_pct": round(sum(returns) / len(returns), 2) if returns else None,
         },

@@ -813,8 +813,8 @@
           "description": "K线周期，默认 daily"
         },
         "count": {
-          "type": "number",
-          "description": "返回数据条数，默认 60"
+          "type": "integer",
+          "description": "返回数据条数，正整数，默认 60"
         }
       },
       "required": [
@@ -1955,7 +1955,7 @@
   },
   {
     "name": "evaluate_signals",
-    "description": "评估到期信号：拉取记录日之后的日K，判定 target_hit/stop_hit/timeout 并计算收益，回写存储。记录建议用 record_signal，胜率复盘用 get_signal_summary。历史K线未覆盖记录日时skipped_no_data并保持未结算，不能用较新行情代替。原始信号价与复权K线须有可核实的adjustment_factor，缺失则skipped_price_basis保持未结算。CLI预算300秒，截止前返回并保存已完成结果；complete/deferred/warnings说明未处理记录，下次可重试",
+    "description": "评估到期信号：拉取记录日之后的日K，判定 target_hit/stop_hit/timeout_profit/timeout_loss/timeout_flat（到期持平）并计算收益，回写存储。记录建议用 record_signal，胜率复盘用 get_signal_summary。历史K线未覆盖记录日或开收盘价超出高低区间时skipped_no_data并保持未结算，不能用较新行情代替。原始信号价与复权K线须有可核实的adjustment_factor，缺失则skipped_price_basis保持未结算。CLI预算300秒，截止前返回并保存已完成结果；complete/deferred/warnings说明未处理记录，下次可重试",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1968,7 +1968,7 @@
   },
   {
     "name": "get_signal_summary",
-    "description": "信号胜率汇总（可按 source/symbol/status 过滤）：胜率、平均收益、结果分布与明细。by_source附avg_return_pct、return_samples和sample_warning；仅观察性复盘，样本少不能认定策略有效。",
+    "description": "信号胜率汇总（可按 source/symbol/status 过滤）：胜率、平均收益、结果分布与明细。timeout_flat 为到期持平，计入胜率分母。by_source附avg_return_pct、return_samples和sample_warning；仅观察性复盘，样本少不能认定策略有效。",
     "parameters": {
       "type": "object",
       "properties": {

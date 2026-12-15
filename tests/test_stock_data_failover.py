@@ -195,6 +195,12 @@ def mock_finnhub():
         yield mock_fh
 
 
+def test_missing_yahoo_index_prices_are_unavailable(mock_yfinance):
+    mock_yfinance.Ticker.return_value.info = {"regularMarketPrice": None}
+    rows = cmd_market_indices(Namespace(region="us"))
+    assert rows and all(row.get("note") == "data unavailable" for row in rows)
+
+
 def test_non_cn_indices_fetch_in_parallel_and_keep_symbol_order(mock_yfinance):
     active = 0
     max_active = 0
@@ -527,6 +533,17 @@ class TestKlineYfFailover:
 
 
 class TestQuoteYfFailover:
+    @pytest.mark.parametrize("price", [None, 0, -1, float("nan"), float("inf"), True, "bad"])
+    def test_invalid_yahoo_price_uses_hk_backup(self, mock_yfinance, price):
+        mock_yfinance.Ticker.return_value.info = {"regularMarketPrice": price}
+        with patch("tools.stock_data._quote_tencent", return_value={"price": 345}):
+            quote = quote_yf("00700.HK", evidence=True)
+        assert (quote["price"], quote["source"]) == (345, "tencent")
+
+    def test_valid_current_price_survives_missing_regular_price(self, mock_yfinance):
+        mock_yfinance.Ticker.return_value.info = {"regularMarketPrice": None, "currentPrice": 345}
+        assert _quote_yfinance("00700.HK")["price"] == 345
+
     @patch("tools.stock_data._quote_finnhub")
     @patch("tools.stock_data._quote_yfinance")
     def test_yfinance_success_no_finnhub(self, mock_yf, mock_fh):
@@ -1188,6 +1205,21 @@ class TestQuoteAFailover:
         legs = self._legs(tencent={"price": 1.0}, eastmoney={"price": 2.0})
         assert quote_a(symbol) == {"price": 1.0}
         legs["eastmoney"].assert_not_called()
+
+    @pytest.mark.parametrize("price", [None, 0, -1])
+    def test_unusable_price_does_not_stop_quote_failover(self, price):
+        self._legs(tencent={"price": price}, eastmoney={"price": 1800})
+        result = quote_a("600519", evidence=True)
+        assert (result["source"], result["price"]) == ("eastmoney", 1800)
+
+    def test_metadata_without_price_does_not_stop_quote_failover(self):
+        self._legs(tencent={"name": "stock"}, eastmoney={"price": 1800})
+        assert quote_a("600519") == {"price": 1800}
+
+    def test_eastmoney_boolean_price_is_not_one_yuan(self, monkeypatch):
+        monkeypatch.setattr("tools.stock_data._em_ulist", lambda *_: [{"f12": "600519", "f2": True}])
+        with pytest.raises(ValueError, match="no quote"):
+            _quote_eastmoney("600519")
 
     def test_eastmoney_after_tencent_down(self):
         legs = self._legs(eastmoney={"price": 1800})
@@ -1925,7 +1957,40 @@ class TestMarketStats:
 
 
 class TestCnIndices:
+    def test_complete_index_batch_needs_no_backup(self, monkeypatch):
+        from tools import stock_data
+
+        quotes = {code: {"name": name, "price": 100} for code, name in stock_data._CN_INDICES}
+        monkeypatch.setattr(stock_data, "_cn_indices_eastmoney", lambda: quotes)
+        backup = MagicMock()
+        monkeypatch.setattr(stock_data, "_tencent_batch_fields", backup)
+        assert len(cmd_market_indices(Namespace(region="cn"))) == len(quotes)
+        backup.assert_not_called()
+
+    def test_both_index_sources_unavailable(self, monkeypatch):
+        monkeypatch.setattr("tools.stock_data._em_ulist", lambda *_: [])
+        monkeypatch.setattr("tools.stock_data._tencent_batch_fields", MagicMock(side_effect=ConnectionError("offline")))
+        assert "error" in cmd_market_indices(Namespace(region="cn"))
+
+    @pytest.mark.parametrize("invalid", [0, True])
+    def test_partial_index_batch_only_retries_invalid_prices(self, monkeypatch, invalid):
+        from tools import stock_data
+
+        rows = [
+            {"f12": code[2:], "f13": int(code.startswith("sh")), "f14": name, "f2": 100}
+            for code, name in stock_data._CN_INDICES
+        ]
+        rows[0]["f2"], rows[2]["f2"] = invalid, "nan"
+        monkeypatch.setattr(stock_data, "_em_ulist", lambda *_: rows)
+        backup = MagicMock(return_value={"sh000001": ["", "上证指数", "", "3000"], "sz399006": ["", "", "", "-1"]})
+        monkeypatch.setattr(stock_data, "_tencent_batch_fields", backup)
+        result = cmd_market_indices(Namespace(region="cn"))
+        backup.assert_called_once_with(["sh000001", "sz399006"])
+        assert result[0]["price"] == 3000 and result[1]["price"] == 100
+        assert result[2]["note"] == "data unavailable"
+
     def test_eastmoney_rows_map_to_codes(self, monkeypatch):
+        monkeypatch.setattr("tools.stock_data._tencent_batch_fields", MagicMock(side_effect=ConnectionError("offline")))
         diff = [{"f12": "000001", "f13": 1, "f14": "上证指数", "f2": 3584.58, "f3": -0.5, "f124": 1796972340}]
         diff.append({"f12": "399001", "f13": 0, "f14": "深证成指", "f2": "-"})
         fake = FakeEastmoney(**{"ulist.np": {"data": {"diff": diff}}})
@@ -4357,3 +4422,17 @@ def test_curl_transport_failures_still_retry():
         with patch("tools.stock_data.time.sleep"):
             assert _akshare_retry(source) == {"ok": True}
         assert source.call_count == 2
+
+
+@pytest.mark.parametrize("command", ["kline", "klines"])
+@pytest.mark.parametrize("count", ["0", "-1", "1.5"])
+def test_invalid_kline_count_is_json_error(command, count, monkeypatch):
+    import _cache
+
+    monkeypatch.setenv("STOCK_CACHE_DIR", str(_cache.CACHE_DIR))
+    _cache.cached("kline:v1:AAPL:daily:60", 60, lambda: [{"close": 100}])
+    result = subprocess.run(
+        [sys.executable, "tools/stock_data.py", command, "AAPL", "--count", count], capture_output=True, text=True
+    )
+    assert result.returncode == 1
+    assert "count" in json.loads(result.stdout)["error"]

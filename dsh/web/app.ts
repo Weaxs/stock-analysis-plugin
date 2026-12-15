@@ -51,7 +51,7 @@ const INDEX_NAMES: Record<string, string> = {
   "^N225": "日经225", "^TOPX": "东证指数", "^KS11": "KOSPI", "^KQ11": "KOSDAQ", "^TWII": "台湾加权",
 };
 const SORT_KEYS = new Set<SortKey>(["order", "price", "change_pct", "change", "turnover", "trend"]);
-const EXACT_CODE_RE = /^(?:(?:sh|sz|bj)?\d{6}|\d{4,5}\.HK|\d{4}\.(?:T|TW|TWO)|\d{6}\.(?:KS|KQ)|TIAA\d{6})$/i;
+const EXACT_CODE_RE = /^(?:(?:sh|sz|bj)?\d{6}|\d{1,5}\.HK|\d{4}\.(?:T|TW|TWO)|\d{6}\.(?:KS|KQ)|TIAA\d{6})$/i;
 
 const isRegion = (value: unknown): value is Region => typeof value === "string" && value in REGION_NAMES;
 const isWatchRegion = (value: unknown): value is WatchRegion => value === "fund" || value === "advisor" || isRegion(value);
@@ -391,12 +391,14 @@ function emptyRow(): HTMLTableRowElement {
 
 function renderRows(flash: Map<string, Direction>) {
   const items = state.snap ? visibleItems() : null;
+  const alertsEnabled = !state.fromCache && !state.error;
   const sig = items === null ? "__loading__" : JSON.stringify({
     empty: !state.snap?.watchlist.length,
     sort: state.sort,
     filter: state.filter,
     groups: state.groups,
     alerts: state.alerts,
+    alertsEnabled,
     items,
   });
   if (flash.size === 0 && sig === state.sectionSigs.rows) return;
@@ -429,7 +431,7 @@ function renderRows(flash: Map<string, Direction>) {
     const change = dir(quote?.change_pct);
     const row = el("tr");
     row.dataset.symbol = item.symbol;
-    const hitAlert = alertHit(item.symbol, price);
+    const hitAlert = alertsEnabled && !item.quoteError && !quote?.stale ? alertHit(item.symbol, price) : null;
     if (hitAlert) row.classList.add("is-alert");
 
     const nameCell = el("td", "c-name");
@@ -739,6 +741,13 @@ function schedule() {
   state.pollTimer = setTimeout(poll, (state.snap?.pending ?? 0) > 0 ? POLL_BUSY : POLL_IDLE);
 }
 
+function showRefreshError(error: unknown) {
+  state.error = (error as Error).message;
+  state.signature = "";
+  renderStatus();
+  renderRows(new Map());
+}
+
 async function poll(): Promise<void> {
   clearTimeout(state.pollTimer);
   if (state.inflight) {
@@ -764,8 +773,7 @@ async function poll(): Promise<void> {
       }
     }
   } catch (error) {
-    state.error = (error as Error).message;
-    renderStatus();
+    showRefreshError(error);
   } finally {
     state.inflight = false;
     if (region !== state.region || state.dirty) void poll();
@@ -951,12 +959,10 @@ $("refresh").addEventListener("click", async () => {
   button.classList.add("busy");
   try {
     await post("./api/refresh");
-    state.error = null;
     void poll();
   } catch (error) {
-    state.error = (error as Error).message;
     button.classList.remove("busy");
-    renderStatus();
+    showRefreshError(error);
   } finally {
     state.refreshing = false;
     button.disabled = false;
