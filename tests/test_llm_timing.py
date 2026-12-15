@@ -57,3 +57,13 @@ def test_timing_is_recorded_when_an_operation_fails(capsys):
     logs = capsys.readouterr().err
     assert "model:1" in logs and "seconds=" in logs
     assert "private error" not in logs
+
+
+def test_report_generation_uses_one_long_request():
+    from unittest.mock import Mock
+
+    from tests.e2e import test_analysis_quality as quality
+
+    base = Mock()
+    assert quality.client.__wrapped__(base) is base.with_options.return_value
+    base.with_options.assert_called_once_with(timeout=240, max_retries=0)

@@ -24,6 +24,12 @@ pytestmark = [
 ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.fixture(scope="module")
+def client(client):
+    # Spend the two 120s attempts on a single long report or review.
+    return client.with_options(timeout=240, max_retries=0)
+
+
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case["id"])
 def test_final_report_is_grounded_in_fixed_evidence(client, case):
     schemas = {s["name"]: s for s in TOOL_SCHEMAS}

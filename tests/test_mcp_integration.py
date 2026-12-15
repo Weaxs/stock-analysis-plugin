@@ -842,12 +842,8 @@ def test_worker_execute_edge_cases_and_module_cleanup(tmp_path, monkeypatch):
     sys.modules.pop("broken_mod", None)
 
 
-def test_kline_count_round_trip(monkeypatch):
-    import _cache
-
-    monkeypatch.setenv("STOCK_CACHE_DIR", str(_cache.CACHE_DIR))
-    rows = [{"close": i} for i in range(1, 61)]
-    _cache.cached("kline:v1:AAPL:daily:60", 60, lambda: rows)
+def test_kline_count_round_trip(offline_kline_symbol):
+    rows = list(range(1, 61))
     got = _by_id(
         INIT,
         INITIALIZED,
@@ -856,7 +852,7 @@ def test_kline_count_round_trip(monkeypatch):
                 "jsonrpc": "2.0",
                 "id": index,
                 "method": "tools/call",
-                "params": {"name": "get_kline", "arguments": {"symbol": "AAPL", **args}},
+                "params": {"name": "get_kline", "arguments": {"symbol": offline_kline_symbol, **args}},
             }
             for index, args in enumerate(({}, {"count": 1.0}, {"count": 1.5}, {"count": 0}, {"count": -1}), 2)
         ),
@@ -864,7 +860,7 @@ def test_kline_count_round_trip(monkeypatch):
     for index, expected in ((2, rows), (3, rows[-1:])):
         result = got[index]["result"]
         assert not result["isError"]
-        assert json.loads(result["content"][0]["text"]) == expected
+        assert [row["close"] for row in json.loads(result["content"][0]["text"])] == expected
     for index in (4, 5, 6):
         result = got[index]["result"]
         assert result["isError"]

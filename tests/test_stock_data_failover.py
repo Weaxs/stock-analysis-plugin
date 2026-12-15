@@ -4426,13 +4426,11 @@ def test_curl_transport_failures_still_retry():
 
 @pytest.mark.parametrize("command", ["kline", "klines"])
 @pytest.mark.parametrize("count", ["0", "-1", "1.5"])
-def test_invalid_kline_count_is_json_error(command, count, monkeypatch):
-    import _cache
-
-    monkeypatch.setenv("STOCK_CACHE_DIR", str(_cache.CACHE_DIR))
-    _cache.cached("kline:v1:AAPL:daily:60", 60, lambda: [{"close": 100}])
+def test_invalid_kline_count_is_json_error(command, count, offline_kline_symbol):
     result = subprocess.run(
-        [sys.executable, "tools/stock_data.py", command, "AAPL", "--count", count], capture_output=True, text=True
+        [sys.executable, "tools/stock_data.py", command, offline_kline_symbol, "--count", count],
+        capture_output=True,
+        text=True,
     )
     assert result.returncode == 1
     assert "count" in json.loads(result.stdout)["error"]

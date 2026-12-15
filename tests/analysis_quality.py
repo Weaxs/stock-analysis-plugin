@@ -159,7 +159,6 @@ def _review_report_once(client, model, case, report, *, request_context=None, to
     """Review all final claims in a fresh model context, separate from the author."""
     response = client.chat.completions.create(
         model=model,
-        timeout=120,
         tools=[
             {
                 "type": "function",
