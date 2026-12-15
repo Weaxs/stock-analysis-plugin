@@ -39,7 +39,8 @@ if (!API_KEY || !BASE_URL || !MODEL) {
 }
 
 const WORK = process.env.SMOKE_WORKDIR || mkdtempSync(join(tmpdir(), `host-smoke-${host}-`));
-const QUESTION =
+const reportFile = process.argv[3] === "--quality" ? process.argv[4] : null;
+const QUESTION = reportFile ? readFileSync(0, "utf8") :
   "Use the get_quote tool to check AAPL's latest price. Reply with only the price number.";
 const MAX_ATTEMPTS = 2;
 
@@ -60,6 +61,13 @@ function assertCond(cond, msg) {
 // { ok, log, tail }: ok = pass this attempt, log = per-attempt status line,
 // tail = raw output for the failure message. Returns on first ok, else throws.
 function retryQA(label, run) {
+  if (reportFile) {
+    // The Python evaluator verifies CLI calls and grades the first answer.
+    const result = run(1);
+    assertCond(result.final?.trim(), label + " did not complete the report turn");
+    writeFileSync(reportFile, result.final);
+    return;
+  }
   let tail = "";
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     const r = run(attempt);
@@ -126,6 +134,7 @@ async function smokePi() {
       } catch { /* partial lines */ }
     }
     return {
+      final: finalText,
       ok: calledGetQuote && /\d/.test(finalText),
       log: `toolCalled=${calledGetQuote} final=${finalText.slice(0, 80)}`,
       tail: out,
@@ -170,16 +179,17 @@ function smokeOpenclaw() {
     "--strict-json",
   ]);
   oc(["config", "set", "agents.defaults.model.primary", `smokellm/${MODEL}`]);
-  oc(["config", "set", "tools.allow", '["get_quote"]', "--strict-json"]);
+  oc(["config", "set", "tools.allow", JSON.stringify(reportFile ? ["get_quote", "run_backtest"] : ["get_quote"]), "--strict-json"]);
 
   retryQA("openclaw", () => {
     const sessionKey = `agent:main:smoke-${Date.now()}`;
     const out = oc([
       "agent", "--local", "--session-key", sessionKey,
-      "-m", QUESTION, "--json", "--timeout", "180",
+      "-m", QUESTION, "--json", "--timeout", reportFile ? "600" : "180",
     ]);
     const parsed = JSON.parse(out);
     const text = (parsed.payloads || []).map((p) => p.text || "").join("\n");
+    if (reportFile) return { final: text };
     // Current OpenClaw stores active sessions in SQLite, not session files.
     const calledGetQuote = oc(["sessions", "tail", "--session-key", sessionKey, "--tail", "80"]).includes("get_quote");
     return {
@@ -277,6 +287,7 @@ assert runtime['base_url'].rstrip('/') == os.environ['OPENAI_BASE_URL'].rstrip('
     const toolRoundTrip = processResult.status === 0 && calledGetQuote && usage.completed === true && usage.failed === false;
     const hasNumber = /\d{2,}/.test(out);
     return {
+      final: toolRoundTrip ? out : "",
       ok: toolRoundTrip && hasNumber,
       log: `exit=${processResult.status} toolCalled=${calledGetQuote} apiCalls=${usage.api_calls} numeric=${hasNumber}`,
       tail: `${out}\n${processResult.stderr || ""}\n${usage.failure || ""}`.replaceAll(API_KEY, "<REDACTED>"),
@@ -360,6 +371,7 @@ function smokeDsh() {
     const calledTools = existsSync(calledToolsLog) ? readFileSync(calledToolsLog, "utf-8") : "";
     const calledGetQuote = calledTools.split("\n").includes("get_quote");
     return {
+      final: out,
       ok: calledGetQuote && /\d/.test(out),
       log: `toolCalled=${calledGetQuote} tools=[${calledTools.trim().replaceAll("\n", ",")}] final=${out.trim().slice(0, 80)}`,
       tail: out,
@@ -370,7 +382,7 @@ function smokeDsh() {
 const runners = { pi: smokePi, openclaw: smokeOpenclaw, hermes: smokeHermes, dsh: smokeDsh };
 try {
   await runners[host]();
-  console.log(`\nOK: ${host} real-host smoke passed`);
+  if (!reportFile) console.log(`\nOK: ${host} real-host smoke passed`);
 } catch (err) {
   console.error(`\nFAIL: ${host} real-host smoke: ${err.message}`);
   process.exit(1);

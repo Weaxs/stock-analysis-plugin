@@ -306,6 +306,8 @@ jobs:
           node tests/e2e/test_dsh_web.mjs "$RUNNER_TEMP/$archive"
 
   e2e-host:
+    name: ${{ matrix.mode == 'quality' && 'analysis-quality' || 'e2e-host' }} (${{ matrix.host }})
+    continue-on-error: ${{ matrix.mode == 'quality' }}
     # Real-host smoke: install the plugin into the actual pi / openclaw /
     # hermes / dsh runtime and run one QA turn through the host's own agent
     # loop. This is a BLOCKING check — the smoke script retries the QA
@@ -316,6 +318,7 @@ jobs:
       fail-fast: false
       matrix:
         host: [pi, openclaw, hermes, dsh]
+        mode: [smoke, quality]
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
@@ -352,12 +355,26 @@ jobs:
         run: npm i -g @deepseek-ai/dsh@0.3.0-rc.1 pnpm@10
 
       - name: dsh research presets and persistent runtime (offline)
-        if: matrix.host == 'dsh'
+        if: matrix.host == 'dsh' && matrix.mode == 'smoke'
         run: |
           npm run build:dsh
           node tests/e2e/test_dsh_research.mjs "$(npm root -g)/@deepseek-ai/dsh"
 
+      - name: Install report evaluator
+        if: matrix.mode == 'quality'
+        run: python -m pip install -r tools/requirements.txt -r requirements-dev.txt
+
+      - name: Grade installed host report
+        if: matrix.mode == 'quality'
+        env:
+          QUALITY_HOST: ${{ matrix.host }}
+          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL || vars.OPENAI_BASE_URL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_MODEL: ${{ secrets.OPENAI_MODEL || vars.OPENAI_MODEL }}
+        run: bash .github/scripts/run-llm.sh optional pytest tests/e2e/test_analysis_quality.py::test_installed_host_report -m integration_llm -v
+
       - name: Real-host smoke QA (${{ matrix.host }})
+        if: matrix.mode == 'smoke'
         env:
           OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL || vars.OPENAI_BASE_URL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

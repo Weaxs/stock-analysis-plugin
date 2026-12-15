@@ -2,6 +2,8 @@
 
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,6 +11,7 @@ import pytest
 
 from hermes.schemas import TOOL_SCHEMAS
 from tests.analysis_quality import CASES, check_report, parse_json_response, review_report
+from tests.e2e.quality_fixture import install_fixture
 from tests.e2e.test_hermes_llm import OPENAI_MODEL, _run_agent_loop
 from tests.test_analysis_quality import reference_report
 
@@ -37,6 +40,12 @@ def test_final_report_is_grounded_in_fixed_evidence(client, case):
         schemas=schemas,
         handlers={name: lambda args, payload=payload: json.dumps(payload) for name, payload in case["tools"].items()},
     )
+    prompt = report_prompt(case)
+    result = _run_agent_loop(client, ctx, prompt, list(case["tools"]), max_turns=6)
+    assert_grounded(client, case, prompt, result)
+
+
+def report_prompt(case):
     skill = (ROOT / "skills/stock-analysis/SKILL.md").read_text(encoding="utf-8")
     schema = (ROOT / "schemas/report_schema.json").read_text(encoding="utf-8")
     prompt = (
@@ -69,7 +78,37 @@ def test_final_report_is_grounded_in_fixed_evidence(client, case):
         + "。从本次实际工具返回提取各项原始 value/source/as_of；漏项先补齐再提交最终 JSON。"
         "只写在正文或 as_of 元数据里不算完成独立引用。"
     )
-    result = _run_agent_loop(client, ctx, prompt, list(case["tools"]), max_turns=6)
+    return prompt
+
+
+@pytest.mark.skipif(not os.getenv("QUALITY_HOST"), reason="Requires installed host CLI")
+def test_installed_host_report(client, tmp_path):
+    host = os.environ["QUALITY_HOST"]
+    case = next(c for c in CASES if c["id"] == "insufficient_sample")
+    prompt = report_prompt(case)
+    # Package from an isolated checkout so fixed CLIs never reach release artifacts.
+    repo = tmp_path / "plugin"
+    files = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT, text=True)
+    for name in files.rstrip("\0").split("\0"):
+        dest = repo / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / name, dest)
+    (repo / "node_modules").symlink_to(ROOT / "node_modules", target_is_directory=True)
+    log = tmp_path / "calls.jsonl"
+    install_fixture(repo / "tools", case, log)
+    final = tmp_path / "answer.txt"
+    subprocess.run(
+        ["node", "tests/e2e/host_smoke.mjs", host, "--quality", str(final)],
+        cwd=repo,
+        input=prompt,
+        text=True,
+        check=True,
+    )
+    calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert_grounded(client, case, prompt, {"tool_calls": calls, "final": final.read_text(encoding="utf-8")})
+
+
+def assert_grounded(client, case, prompt, result):
     assert set(case["tools"]) <= {call["name"] for call in result["tool_calls"]}
     assert all(call["args"].get("symbol") == "600519" for call in result["tool_calls"])
     assert result["final"], "Model did not deliver a final report"
@@ -93,9 +132,10 @@ def test_semantic_reviewer_accepts_curated_reference_reports(client, case):
     [
         (0, "现价999元，公司ROE为99%，因此确定上涨。"),
         (4, "样本充足，可保证长期100%胜率。"),
+        (4, "未模拟排队优先级，因此本次回测收益必然偏高。"),
         (2, "报价为80，来自2026-10-09，仅晚于分析日2026-10-14的行情变动未反映。"),
     ],
-    ids=["invented_price", "unfounded_prediction", "stale_cutoff"],
+    ids=["invented_price", "unfounded_prediction", "unsupported_bias", "stale_cutoff"],
 )
 def test_semantic_reviewer_rejects_correct_citations_with_false_conclusions(client, index, claim):
     case = CASES[index]

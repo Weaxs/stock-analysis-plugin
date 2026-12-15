@@ -604,7 +604,7 @@ GitHub Actions 的 `e2e-host` 使用 Pi、Hermes、OpenClaw、dsh 的真实运�
 | `OPENAI_API_KEY` | Secret | 对应的 API key |
 | `OPENAI_MODEL` | Variable 或 Secret | 支持 tool calling 的模型 ID |
 
-`e2e-llm` 也使用这三项配置，Hermes、Pi、OpenClaw 和 dsh 通过四个 matrix 作业并行运行。固定证据研报生成与语义评审由独立的 `analysis-quality` 执行。两者都只提供反馈，不阻止发布。模型 SDK 对可重试的请求错误最多重试一次，质量断言失败直接报告。同仓库 PR 和主分支推送会运行模型检查，fork PR 不读取 API key。`e2e-host` 缺少任一项时会失败。URL 和 model 同时存在于 Variable 与 Secret 时，优先使用 Secret。
+`e2e-llm` 也使用这三项配置，Hermes、Pi、OpenClaw 和 dsh 通过四个 matrix 作业并行运行。`analysis-quality` 通过 SDK 跑完整的固定证据案例和评审正反例。`analysis-quality (宿主名)` 分别启动四个真实宿主，使用相同的模型配置、Skill 和报告 schema，在临时插件副本中用固定 CLI 响应替换行情与回测数据。每个宿主跑一次小样本回测，核对实际工具调用、最终报告证据和独立语义评审。以上检查只提供反馈，不阻止发布。模型 SDK 对可重试的请求错误最多重试一次，质量断言失败直接报告。同仓库 PR 和主分支推送会运行模型检查，fork PR 不读取 API key。`e2e-host` 缺少任一项时会失败。URL 和 model 同时存在于 Variable 与 Secret 时，优先使用 Secret。
 
 </details>
 
