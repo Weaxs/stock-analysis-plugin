@@ -66,4 +66,4 @@ def test_report_generation_uses_one_long_request():
 
     base = Mock()
     assert quality.client.__wrapped__(base) is base.with_options.return_value
-    base.with_options.assert_called_once_with(timeout=240, max_retries=0)
+    base.with_options.assert_called_once_with(timeout=420, max_retries=0)

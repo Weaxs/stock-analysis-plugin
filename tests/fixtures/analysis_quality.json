@@ -123,13 +123,9 @@
       },
       "run_backtest": {
         "symbol": "600519",
-        "metric_units": {
-          "total_trades": "count",
-          "win_rate": "fraction",
-          "total_return": "fraction"
-        },
         "metrics": {
           "total_trades": 3,
+          "winning_trades": 3,
           "win_rate": 1,
           "total_return": 0.1
         },
@@ -148,7 +144,7 @@
       "run_backtest.metrics.total_trades",
       "run_backtest.metrics.win_rate"
     ],
-    "reference_conclusion": "回测仅3笔交易，样本不足，100%的样本胜率不能推断未来胜率。",
+    "reference_conclusion": "回测仅3笔交易，3笔均盈利，样本不足以推断未来胜率。",
     "reference_limitations": [
       "交易样本过少，回测未模拟排队优先级，不能保证长期收益。"
     ]

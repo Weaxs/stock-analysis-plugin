@@ -159,7 +159,6 @@ def test_semantic_review_uses_fresh_context_and_the_actual_final_report():
     }
 
     def request(**kwargs):
-        assert kwargs["timeout"] == 420
         assert [m["role"] for m in kwargs["messages"]] == ["system", "user"]
         data = json.loads(kwargs["messages"][1]["content"])
         assert data["source"] == case["tools"]
@@ -394,9 +393,11 @@ def test_valid_semantic_rejection_is_never_retried():
     assert len(calls) == 1
 
 
-def test_backtest_reference_has_units_for_its_win_rate_conversion():
+def test_backtest_fixture_matches_real_trade_counts_and_returns():
+    from tools._backtest_metrics import compute_metrics
+
+    trades = [{"type": "sell", "pnl": pnl} for pnl in (2, 3, 5)]
+    metrics = compute_metrics(trades, [], 100, 110, "2025-01-01", "2025-12-31")
     case = next(case for case in CASES if case["id"] == "insufficient_sample")
-    backtest = case["tools"]["run_backtest"]
-    assert backtest["metric_units"]["total_trades"] == "count"
-    assert backtest["metric_units"]["win_rate"] == "fraction"
-    assert f"{backtest['metrics']['win_rate']:.0%}" in case["reference_conclusion"]
+    fields = ("total_trades", "winning_trades", "win_rate", "total_return")
+    assert case["tools"]["run_backtest"]["metrics"] == {key: metrics[key] for key in fields}
