@@ -926,7 +926,7 @@ function selectRegion(region: Region, focus = false) {
 
 const closest = <T extends Element>(event: Event, selector: string) => (event.target as Element | null)?.closest<T>(selector) ?? null;
 
-$("add-toggle").addEventListener("click", () => setAddForm($("add-form").hidden));
+$("add-toggle").addEventListener("click", () => setAddForm(Boolean($("add-form").hidden)));
 $("add-cancel").addEventListener("click", () => setAddForm(false));
 $("add-form").addEventListener("submit", event => {
   event.preventDefault();

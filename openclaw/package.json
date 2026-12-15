@@ -13,8 +13,8 @@
       "minGatewayVersion": "2026.3.24-beta.2"
     },
     "build": {
-      "openclawVersion": "2026.12.10",
-      "pluginSdkVersion": "2026.12.10"
+      "openclawVersion": "2026.12.12",
+      "pluginSdkVersion": "2026.12.12"
     }
   },
   "scripts": {

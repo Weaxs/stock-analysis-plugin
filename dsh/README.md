@@ -61,7 +61,7 @@ allowBuilds:
 
 ## 按需工具发现
 
-dsh 0.3.0-rc.1 通过 `AgentToolRegistry` 为每个 Agent 单独加载工具，0.2.2 沿用 `when` 条件。原生模式下，首次请求只提供 `stock_tool_search` 和其他插件的工具。搜索 `get_quote` 并设置 `limit: 1` 后，下一次请求会增加 `get_quote`，其他 Agent 的工具列表保持不变。
+dsh 0.3.0-rc.2 通过 `AgentToolRegistry` 为每个 Agent 单独加载工具，0.2.2 沿用 `when` 条件。原生模式下，首次请求只提供 `stock_tool_search` 和其他插件的工具。搜索 `get_quote` 并设置 `limit: 1` 后，下一次请求会增加 `get_quote`，其他 Agent 的工具列表保持不变。
 
 按需发现只控制工具加载，不改变 83 个分析工具的名称、参数和输出。搜索支持中文描述、英文关键词或确切工具名，例如 `财务`、`get_quote`、`run_backtest`；命中工具在下一次模型请求提供完整 schema，再按原名调用。默认最多加载 5 项，`limit` 可设 1 到 20；无匹配返回空列表。
 
