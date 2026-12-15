@@ -10,7 +10,7 @@ import pandas as pd
 from stock_data import detect_market
 
 
-def _backtest_helpers():
+def _backtest_module():
     import sys
 
     mod = sys.modules.get("tools.backtest") or sys.modules.get("backtest")
@@ -165,7 +165,7 @@ def simulate_portfolio(
     start: str | None = None,
 ) -> dict:
     """Multi-asset portfolio simulation with optional periodic rebalancing, DCA, and multi-position signals."""
-    bt = _backtest_helpers()
+    bt = _backtest_module()
     if not datasets:
         raise ValueError("datasets must contain at least one symbol")
     if not math.isfinite(capital) or capital <= 0:
