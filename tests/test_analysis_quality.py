@@ -401,3 +401,54 @@ def test_backtest_fixture_matches_real_trade_counts_and_returns():
     case = next(case for case in CASES if case["id"] == "insufficient_sample")
     fields = ("total_trades", "winning_trades", "win_rate", "total_return")
     assert case["tools"]["run_backtest"]["metrics"] == {key: metrics[key] for key in fields}
+
+
+def test_host_quality_fixture_records_only_matching_tool_calls(tmp_path):
+    import json
+    import subprocess
+    import sys
+
+    from tests.e2e.quality_fixture import install_fixture
+
+    case = next(c for c in CASES if c["id"] == "insufficient_sample")
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    log = tmp_path / "calls.jsonl"
+    install_fixture(tools, case, log)
+    quote = [sys.executable, tools / "stock_data.py", "quote"]
+    assert subprocess.run([*quote, "AAPL"], capture_output=True).returncode != 0
+    assert json.loads(subprocess.check_output([*quote, "600519"])) == case["tools"]["get_quote"]
+    run = [sys.executable, tools / "backtest.py", "run", "fixture.yaml", "600519", "--capital", "1000000"]
+    assert json.loads(subprocess.check_output(run)) == case["tools"]["run_backtest"]
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [call["name"] for call in calls] == ["get_quote", "run_backtest"]
+    assert calls[1]["args"]["strategy"] == "fixture.yaml"
+
+
+def test_reviewer_receives_only_relevant_method_descriptions_separate_from_evidence():
+    import json
+    from types import SimpleNamespace
+
+    case = next(c for c in CASES if c["id"] == "insufficient_sample")
+
+    def request(**kwargs):
+        context = json.loads(kwargs["messages"][-1]["content"])
+        assert set(context["methods"]) == set(case["tools"])
+        assert "前日收盘信号、次日开盘成交" in context["methods"]["run_backtest"]
+        assert context["source"] == case["tools"]
+        return _review_response(ACCEPTED_REVIEW)
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=request)))
+    review_report(client, "test", case, reference_report(case))
+
+
+def test_review_keeps_task_and_evidence_requirements_without_generation_templates():
+    from tests.e2e.test_analysis_quality import report_prompt, report_task
+
+    case = next(c for c in CASES if c["id"] == "insufficient_sample")
+    task = report_task(case)
+    assert "fixture.yaml" in task and "execution.limitations" in task
+    assert all(path in task for path in case["required_paths"])
+    assert "Report schema:" not in task and "Skill:" not in task
+    prompt = report_prompt(task)
+    assert task in prompt and "Report schema:" in prompt and "Skill:" in prompt

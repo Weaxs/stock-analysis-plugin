@@ -1,0 +1,87 @@
+// Run with a staged npm tarball. Only the disposable profile sees the fixture.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium } from "playwright-core";
+
+const tarball = resolve(process.argv[2]);
+const home = mkdtempSync(join(tmpdir(), "stock-web-"));
+const watchlist = join(home, "stock-analysis", "watchlist.json");
+const env = { ...process.env, DSH_HOME: home, STOCK_WATCHLIST_FILE: watchlist };
+let server, browser;
+try {
+  execFileSync("dsh", ["plugin", "--profile", "web", "add", tarball], { cwd: home, env, stdio: "inherit" });
+  const tools = join(home, "profiles/web/node_modules/@weaxs/dsh-stock-analysis/tools");
+  for (const script of ["stock_data.py", "trading_calendar.py", "name_resolver.py"]) {
+    const target = join(tools, script);
+    unlinkSync(target); // pnpm may hard-link files from its store.
+    copyFileSync(new URL("./dsh_market_fixture.py", import.meta.url), target);
+  }
+  server = spawn("dsh", ["web", "--no-open", "--host", "127.0.0.1", "--port", "0"], { cwd: home, env });
+  // The launch URL includes the local login token. Never echo it into CI logs.
+  const url = await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error("dsh web startup timed out")), 60000);
+    const fail = () => { clearTimeout(timeout); reject(new Error("dsh web failed to start")); };
+    server.once("error", fail);
+    server.once("exit", fail);
+    for (const stream of [server.stdout, server.stderr]) {
+      let output = "";
+      stream.on("data", chunk => {
+        output = (output + chunk).slice(-8192);
+        const match = output.match(/dsh web: (http:\/\/127\.0\.0\.1:\d+\/\S+)\s/);
+        if (match) { clearTimeout(timeout); resolve(match[1]); }
+      });
+    }
+  });
+  browser = await chromium.launch({ channel: "chrome" });
+  const page = await browser.newPage({ locale: "zh-CN" });
+  page.setDefaultTimeout(45000); // Allow two idle polling cycles on busy runners.
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.name));
+  await page.goto(url).catch(() => { throw new Error("dsh web navigation failed"); });
+  const panel = page.getByRole("button", { name: "股票仪表盘", exact: true });
+  const frame = page.frameLocator('iframe[title="股票仪表盘"]');
+  const row = frame.locator('#rows tr[data-symbol="AAPL"]');
+  const symbols = () => JSON.parse(readFileSync(watchlist, "utf8")).symbols;
+  for (const [name, action] of [["预览版说明", "继续"], ["开始使用", "关闭"]]) {
+    await page.addLocatorHandler(page.getByRole("dialog", { name }), dialog =>
+      dialog.getByRole("button", { name: action }).click());
+  }
+  await panel.click();
+  await frame.locator('#market-tabs [data-region="us"]').click();
+  await frame.locator('#market-tabs [data-region="us"][aria-selected="true"]').waitFor();
+  await frame.locator("#add-toggle").click();
+  await frame.locator("#symbol-input").fill("AAPL,BAD!");
+  await frame.locator("#add-submit").click();
+  await frame.locator("#add-message").filter({ hasText: "股票代码格式不正确" }).waitFor();
+  await frame.locator("#symbol-input").fill("AAPL");
+  await frame.locator("#add-submit").click();
+  await row.getByText("123.45", { exact: true }).waitFor();
+  assert.deepEqual(symbols(), ["AAPL"]);
+  await frame.locator("body").evaluate(() => {
+    for (const key of Object.keys(localStorage)) if (key.endsWith(":snapshot") && key.startsWith("stock-dashboard:")) localStorage.removeItem(key);
+  });
+  await page.reload();
+  await panel.click();
+  await frame.locator('#market-tabs [data-region="us"][aria-selected="true"]').waitFor();
+  await row.getByText("123.45", { exact: true }).waitFor();
+  await row.locator("[data-remove]").click();
+  await row.waitFor({ state: "detached" });
+  assert.deepEqual(symbols(), []);
+  await frame.locator("#watch-undo button").click();
+  await row.getByText("123.45", { exact: true }).waitFor();
+  assert.deepEqual(symbols(), ["AAPL"]);
+  assert.deepEqual(errors, []);
+  console.log("PASS installed dsh web sidebar, market switch, validation, quote, reload, remove and undo");
+} finally {
+  await browser?.close();
+  if (server?.pid && server.exitCode === null && !server.signalCode) {
+    const exit = once(server, "exit");
+    server.kill();
+    await exit;
+  }
+  rmSync(home, { recursive: true, force: true });
+}

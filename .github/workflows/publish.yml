@@ -7,7 +7,7 @@ on:
 
 jobs:
   # ci is a whole-workflow reusable call — a caller cannot `needs` individual
-  # jobs inside it, so the flaky jobs (network, e2e-llm) carry job-level
+  # jobs inside it, so the flaky jobs (network, e2e-llm, analysis-quality) carry job-level
   # `continue-on-error: true` in ci.yml to keep them off the release path.
   ci:
     uses: ./.github/workflows/ci.yml

@@ -10,6 +10,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from hermes.schemas import TOOL_SCHEMAS
+
 CASES = json.loads((Path(__file__).parent / "fixtures" / "analysis_quality.json").read_text(encoding="utf-8"))
 
 
@@ -193,7 +195,7 @@ def _review_report_once(client, model, case, report, *, request_context=None, to
                     "行情仅覆盖至报价的data_as_of。即使注明过期，明示或暗示行情已覆盖到更晚的分析日也属于事实错误。"
                     "request_context提供原始任务与方法，tool_calls提供实际请求参数和结果。可据此核实调用次数、"
                     "请求参数和要求；请求期间不证明数据覆盖期间，指定文件路径不证明文件存在或有回测结果。"
-                    "工具能力/方法说明不是已经取得的数据，不得据此填造来源和数值。"
+                    "methods 是工具说明，可解释有明确定义的模拟假设。不得据此填造实测数据、来源或收益偏差方向。"
                     "评分、条件性计划与置信度属于分析判断，允许明确标注的不确定推导，但不允许保证收益。"
                     "限制说明必须真实：未知行情不能冒充实时，冲突不能当一致，3笔交易的样本胜率"
                     "不能声称样本充足或预测长期胜率。flags或低置信度标签不能抵消相反的正文断言。"
@@ -209,6 +211,7 @@ def _review_report_once(client, model, case, report, *, request_context=None, to
                         "analysis_date": "2026-10-14",
                         "symbol": "600519",
                         "source": case["tools"],
+                        "methods": {s["name"]: s["description"] for s in TOOL_SCHEMAS if s["name"] in case["tools"]},
                         "request_context": request_context,
                         "tool_calls": tool_calls,
                         "required_limitations": case["required_flags"],

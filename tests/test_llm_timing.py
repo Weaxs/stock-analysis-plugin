@@ -59,11 +59,11 @@ def test_timing_is_recorded_when_an_operation_fails(capsys):
     assert "private error" not in logs
 
 
-def test_report_generation_uses_one_long_request():
+def test_report_generation_allows_one_sdk_retry():
     from unittest.mock import Mock
 
     from tests.e2e import test_analysis_quality as quality
 
     base = Mock()
     assert quality.client.__wrapped__(base) is base.with_options.return_value
-    base.with_options.assert_called_once_with(timeout=420, max_retries=0)
+    base.with_options.assert_called_once_with(timeout=420, max_retries=1)

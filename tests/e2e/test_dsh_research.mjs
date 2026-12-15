@@ -11,7 +11,7 @@ const pkg = async n => import(pathToFileURL(require.resolve(n)).href);
 const { parse } = require("yaml");
 const overlay = parse(readFileSync(new URL("../../dsh/research.patch.yml", import.meta.url), "utf8"));
 const definitions = overlay.find(row => row.insert).insert;
-const manifest = JSON.parse(readFileSync(new URL("../../openclaw/openclaw.plugin.json", import.meta.url), "utf8"));
+const fixtures = JSON.parse(readFileSync(new URL("../fixtures/stateless_analysis.json", import.meta.url), "utf8"));
 const { Context } = await pkg('@deepseek-ai/cordis');
 const { default: Loader } = await pkg('@deepseek-ai/cordis-plugin-loader');
 const { default: Group } = await pkg('@deepseek-ai/cordis-plugin-group');
@@ -33,9 +33,10 @@ try {
     await ctx.plugin(module.default ?? module, config);
   }
 
-  const names = [...manifest.contracts.tools, "host_write"];
-  for (const name of names) ctx.tools.register(defineTool({
-    name, description: name, parameters: {},
+  // Exercise the actual bundle under preset restrictions, with tools eagerly visible.
+  await ctx.plugin(await import(pathToFileURL(resolve(repo, "dsh/dist/index.js")).href), { toolDiscovery: false });
+  ctx.tools.register(defineTool({
+    name: "host_write", description: "host_write", parameters: {},
     output: { schema: { type: "string" }, render: (_a, value) => [{ type: "text", text: value }] },
     execute: async () => '{}',
   }));
@@ -72,7 +73,23 @@ try {
     const visible = ctx.tools.getAll(handle.agent).map(t => t.name);
     assert(visible.includes(test.present), `${id} required tool`);
     assert(!visible.includes(test.absent), `${id} excludes other role tool`);
-    if (id === "stock-technical") assert(visible.includes("evaluate_factor") && !visible.includes("analyze_earnings_revisions"));
+    if (id === "stock-technical") {
+      assert(visible.includes("evaluate_factor") && !visible.includes("analyze_earnings_revisions"));
+      const { ToolStep } = await pkg("@deepseek-ai/dsh-tools/pipeline");
+      const { ToolCallId } = await pkg("@deepseek-ai/dsh-llm");
+      const { agent } = handle;
+      const batch = await ctx.tools.execute({
+        calls: [{ type: "tool-call", id: ToolCallId("factor"), name: "evaluate_factor",
+          arguments: JSON.stringify(fixtures.evaluate_factor.args) }],
+        agent, toolStep: ToolStep.capture(ctx.tools, agent), signal: new AbortController().signal,
+      });
+      const { result } = batch.results[0];
+      assert.equal(result.isError, false, JSON.stringify(result));
+      const report = JSON.parse(result.value);
+      assert.equal(report.rank_ic_samples, 1);
+      assert(Math.abs(report.mean_rank_ic - 1) < 1e-10);
+      console.log("PASS dsh technical preset -> evaluate_factor -> Python -> RankIC");
+    }
     if (id === "stock-fundamentals") assert(visible.includes("analyze_earnings_revisions") && !visible.includes("evaluate_factor"));
     if (id === "stock-events") assert(visible.includes("get_dividends"), "event-driven dividend calendar workflow is available");
     if (id !== "stock-research") {
