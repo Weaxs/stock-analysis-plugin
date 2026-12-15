@@ -43,6 +43,7 @@
     "hermes/",
     "!hermes/**/__pycache__/**",
     "!mcp_host/**/__pycache__/**",
+    "REFERENCE.md",
     "docs/mcp.md",
     "tools/**/*.py",
     "tools/cli_budgets.json",
