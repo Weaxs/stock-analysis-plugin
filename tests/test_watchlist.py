@@ -158,3 +158,18 @@ class TestMain:
             with pytest.raises(SystemExit) as exc_info:
                 tools.watchlist.main()
             assert exc_info.value.code == 1
+
+
+def test_watchlist_limit_after_deduplication(tmp_path, monkeypatch, capsys):
+    from tools.watchlist import main
+
+    path = tmp_path / "watchlist.json"
+    monkeypatch.setenv("STOCK_WATCHLIST_FILE", str(path))
+    symbols = ["600519", "sh600519"] + [f"S{i}" for i in range(29)]
+    path.write_text(json.dumps({"symbols": symbols}), encoding="utf-8")
+    assert get_watchlist()["count"] == 30
+    path.write_text(json.dumps({"symbols": [*symbols, "MSFT"]}), encoding="utf-8")
+    with patch("sys.argv", ["watchlist.py", "list"]), pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 1
+    assert "30" in json.loads(capsys.readouterr().out)["error"]

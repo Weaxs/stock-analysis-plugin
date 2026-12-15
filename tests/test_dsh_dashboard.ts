@@ -149,6 +149,11 @@ try {
     env: { ...process.env, STOCK_WATCHLIST_FILE: parityFile },
   }));
   assert.deepEqual(pythonWatchlist.symbols, readWatchlist(parityFile), "Python and dashboard preserve the same first spelling");
+  const oversized = JSON.stringify({ symbols: Array.from({ length: 31 }, (_, i) => `S${i}`) });
+  writeFileSync(parityFile, oversized);
+  assert.throws(() => readWatchlist(parityFile), /最多保存 30/);
+  assert.throws(() => writeWatchlist(parityFile, ["AAPL"]), /最多保存 30/);
+  assert.equal(readFileSync(parityFile, "utf8"), oversized);
   writeFileSync(watchlistFile, "{broken", "utf8");
   assert.throws(() => readWatchlist(watchlistFile), /损坏/);
   {

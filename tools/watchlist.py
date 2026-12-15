@@ -16,6 +16,8 @@ from _subproc import error_message, utf8_stdio
 from gather import Collection, gather_analysis
 from stock_data import _cn_code
 
+MAX_WATCHLIST = 30
+
 
 def has_analysis_data(data) -> bool:
     if not isinstance(data, dict):
@@ -93,6 +95,8 @@ def get_watchlist() -> dict:
         if key not in keys:
             keys.add(key)
             symbols.append(symbol)
+    if len(symbols) > MAX_WATCHLIST:
+        raise ValueError(f"Watchlist may contain at most {MAX_WATCHLIST} unique symbols")
     return {"symbols": symbols, "count": len(symbols)}
 
 

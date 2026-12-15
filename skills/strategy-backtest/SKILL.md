@@ -57,7 +57,7 @@ simulation:
 
 position:
   size: 1.0                   # 仓位比例
-  max_positions: 1            # 当前仅支持单持仓，其他值明确报错
+  max_positions: 1            # 单标的择时仅支持 1，多标的信号模式可设持仓上限
 ```
 
 **可用指标**：rsi, ma, ema, macd_dif, macd_dea, macd, volume_ratio, price_change, bollinger_position, close, volume
