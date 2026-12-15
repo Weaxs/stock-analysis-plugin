@@ -106,8 +106,8 @@ try {
 const eager = await setup();
 await eager.plugin(stockPlugin, {toolDiscovery: false});
 try {
-  assert.equal(eager.tools.getAll().length, 77);
+  assert.equal(eager.tools.getAll().length, 83);
   assert.equal(eager.tools.get("stock_tool_search"), undefined);
-  assert.equal((await eager.systemPrompt.assemble({scope: {}})).tools.length, 77);
+  assert.equal((await eager.systemPrompt.assemble({scope: {}})).tools.length, 83);
 } finally { await eager.fiber.dispose(); }
 console.log("dsh discovery: scoped loading, Chinese search, permissions, fallback, and real Python round-trip passed");

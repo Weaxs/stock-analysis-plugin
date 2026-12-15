@@ -62,3 +62,19 @@ def calc_limit_price(pre_close: float, ratio: float, direction: str = "up") -> f
     sign = 1 if direction == "up" else -1
     price = Decimal(str(pre_close)) * (1 + sign * Decimal(str(ratio)))
     return float(price.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def _canonical_symbol(symbol: str) -> str:
+    raw = str(symbol).strip()
+    upper = raw.upper()
+    # A-share explicit indices keep lowercase prefix (sh000xxx / sz399xxx)
+    if _A_INDEX_RE.fullmatch(upper):
+        return upper.lower()
+    # A-share stocks / ETFs: sh600519 and 600519 refer to the same instrument
+    if _A_PREFIXED_RE.fullmatch(upper):
+        return upper[2:]
+    # HK stocks / ETFs: 700.HK / 0700.HK / 00700.HK refer to the same instrument
+    m_hk = re.fullmatch(r"0*(\d{1,5})\.HK", upper)
+    if m_hk:
+        return f"{int(m_hk.group(1)):05d}.HK"
+    return upper

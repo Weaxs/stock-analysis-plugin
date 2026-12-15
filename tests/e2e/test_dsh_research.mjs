@@ -72,6 +72,8 @@ try {
     const visible = ctx.tools.getAll(handle.agent).map(t => t.name);
     assert(visible.includes(test.present), `${id} required tool`);
     assert(!visible.includes(test.absent), `${id} excludes other role tool`);
+    if (id === "stock-technical") assert(visible.includes("evaluate_factor") && !visible.includes("analyze_earnings_revisions"));
+    if (id === "stock-fundamentals") assert(visible.includes("analyze_earnings_revisions") && !visible.includes("evaluate_factor"));
     if (id === "stock-events") assert(visible.includes("get_dividends"), "event-driven dividend calendar workflow is available");
     if (id !== "stock-research") {
       assert(!visible.includes("render_stock_report") && !visible.includes("host_write") && !visible.includes("stock_research_subagent"), `${id} cannot deliver or write`);

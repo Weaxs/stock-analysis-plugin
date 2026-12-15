@@ -7,7 +7,7 @@ from datetime import date, datetime
 
 import numpy as np
 import pandas as pd
-from stock_data import detect_market
+from _stock_codes import _canonical_symbol, detect_market
 
 
 def _backtest_module():
@@ -33,23 +33,6 @@ def _schedule_bucket(ts: pd.Timestamp, frequency: str):
     if frequency == "quarterly":
         return (ts.year, (ts.month - 1) // 3)
     raise ValueError(f"Unsupported schedule frequency: {frequency}")
-
-
-def _canonical_symbol(symbol: str) -> str:
-    raw = str(symbol).strip()
-    upper = raw.upper()
-    # A-share explicit indices keep lowercase prefix (sh000xxx / sz399xxx)
-    if re.fullmatch(r"(?:SH000|SZ399)\d{3}", upper):
-        return upper.lower()
-    # A-share stocks / ETFs: sh600519 and 600519 refer to the same instrument
-    m_cn = re.fullmatch(r"(?:SH|SZ|BJ)(\d{6})", upper)
-    if m_cn:
-        return m_cn.group(1)
-    # HK stocks / ETFs: 700.HK / 0700.HK / 00700.HK refer to the same instrument
-    m_hk = re.fullmatch(r"0*(\d{1,5})\.HK", upper)
-    if m_hk:
-        return f"{int(m_hk.group(1)):05d}.HK"
-    return upper
 
 
 def _infer_currency(symbol: str, market: str, df: pd.DataFrame) -> str | None:

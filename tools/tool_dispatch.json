@@ -644,5 +644,71 @@
       "snapshot",
       { "flag": "--input", "input_path": true }
     ]
+  },
+  "attribute_portfolio_return": {
+    "script": "stateless_analysis.py",
+    "input": "self",
+    "args": [
+      "attribution",
+      {
+        "flag": "--input",
+        "input_path": true
+      }
+    ]
+  },
+  "analyze_portfolio_lookthrough": {
+    "script": "stateless_analysis.py",
+    "input": "self",
+    "args": [
+      "lookthrough",
+      {
+        "flag": "--input",
+        "input_path": true
+      }
+    ]
+  },
+  "analyze_earnings_revisions": {
+    "script": "stateless_analysis.py",
+    "input": "self",
+    "args": [
+      "revisions",
+      {
+        "flag": "--input",
+        "input_path": true
+      }
+    ]
+  },
+  "estimate_strategy_capacity": {
+    "script": "stateless_analysis.py",
+    "input": "self",
+    "args": [
+      "capacity",
+      {
+        "flag": "--input",
+        "input_path": true
+      }
+    ]
+  },
+  "find_similar_periods": {
+    "script": "stateless_analysis.py",
+    "input": "self",
+    "args": [
+      "similarity",
+      {
+        "flag": "--input",
+        "input_path": true
+      }
+    ]
+  },
+  "evaluate_factor": {
+    "script": "stateless_analysis.py",
+    "input": "self",
+    "args": [
+      "factor",
+      {
+        "flag": "--input",
+        "input_path": true
+      }
+    ]
   }
 }

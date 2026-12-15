@@ -106,7 +106,7 @@ def test_prompts_and_resources_expose_bundled_skills():
         },
     )
     prompts = got[2]["result"]["prompts"]
-    assert len(prompts) == 22
+    assert len(prompts) == 26
     assert any(p["name"] == "intraday-support-t0" for p in prompts)
     assert any(p["name"] == "stock-analysis" for p in prompts)
     msg_text = got[3]["result"]["messages"][0]["content"]["text"]
@@ -865,3 +865,68 @@ def test_kline_count_round_trip(offline_kline_symbol):
         result = got[index]["result"]
         assert result["isError"]
         assert "count" in json.loads(result["content"][0]["text"])["error"]
+
+
+@pytest.mark.parametrize(
+    "name,tool,fields",
+    [
+        ("watchlist-digest", "compare_analysis_snapshots", ["last_good", "as_of", "blocked"]),
+        ("thesis-review", "get_financials", ["next_check_date", "latest_quarter", "period"]),
+        ("event-agenda", "get_earnings_calendar", ["old_date", "new_date", "changes", "published_at"]),
+        ("paper-trading", "get_kline", ["signal_date", "execution_date", "cash_delta", "quantity_delta"]),
+    ],
+)
+def test_host_workflow_prompt(name, tool, fields):
+    reply = _by_id(
+        INIT,
+        INITIALIZED,
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "prompts/get",
+            "params": {"name": name, "arguments": {"request": "run_id=sample"}},
+        },
+    )
+    body = reply[2]["result"]["messages"][0]["content"]["text"]
+    assert tool in body and "run_id=sample" in body and "next_state" in body
+    assert all(field in body for field in fields)
+
+
+def test_research_calls_via_stdio(stateless_fixtures):
+
+    prices = [{"date": f"2026-01-{i:02d}", "close": 10} for i in range(1, 12)]
+
+    def request(i, name, **extra):
+        return {
+            "jsonrpc": "2.0",
+            "id": i,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": {**stateless_fixtures[name]["args"], **extra}},
+        }
+
+    got = _by_id(
+        INIT,
+        INITIALIZED,
+        request(2, "estimate_strategy_capacity"),
+        request(3, "estimate_strategy_capacity", days=2),
+        request(4, "attribute_portfolio_return", cost_return=0.01, actual_return=0.12),
+        request(5, "analyze_portfolio_lookthrough"),
+        request(6, "analyze_earnings_revisions"),
+        request(7, "evaluate_factor"),
+        request(8, "find_similar_periods", prices=prices, top=1),
+        request(9, "find_similar_periods", prices=prices),
+        request(10, "attribute_portfolio_return"),
+    )
+
+    def result(i):
+        return json.loads(got[i]["result"]["content"][0]["text"])
+
+    assert result(2)["max_capital"] == 5000
+    assert result(3)["max_capital"] == 10000
+    assert result(4)["residual"] == pytest.approx(0.03)
+    assert result(5)["undisclosed_weight"] == pytest.approx(0.8)
+    assert result(6)["eps_change"] == 1
+    assert result(7)["mean_rank_ic"] == pytest.approx(1)
+    assert len(result(8)["matches"]) == 1
+    assert len(result(9)["matches"]) == 2
+    assert result(10)["costs"] == 0 and result(10)["residual"] is None

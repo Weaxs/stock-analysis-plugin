@@ -155,6 +155,12 @@ class TestHermesE2E:
             "analyze_event_study",
             "validate_backtest",
             "compare_analysis_snapshots",
+            "attribute_portfolio_return",
+            "analyze_portfolio_lookthrough",
+            "analyze_earnings_revisions",
+            "estimate_strategy_capacity",
+            "find_similar_periods",
+            "evaluate_factor",
         ],
     )
     def test_stateless_analysis_round_trip(self, hermes_ctx, name):

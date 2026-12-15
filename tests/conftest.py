@@ -1,10 +1,17 @@
+import json
 import socket
+from pathlib import Path
 
 # Import before provider mocks and worker threads can overlap sys.modules edits.
 import exchange_calendars  # noqa: F401
 import numpy as np
 import pandas as pd
 import pytest
+
+
+@pytest.fixture
+def stateless_fixtures():
+    return json.loads((Path(__file__).parent / "fixtures/stateless_analysis.json").read_text(encoding="utf-8"))
 
 
 @pytest.fixture
