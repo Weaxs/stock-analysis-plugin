@@ -725,5 +725,156 @@
         "价格": 12
       }
     }
+  },
+  "attribute_portfolio_return": {
+    "command": "attribution",
+    "args": {
+      "sectors": [
+        {
+          "sector": "A",
+          "weight": 1,
+          "benchmark_weight": 1,
+          "return_local": 0.1,
+          "benchmark_return": 0.05
+        }
+      ]
+    }
+  },
+  "analyze_portfolio_lookthrough": {
+    "command": "lookthrough",
+    "args": {
+      "positions": [
+        {
+          "symbol": "ETF",
+          "weight": 1,
+          "as_of": "2026-03-31",
+          "holdings": [
+            {
+              "symbol": "X",
+              "weight": 0.2
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "analyze_earnings_revisions": {
+    "command": "revisions",
+    "args": {
+      "period": "FY2027",
+      "currency": "CNY",
+      "previous": {
+        "date": "2026-01-01",
+        "eps": 1,
+        "price": 10
+      },
+      "current": {
+        "date": "2026-02-01",
+        "eps": 2,
+        "price": 18
+      }
+    }
+  },
+  "estimate_strategy_capacity": {
+    "command": "capacity",
+    "args": {
+      "capital": 10000,
+      "participation": 0.1,
+      "trades": [
+        {
+          "symbol": "A",
+          "delta_weight": 0.2,
+          "turnover": [
+            9000,
+            11000
+          ]
+        }
+      ]
+    }
+  },
+  "find_similar_periods": {
+    "command": "similarity",
+    "args": {
+      "window": 2,
+      "horizon": 1,
+      "prices": [
+        {
+          "date": "2026-01-01",
+          "close": 10
+        },
+        {
+          "date": "2026-01-02",
+          "close": 11
+        },
+        {
+          "date": "2026-01-03",
+          "close": 10
+        },
+        {
+          "date": "2026-01-04",
+          "close": 12
+        },
+        {
+          "date": "2026-01-05",
+          "close": 10
+        },
+        {
+          "date": "2026-01-06",
+          "close": 11
+        },
+        {
+          "date": "2026-01-07",
+          "close": 10
+        }
+      ],
+      "price_basis": "qfq"
+    }
+  },
+  "evaluate_factor": {
+    "command": "factor",
+    "args": {
+      "factor": "momentum",
+      "lookback": 1,
+      "horizon": 1,
+      "groups": 2,
+      "datasets": [
+        {
+          "symbol": "A",
+          "price_basis": "qfq",
+          "bars": [
+            {
+              "date": "2026-01-01",
+              "close": 10
+            },
+            {
+              "date": "2026-01-02",
+              "close": 10
+            },
+            {
+              "date": "2026-01-03",
+              "close": 10
+            }
+          ]
+        },
+        {
+          "symbol": "B",
+          "price_basis": "qfq",
+          "bars": [
+            {
+              "date": "2026-01-01",
+              "close": 10
+            },
+            {
+              "date": "2026-01-02",
+              "close": 11
+            },
+            {
+              "date": "2026-01-03",
+              "close": 12
+            }
+          ]
+        }
+      ]
+    }
   }
 }

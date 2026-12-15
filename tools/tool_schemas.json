@@ -3013,5 +3013,234 @@
       ],
       "additionalProperties": false
     }
+  },
+  {
+    "name": "attribute_portfolio_return",
+    "description": "单期组合收益归因，分解基准、行业配置、选择、汇率、费用及残差。权重和收益用小数。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "sectors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "description": "每行 sector、weight、benchmark_weight、return_local、benchmark_return，可选 fx_return。两套期初权重各合计1。"
+        },
+        "cost_return": {
+          "type": "number",
+          "description": "非负费用占期初资产比例，默认0"
+        },
+        "actual_return": {
+          "type": "number",
+          "description": "实测净收益率，用于计算残差"
+        }
+      },
+      "required": [
+        "sectors"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "analyze_portfolio_lookthrough",
+    "description": "ETF 与基金单层持仓穿透，汇总直接和间接持股、重叠来源与未披露权重。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "positions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "description": "每行 symbol、weight（小数，合计1）。基金另传 as_of 日期与 holdings 数组，每项 symbol、weight 占基金净值比，空数组表示未知。"
+        }
+      },
+      "required": [
+        "positions"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "analyze_earnings_revisions",
+    "description": "同财年盈利预期变化，按先 EPS 后市盈率拆分股价收益。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "period": {
+          "type": "string",
+          "description": "同一预测财年"
+        },
+        "currency": {
+          "type": "string",
+          "description": "同一币种"
+        },
+        "previous": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "早期快照 {date,eps,price}，日期 YYYY-MM-DD"
+        },
+        "current": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "更晚快照 {date,eps,price}，同股本口径"
+        }
+      },
+      "required": [
+        "period",
+        "currency",
+        "previous",
+        "current"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "estimate_strategy_capacity",
+    "description": "按日均成交金额和参与率测算策略资金容量及流动性瓶颈。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "capital": {
+          "type": "number",
+          "description": "正数，本金"
+        },
+        "participation": {
+          "type": "number",
+          "description": "成交额参与率 (0,1]"
+        },
+        "trades": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "description": "每行 symbol、非零 delta_weight（有符号权重变化）、turnover（同币种逐日成交金额数组，含零）"
+        },
+        "days": {
+          "type": "integer",
+          "description": "正整数，执行天数，默认1"
+        }
+      },
+      "required": [
+        "capital",
+        "participation",
+        "trades"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "find_similar_periods",
+    "description": "按日收益路径检索历史相似行情，匹配和后续收益均早于查询窗口。传 prices + price_basis 或 symbol + start_date + end_date。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "window": {
+          "type": "integer",
+          "description": "匹配收益率天数"
+        },
+        "horizon": {
+          "type": "integer",
+          "description": "后续收益天数"
+        },
+        "prices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "description": "日线数组，每项 date、close"
+        },
+        "price_basis": {
+          "type": "string",
+          "description": "复权口径"
+        },
+        "symbol": {
+          "type": "string",
+          "description": "单一标的代码"
+        },
+        "start_date": {
+          "type": "string",
+          "description": "YYYY-MM-DD"
+        },
+        "end_date": {
+          "type": "string",
+          "description": "YYYY-MM-DD"
+        },
+        "top": {
+          "type": "integer",
+          "description": "最多返回几段，默认5"
+        }
+      },
+      "required": [
+        "window",
+        "horizon"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "evaluate_factor",
+    "description": "横截面因子评估，输出非重叠窗口 IC、RankIC、分层收益和覆盖。传 datasets 或 symbols + start_date + end_date。",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "factor": {
+          "type": "string",
+          "enum": [
+            "momentum",
+            "reversal",
+            "volatility"
+          ],
+          "description": "动量、反转或波动率"
+        },
+        "lookback": {
+          "type": "integer",
+          "description": "回看收益天数，波动率至少2"
+        },
+        "horizon": {
+          "type": "integer",
+          "description": "远期收益天数，也是观察步长"
+        },
+        "groups": {
+          "type": "integer",
+          "description": "分组数，至少2"
+        },
+        "datasets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "description": "每项 symbol、price_basis 和 bars（日线数组，每项 date、close）"
+        },
+        "symbols": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "同市场唯一代码列表"
+        },
+        "start_date": {
+          "type": "string",
+          "description": "YYYY-MM-DD"
+        },
+        "end_date": {
+          "type": "string",
+          "description": "YYYY-MM-DD"
+        }
+      },
+      "required": [
+        "factor",
+        "lookback",
+        "horizon",
+        "groups"
+      ],
+      "additionalProperties": false
+    }
   }
 ]

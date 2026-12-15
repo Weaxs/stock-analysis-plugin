@@ -55,7 +55,7 @@ npm install
 openclaw plugins inspect stock-analysis --runtime --json
 ```
 
-应该看到 77 个 tool 全部出现在 `tools` 列表里。也可以直接在 OpenClaw 对话中调用：
+应该看到 83 个 tool 全部出现在 `tools` 列表里。也可以直接在 OpenClaw 对话中调用：
 
 ```
 帮我查一下贵州茅台的实时行情

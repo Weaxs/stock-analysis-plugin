@@ -78,6 +78,12 @@
       "analyze_event_study",
       "validate_backtest",
       "compare_analysis_snapshots",
+      "attribute_portfolio_return",
+      "analyze_portfolio_lookthrough",
+      "analyze_earnings_revisions",
+      "estimate_strategy_capacity",
+      "find_similar_periods",
+      "evaluate_factor",
       "analyze_trend_strategy",
       "calculate_rotation_metrics",
       "backtest_rotation_allocation"

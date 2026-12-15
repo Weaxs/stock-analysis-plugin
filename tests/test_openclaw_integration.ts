@@ -199,20 +199,13 @@ for (const term of ["get_fund_quote", "TIAAxxxxxx", "投顾组合", "无统一�
 
 console.log("Tool execute() smoke test:");
 
+const analysisFixtures = JSON.parse(readFileSync(new URL("./fixtures/stateless_analysis.json", import.meta.url), "utf8")) as Record<string, {command: string; args: Record<string, unknown>}>;
 const sampleArgs: Record<string, Record<string, unknown>> = {
   analyze_trend_strategy: { symbols: ["AAPL", "MSFT"] },
   calculate_rotation_metrics: {trade_counts: [{symbol: "XLK", buys: 4, wins: 3, streak: 2}]},
   backtest_rotation_allocation: {symbols: ["XLK", "XLE"], start_date: "2021-01-01", end_date: "2026-01-01"},
-  "compare_stocks": {"companies": [{"symbol": "AAPL", "period": "2025", "metrics": [{"name": "pe", "value": 20, "unit": "multiple", "basis": "TTM"}]}, {"symbol": "MSFT", "period": "2025", "metrics": [{"name": "pe", "value": 30, "unit": "multiple", "basis": "TTM"}]}]},
-  "analyze_disclosure_changes": {"previous": {"text": "利润下降", "source": "fixture:old", "period": "2024", "metrics": []}, "current": {"text": "利润增长", "source": "fixture:new", "period": "2025", "metrics": []}},
-  "analyze_portfolio_risk": {"positions": [{"symbol": "AAPL", "price": 100, "quantity": 10, "currency": "USD"}], "base_currency": "USD", "cash": 100},
-  "plan_portfolio_rebalance": {"base_currency": "USD", "cash": 100, "positions": [], "targets": [{"symbol": "AAPL", "weight": 1, "price": 100, "currency": "USD", "lot_size": 1}]},
-  "calculate_position_size": {"equity": 100000, "cash": 20000, "entry_price": 100, "stop_price": 95, "risk_fraction": 0.01, "lot_size": 100},
+  ...Object.fromEntries(Object.entries(analysisFixtures).map(([name, fixture]) => [name, fixture.args])),
   analyze_intraday_t0: { bars: [] },
-  "analyze_event_study": {"prices": [{"date": "2026-01-02", "close": 100}, {"date": "2026-01-05", "close": 110}], "benchmark_prices": [{"date": "2026-01-02", "close": 100}, {"date": "2026-01-05", "close": 100}], "event_dates": ["2026-01-05"], "price_basis": "adjusted", "horizons": [0]},
-  "validate_backtest": {"datasets": [], "strategies": []},
-  "compare_analysis_snapshots": {"previous": {"价格": 10}, "current": {"价格": 12}},
-
   get_announcements: { symbol: "600519", category: "inquiry", start_date: "2026-01-01", end_date: "2026-10-01", top: 80 },
   get_us_holdings: { cik: "0001067983" },
   get_insider_trades: { symbol: "AAPL", days: 30, top: 2 },
@@ -433,7 +426,6 @@ await tools.find(t => t.name === "get_us_holdings")!.execute("issuer", {cik: "00
 assert(JSON.stringify(execCalls[execCalls.length - 1].args) === JSON.stringify(["holdings", "0000320193", "--mode", "issuer"]), "issuer mode must reach CLI");
 
 
-const analysisFixtures = JSON.parse(readFileSync(new URL("./fixtures/stateless_analysis.json", import.meta.url), "utf8")) as Record<string, {command: string; args: Record<string, unknown>}>;
 for (const [name, fixture] of Object.entries(analysisFixtures)) {
   await tools.find(t => t.name === name)!.execute("stateless", fixture.args);
   const captured = analysisInputCalls.at(-1)!;

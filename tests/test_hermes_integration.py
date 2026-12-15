@@ -117,6 +117,12 @@ EXPECTED_TOOLS = sorted(
         "analyze_event_study",
         "validate_backtest",
         "compare_analysis_snapshots",
+        "attribute_portfolio_return",
+        "analyze_portfolio_lookthrough",
+        "analyze_earnings_revisions",
+        "estimate_strategy_capacity",
+        "find_similar_periods",
+        "evaluate_factor",
         "get_announcements",
         "get_us_holdings",
         "get_insider_trades",
@@ -208,6 +214,10 @@ EXPECTED_SKILLS = sorted(
         "volume-breakout",
         "wave-theory",
         "wisburg-research",
+        "watchlist-digest",
+        "thesis-review",
+        "event-agenda",
+        "paper-trading",
     ]
 )
 
@@ -640,3 +650,30 @@ def test_run_failure_contract(monkeypatch, code, stdout, error):
         lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, code, stdout=stdout, stderr="secret"),
     )
     assert json.loads(hermes_tools.get_quote({"symbol": "X"}))["error"] == error
+
+
+def test_research_symbol_inputs_via_hermes(tmp_path, monkeypatch):
+    import shutil
+
+    for file in ("stateless_analysis.py", "_subproc.py", "_stock_codes.py", "cli_budgets.json"):
+        shutil.copy(hermes_tools.TOOLS_DIR / file, tmp_path)
+    (tmp_path / "backtest.py").write_text(
+        """import pandas as pd
+
+def fetch_kline(symbol,start,end):
+    assert symbol in ("AAPL","MSFT")
+    assert (start,end)==("2026-01-01","2026-01-11")
+    return pd.DataFrame({"date":pd.date_range(start,end),"close":range(1,12) if symbol=="AAPL" else [1]*11,"adjusted":"qfq"})
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(hermes_tools, "TOOLS_DIR", tmp_path)
+    dates = {"start_date": "2026-01-01", "end_date": "2026-01-11"}
+    r = json.loads(
+        hermes_tools.evaluate_factor(
+            dict(dates, symbols=["AAPL", "MSFT"], lookback=1, horizon=2, groups=2, factor="momentum")
+        )
+    )
+    assert r["mean_rank_ic"] == pytest.approx(1) and r["rank_ic_samples"] == 4
+    r = json.loads(hermes_tools.find_similar_periods(dict(dates, symbol="MSFT", window=2, horizon=1)))
+    assert r["query_end"] == dates["end_date"] and len(r["matches"]) == 2

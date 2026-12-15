@@ -86,3 +86,36 @@ MUST 核实完整交易日、复权、币种和股息处理。工具无法从缺
 传 `previous/current` JSON对象；嵌套字典按JSON Pointer输出变化，数组按整体比较。批量股票应先以symbol构造字典，时间戳/采集耗时等机械字段先按需求排除，避免无意义变化。
 
 状态为added/removed/changed/unavailable/recovered。null 或包含error的对象表示不可用；removed只表示键从输入消失，MUST NOT 自动解释为退市、卖出或业务事件。缺少历史输入时仅做当前分析；持久化、调度及通知由宿主负责。
+
+## 组合与量化研究
+
+权重、参与率和收益均用小数，5% 输入 0.05。日期为 YYYY-MM-DD。相似行情与因子研究中，若日线带 adjusted 字段，必须与 price_basis 一致。指数请使用插件已识别的市场代码。价格、成交金额与本金使用同一币种和单位。检查数据时间、市场与来源，跨市场先换汇、统一交易日，缺失不填零。基金披露的 weight_pct 要除以 100。以下命令复用 `python tools/stateless_analysis.py <命令> --input <请求文件>`，文件只含工具参数。
+
+### 单期收益归因 attribute_portfolio_return（attribution）
+
+传 sectors 数组，每行 sector、weight、benchmark_weight、return_local、benchmark_return 和可选 fx_return。使用同一期间的期初权重，两套各合计 1，现金单列。基准行业收益与组合当地收益应采用相同的汇率处理口径，此处只将组合的汇率影响单列。默认汇率变动及 cost_return 为零。费用以正数传入。配置贡献等于行业超配比例乘该行业相对基准整体的超额收益。选择贡献以组合权重计算，含交互项。汇率贡献以当地收益后的价值计算。提供 actual_return 后报告实际净收益减模型结果的 residual。期间有现金流或调仓先分段，禁止直接相加多期贡献。
+
+### 单层持仓穿透 analyze_portfolio_lookthrough（lookthrough）
+
+positions 每项含 symbol、weight，总和为 1。直持不填 holdings，基金必须提供披露日期 as_of 和 holdings 数组，每项 symbol、weight，按基金净值计。可从 get_etf_details 提取披露持仓，不能用指数成分代替。空数组表示全部未知。按来源汇总重叠，披露不完整时保留 undisclosed_weight。不同披露日的合计只能视为估算。嵌套基金停在第一层。
+
+### 盈利预期变化 analyze_earnings_revisions（revisions）
+
+传同一标的 period、currency 和 previous、current 两份 {date,eps,price}。两份快照可附 symbol，若都提供必须指向同一证券。使用同财年的历史预测快照，核对机构样本和拆股口径，禁止用已实现利润替代预测。先固定旧市盈率更新 EPS，再按新 EPS 更新市盈率，两个 contribution 相加为价格收益。旧 EPS 非正时不算增长率，任一期非正时不拆估值。
+
+### 策略容量 estimate_strategy_capacity（capacity）
+
+传 capital、participation、可选 days（默认 1）和 trades。每行 symbol、delta_weight、turnover。后者为执行前逐日成交金额数组，保留真实零成交日，禁止用换手率或成交股数。单票容量等于日均成交额乘参与率和天数再除以权重变化绝对值，组合取最小值。零流动性对应容量 0，所需天数未知。此为静态估计，未模拟冲击成本与排队。
+
+### 历史相似行情 find_similar_periods（similarity）
+
+传 window、horizon、可选 top（默认 5）。离线传价格数组 prices（每行 date、close）和 price_basis。在线改传 symbol、start_date、end_date。用最新 window 个日收益率作为查询，按均方根距离从小到大选不重叠片段，同距离优先较早片段，后续 horizon 根的收益截止日严格早于查询起点。核对实际 query_end。只比较价格路径，未控制市场环境。样本均值不等于未来期望。
+
+### 横截面因子 evaluate_factor（factor）
+
+传 factor（momentum、reversal 或 volatility）、lookback、horizon、groups。离线传同市场 datasets，每项 symbol、price_basis、bars（每行 date、close），先裁剪到研究区间。在线改传同市场 symbols、start_date、end_date。保留足够回看和未来样本。两种输入互斥。复权口径不明时先核实。
+
+按日期并集每隔 horizon 根观察一次，使用截至当天的区间收益、相反数或日收益总体标准差。历史窗口不完整的股票当期不参与。按得分从低到高分组，并列用平均秩。IC 为因子与后续收益的 Pearson 相关，RankIC 对秩计算。任一入组股票缺少期末价时，该组收益与当期相关性为空。空组或常量导致的未定义项保留 null。报告各期 n、missing_forward、有效期数及覆盖范围。spread 为最高组减最低组，未扣费。注意幸存者偏差、停牌和样本选择，不能直接当成可交易策略。
+
+
+研究开始前固定历史股票池、方向、回看期、horizon、分组数及训练与样本外日期。分别调用 evaluate_factor，各段独立留足回看和远期区间，确保训练标签不跨入验证段。比较 mean_group_returns 的单调性、group_samples、IC 和 RankIC 的方向与稳定性。各组只对有值的期间等权平均，样本不齐时不能用两个均值相减代替 mean_spread。若只有当下名单或全样本结果，披露局限，不宣称样本外有效。除非用户明确要求，禁止遍历参数挑选最佳结果。只有交易规则可由现有 DSL 完整表达时才用 run_backtest 或 validate_backtest，否则标明可交易性尚未验证。

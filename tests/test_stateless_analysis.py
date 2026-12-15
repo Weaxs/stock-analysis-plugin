@@ -2344,7 +2344,7 @@ def test_undefined_backtest_ratio_remains_null_without_rejecting_valid_run():
     assert candidate["metrics"]["profit_loss_ratio"] is None
 
 
-@pytest.mark.parametrize("command", ["event_study", "robustness"])
+@pytest.mark.parametrize("command", ["event_study", "robustness", "factor", "similarity"])
 def test_symbol_based_cli_reuses_python_data_collection(command, make_kline_data, monkeypatch, capsys):
     bars = make_kline_data(60)
     for bar in bars:
@@ -2356,7 +2356,11 @@ def test_symbol_based_cli_reuses_python_data_collection(command, make_kline_data
         return SimpleNamespace(returncode=0, stdout=json.dumps(bars), stderr="")
 
     payload = {"start_date": bars[0]["date"], "end_date": bars[-1]["date"], "price_basis": "adjusted"}
-    if command == "event_study":
+    if command == "factor":
+        payload.update(symbols=["AAPL", "MSFT"], lookback=5, horizon=2, groups=2, factor="volatility")
+    elif command == "similarity":
+        payload.update(symbol="AAPL", window=5, horizon=2)
+    elif command == "event_study":
         payload.update({"symbol": "AAPL", "benchmark": "SPY", "event_dates": [bars[10]["date"]], "horizons": [0, 1]})
     else:
         payload.update(
@@ -2379,7 +2383,11 @@ def test_symbol_based_cli_reuses_python_data_collection(command, make_kline_data
         runpy.run_path(str(SCRIPT), run_name="__main__")
     assert exited.value.code == 0
     result = json.loads(capsys.readouterr().out)
-    if command == "event_study":
+    if command == "factor":
+        assert result["periods"][0]["n"] == 2
+    elif command == "similarity":
+        assert result["matches"]
+    elif command == "event_study":
         assert result["events"][0]["windows"][0]["excess_return_pct"] == pytest.approx(0)
     else:
         assert len(result["datasets"][0]["folds"]) == 1
@@ -2419,3 +2427,241 @@ def test_portfolio_correlation_constant_returns_on_common_subset_returns_none():
     )
     assert code == 0
     assert result["correlations"][0]["correlation"] is None
+
+
+def test_attribution_reconciles_sector_fx_and_costs():
+    p = {
+        "sectors": [
+            {
+                "sector": "A",
+                "weight": 0.6,
+                "benchmark_weight": 0.5,
+                "return_local": 0.2,
+                "benchmark_return": 0.1,
+                "fx_return": 0.05,
+            },
+            {"sector": "B", "weight": 0.4, "benchmark_weight": 0.5, "return_local": 0, "benchmark_return": 0},
+        ],
+        "cost_return": 0.001,
+        "actual_return": 0.16,
+    }
+    code, r = invoke("attribution", p)
+    assert code == 0 and r["allocation"] == pytest.approx(0.01)
+    assert r["selection"] == pytest.approx(0.06)
+    assert r["fx"] == pytest.approx(0.036)
+    assert r["modeled_return"] == pytest.approx(0.155)
+    assert r["residual"] == pytest.approx(0.005)
+    p["sectors"].pop()
+    code, r = invoke("attribution", p)
+    assert code and "error" in r
+
+
+def test_lookthrough_does_not_scale_up_partial_fund():
+    p = {
+        "positions": [
+            {"symbol": "ETF", "weight": 0.6, "as_of": "2026-03-31", "holdings": [{"symbol": "X", "weight": 0.25}]},
+            {"symbol": "X", "weight": 0.4},
+        ]
+    }
+    code, r = invoke("lookthrough", p)
+    assert code == 0 and r["undisclosed_weight"] == pytest.approx(0.45)
+    assert r["exposures"][0]["weight"] == pytest.approx(0.55)
+    assert r["exposures"][0]["sources"] == pytest.approx({"ETF": 0.15, "X": 0.4})
+    p["positions"][0]["holdings"] *= 2
+    code, r = invoke("lookthrough", p)
+    assert code and "error" in r
+
+
+def test_revisions_same_period_and_loss():
+    p = {
+        "period": "FY2027",
+        "currency": "CNY",
+        "previous": {"date": "2026-01-01", "eps": 2, "price": 20},
+        "current": {"date": "2026-02-01", "eps": 3, "price": 36},
+    }
+    code, r = invoke("revisions", p)
+    assert code == 0 and r["eps_change"] == 0.5
+    assert r["multiple_change"] == pytest.approx(0.2)
+    assert r["price_return"] == pytest.approx(0.8)
+    p["previous"]["eps"] = -1
+    assert invoke("revisions", p)[1]["multiple_change"] is None
+    p["current"]["date"] = "2025-12-01"
+    code, r = invoke("revisions", p)
+    assert code and "error" in r
+
+
+def test_capacity_bottleneck():
+    p = {
+        "capital": 10000,
+        "participation": 0.1,
+        "trades": [
+            {"symbol": "A", "delta_weight": -0.2, "turnover": [9000, 11000]},
+            {"symbol": "B", "delta_weight": 0.1, "turnover": [50000, 50000]},
+        ],
+    }
+    code, r = invoke("capacity", p)
+    assert code == 0 and r["max_capital"] == 5000 and r["bottlenecks"] == ["A"]
+    assert r["trades"][0]["days_required"] == 2
+    p["trades"][0]["turnover"] = [0, 0]
+    r = invoke("capacity", p)[1]
+    assert r["max_capital"] == 0 and r["trades"][0]["days_required"] is None
+    p["participation"] = 0
+    code, r = invoke("capacity", p)
+    assert code and "error" in r
+
+
+def test_similarity_keeps_outcomes_before_query():
+    p = {
+        "prices": [{"date": f"2026-01-{i:02d}", "close": v} for i, v in enumerate([10, 11, 10, 12, 10, 11, 10], 1)],
+        "price_basis": "qfq",
+        "window": 2,
+        "horizon": 1,
+    }
+    code, r = invoke("similarity", p)
+    assert code == 0 and len(r["matches"]) == 1
+    assert r["matches"][0]["end"] == "2026-01-03"
+    assert r["matches"][0]["forward_return"] == pytest.approx(0.2)
+    assert r["matches"][0]["distance"] == 0
+    p["prices"].pop()
+    code, r = invoke("similarity", p)
+    assert code and "error" in r
+
+
+def test_factor_cross_section():
+    p = {
+        "datasets": [
+            {
+                "symbol": s,
+                "price_basis": "qfq",
+                "bars": [{"date": f"2026-01-{i:02d}", "close": v} for i, v in enumerate(vs, 1)],
+            }
+            for s, vs in zip("ABC", [[10, 10, 10], [10, 11, 12.1], [10, 12, 14.4]])
+        ],
+        "factor": "momentum",
+        "lookback": 1,
+        "horizon": 1,
+        "groups": 3,
+    }
+    code, r = invoke("factor", p)
+    assert code == 0 and r["mean_rank_ic"] == pytest.approx(1)
+    assert r["mean_ic"] == pytest.approx(1)
+    assert r["periods"][0]["spread"] == pytest.approx(0.2)
+    p["factor"] = "reversal"
+    assert invoke("factor", p)[1]["mean_rank_ic"] == pytest.approx(-1)
+    p["datasets"][0]["price_basis"] = "raw"
+    code, r = invoke("factor", p)
+    assert code and "error" in r
+
+
+def test_research_guard_missing_future_and_ties():
+    def dataset(symbol, values):
+        return {
+            "symbol": symbol,
+            "price_basis": "qfq",
+            "bars": [{"date": f"2026-01-{i:02d}", "close": v} for i, v in enumerate(values, 1)],
+        }
+
+    p = {
+        "datasets": [dataset(s, v) for s, v in zip("ABCD", [[10, 10, 10], [10, 11, 11], [10, 12, 18], [10, 13]])],
+        "lookback": 1,
+        "factor": "momentum",
+        "horizon": 1,
+        "groups": 2,
+    }
+    row = invoke("factor", p)[1]["periods"][0]
+    assert row["spread"] is None and row["group_returns"] == [0, None]
+    assert row["missing_forward"] == 1 and row["ic"] is None
+    p["datasets"] = [dataset("A", [1, 1.1, 1.1]), dataset("B", [1.1, 1.21, 2.42])]
+    r = invoke("factor", p)[1]
+    assert r["mean_ic"] is None and r["mean_rank_ic"] is None
+    p["end_date"] = "2026-01-02"
+    code, r = invoke("factor", p)
+    assert code and "error" in r
+
+
+def test_research_guard_cutoff_and_hk(stateless_fixtures):
+    p = {
+        "positions": [
+            {"symbol": "ETF", "weight": 0.5, "as_of": "2026-03-31", "holdings": [{"symbol": "700.hk", "weight": 1}]},
+            {"symbol": "00700.HK", "weight": 0.5},
+        ]
+    }
+    r = invoke("lookthrough", p)[1]
+    assert r["exposures"][0]["weight"] == 1 and r["exposures"][0]["overlap"]
+    p = stateless_fixtures["find_similar_periods"]["args"]
+    code, r = invoke("similarity", dict(p, end_date="2026-01-06"))
+    assert code and "error" in r
+
+
+def test_research_preserves_index_and_checks_issuer():
+    code, result = invoke("lookthrough", {"positions": [{"symbol": "sz399001", "weight": 1}]})
+    assert code == 0 and result["exposures"][0]["symbol"] == "sz399001"
+    p = {
+        "period": "FY27",
+        "currency": "USD",
+        "previous": {"symbol": "AAPL", "date": "2026-01-01", "price": 10, "eps": 1},
+        "current": {"symbol": "MSFT", "date": "2026-02-01", "price": 12, "eps": 2},
+    }
+    code, result = invoke("revisions", p)
+    assert code and "error" in result
+
+
+def test_factor_summarizes_disjoint_groups_and_rejects_mixed_markets():
+    datasets = [
+        {
+            "symbol": symbol,
+            "price_basis": "qfq",
+            "bars": [{"date": f"2026-01-{i:02}", "close": x} for i, x in enumerate(values, 1)],
+        }
+        for symbol, values in [("AAPL", [10, 10, 11, 10, 11, 12]), ("MSFT", [10, 12, 10, 18, 20, 18])]
+    ]
+    p = dict(datasets=datasets, lookback=1, horizon=2, groups=2, factor="momentum")
+    code, result = invoke("factor", p)
+    assert code == 0 and [row["date"] for row in result["periods"]] == ["2026-01-02", "2026-01-04"]
+    assert result["mean_group_returns"] == pytest.approx([0.1, 0.25])
+    assert result["group_samples"] == [2, 2]
+    datasets[0]["symbol"] = "00700.HK"
+    code, result = invoke("factor", p)
+    assert code and "error" in result
+
+
+def test_revision_overflow_preserves_other_fields():
+    code, result = invoke(
+        "revisions",
+        {
+            "period": "FY27",
+            "currency": "USD",
+            "previous": {"date": "2026-01-01", "price": 1e-300, "eps": 1},
+            "current": {"date": "2026-02-01", "price": 1e100, "eps": 2},
+        },
+    )
+    assert code == 0 and result["price_return"] is None and result["eps_delta"] == 1
+
+
+def test_equal_similarity_prefers_earlier_window_despite_decimal_scale():
+    prices = [{"date": f"2026-01-{i:02d}", "close": x} for i, x in enumerate([0.1, 0.3, 0.5, 1, 3, 3, 1, 3], 1)]
+    code, r = invoke("similarity", dict(prices=prices, price_basis="qfq", window=1, horizon=1, top=1))
+    assert code == 0 and r["matches"][0]["end"] == "2026-01-02"
+    assert r["matches"][0]["forward_return"] == pytest.approx(2 / 3)
+
+
+def test_factor_uses_index_market(stateless_fixtures):
+    p = stateless_fixtures["evaluate_factor"]["args"]
+    a, b = p["datasets"]
+    a["symbol"] = "^HSI"
+    b["symbol"] = "AAPL"
+    code, r = invoke("factor", p)
+    assert code and "error" in r
+    b["symbol"] = "00700.HK"
+    assert invoke("factor", p)[0] == 0
+
+
+@pytest.mark.parametrize(
+    "command,name,key", [("factor", "evaluate_factor", "bars"), ("similarity", "find_similar_periods", "prices")]
+)
+def test_conflicting_bar_basis(command, name, key, stateless_fixtures):
+    p = stateless_fixtures[name]["args"]
+    dataset = p["datasets"][0] if command == "factor" else p
+    dataset[key][-1]["adjusted"] = "none"
+    code, result = invoke(command, p)
+    assert code and "error" in result

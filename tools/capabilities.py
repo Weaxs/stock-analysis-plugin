@@ -35,6 +35,12 @@ TOOL_MATRIX = {
     "analyze_event_study": {"markets": ALL_MARKETS, "reason": None},
     "validate_backtest": {"markets": ALL_MARKETS, "reason": None},
     "compare_analysis_snapshots": {"markets": ALL_MARKETS, "reason": None},
+    "attribute_portfolio_return": {"markets": ALL_MARKETS, "reason": None},
+    "analyze_portfolio_lookthrough": {"markets": ALL_MARKETS, "reason": None},
+    "analyze_earnings_revisions": {"markets": ALL_MARKETS, "reason": None},
+    "estimate_strategy_capacity": {"markets": ALL_MARKETS, "reason": None},
+    "find_similar_periods": {"markets": ALL_MARKETS, "reason": None},
+    "evaluate_factor": {"markets": ALL_MARKETS, "reason": None},
     "get_announcements": {
         "markets": ["A", "HK", "US"],
         "reason": "cninfo A-share / HKEXnews HK / SEC EDGAR US disclosures only",
