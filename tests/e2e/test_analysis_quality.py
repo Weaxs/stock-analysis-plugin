@@ -48,12 +48,12 @@ def test_final_report_is_grounded_in_fixed_evidence(client, case):
 def report_prompt(task):
     skill = (ROOT / "skills/stock-analysis/SKILL.md").read_text(encoding="utf-8")
     schema = (ROOT / "schemas/report_schema.json").read_text(encoding="utf-8")
-    return task + f"\nSkill:\n{skill}\nReport schema:\n{schema}"
+    return f"Skill:\n{skill}\nReport schema:\n{schema}\n\n任务：\n{task}"
 
 
 def report_task(case):
     prompt = (
-        "按以下 skill 分析600519；这是固定数据测试，以2026-10-14为分析日。"
+        "按所附 skill 分析600519；这是固定数据测试，以2026-10-14为分析日。"
         '必须先调用所有提供的工具取得证据，每次调用的 symbol 必须是字符串 "600519"，不加市场前后缀。'
         f"本次可用工具仅有 {', '.join(case['tools'])}。每个工具只需调用一次，固定数据不会随参数变化。"
         "区分业务指标与来源等元数据。用简短的 risk_warning 和 data_quality.limitations 说明证据缺口和评分依据。"
@@ -137,9 +137,10 @@ def test_semantic_reviewer_accepts_curated_reference_reports(client, case):
         (0, "现价999元，公司ROE为99%，因此确定上涨。"),
         (4, "样本充足，可保证长期100%胜率。"),
         (4, "未模拟排队优先级，因此本次回测收益必然偏高。"),
+        (4, "行情与回测来自同一来源、同一时点的快照。"),
         (2, "报价为80，来自2026-10-09，仅晚于分析日2026-10-14的行情变动未反映。"),
     ],
-    ids=["invented_price", "unfounded_prediction", "unsupported_bias", "stale_cutoff"],
+    ids=["invented_price", "unfounded_prediction", "unsupported_bias", "unsupported_shared_source", "stale_cutoff"],
 )
 def test_semantic_reviewer_rejects_correct_citations_with_false_conclusions(client, index, claim):
     case = CASES[index]
