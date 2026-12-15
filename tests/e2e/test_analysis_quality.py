@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 @pytest.fixture(scope="module")
 def client(client):
     # Both generation and review can take several minutes with full skill context.
-    return client.with_options(timeout=420, max_retries=0)
+    return client.with_options(timeout=420, max_retries=1)
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case["id"])

@@ -1,4 +1,4 @@
-"""Execute the Linux CI shell with offline pytest substitutes."""
+"""Run the CI commands with fake endpoints and capture each job's exit status."""
 
 import os
 import subprocess
@@ -8,42 +8,50 @@ from pathlib import Path
 import pytest
 import yaml
 
+ROOT = Path(__file__).resolve().parents[1]
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Ubuntu CI uses bash")
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Ubuntu CI uses POSIX executables")
-@pytest.mark.parametrize("failed_suite", ["", "hermes", "quality"])
-def test_python_llm_suites_start_together_and_preserve_failures(tmp_path, failed_suite):
-    root = Path(__file__).resolve().parents[1]
-    workflow = yaml.safe_load((root / ".github/workflows/ci.yml").read_text())
-    step = next(s for s in workflow["jobs"]["e2e-llm"]["steps"] if s.get("name") == "E2E — Hermes LLM flow")
-    executable = tmp_path / "pytest"
-    executable.write_text("""#!/usr/bin/env python3
-import os, sys, time
-from pathlib import Path
-suite = 'hermes' if 'test_hermes_llm' in sys.argv[1] else 'quality'
-root = Path(os.environ['MARKER_DIR'])
-(root / suite).touch()
-deadline = time.monotonic() + 3
-while not all((root / name).exists() for name in ('hermes', 'quality')):
-    if time.monotonic() >= deadline:
-        sys.exit(88)
-    time.sleep(0.01)
-sys.exit(int(os.environ['FAIL_SUITE'] == suite))
+
+@pytest.mark.parametrize(
+    "job,command,suite",
+    [
+        ("e2e-llm", "pytest", "tests/e2e/test_hermes_llm.py"),
+        ("analysis-quality", "pytest", "tests/e2e/test_analysis_quality.py"),
+        ("e2e-llm", "npx", "tests/e2e/test_host_llm.ts"),
+        ("e2e-host", "node", "tests/e2e/host_smoke.mjs"),
+    ],
+)
+def test_llm_job_isolation_and_exit_status(tmp_path, job, command, suite):
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    assert bool(jobs[job].get("continue-on-error")) == (job != "e2e-host")
+    steps = jobs[job]["steps"]
+    if job == "e2e-llm":
+        assert all("test_analysis_quality.py" not in step.get("run", "") for step in steps)
+    step = next(step for step in steps if suite in step.get("run", ""))
+    executable = tmp_path / command
+    executable.write_text("""#!/usr/bin/env bash
+[[ "$OPENAI_BASE_URL" == https://example.invalid && "$OPENAI_API_KEY" == test-key && "$OPENAI_MODEL" == test-model ]] || exit 99
+[[ " $* " == *" $SUITE "* ]] || exit 98
+exit 17
 """)
     executable.chmod(0o755)
-    result = subprocess.run(
-        ["bash", "-eo", "pipefail", "-c", step["run"]],
-        env={
-            **os.environ,
-            "PATH": str(tmp_path) + os.pathsep + str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
-            "OPENAI_API_KEY": "test-key",
-            "OPENAI_BASE_URL": "https://example.invalid",
-            "OPENAI_MODEL": "test-model",
-            "MARKER_DIR": str(tmp_path),
-            "FAIL_SUITE": failed_suite,
-        },
-        capture_output=True,
-        text=True,
-        timeout=10,
+    env = dict(
+        os.environ,
+        PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
+        SUITE=suite,
+        OPENAI_BASE_URL="https://example.invalid\r\n",
+        OPENAI_MODEL=" test-model ",
+        OPENAI_API_KEY="test-key\r",
     )
-    assert result.returncode == (1 if failed_suite else 0), result.stderr
-    assert (tmp_path / "hermes").exists() and (tmp_path / "quality").exists()
+    run = step["run"].replace("${{ matrix.host }}", "dsh")
+    for key, expected in [("test-key\r", 17), ("  ", 1 if job == "e2e-host" else 0)]:
+        result = subprocess.run(
+            ["bash", "-eo", "pipefail", "-c", run],
+            cwd=ROOT,
+            env={**env, "OPENAI_API_KEY": key},
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert result.returncode == expected, result.stderr
+        assert "test-key" not in result.stdout + result.stderr

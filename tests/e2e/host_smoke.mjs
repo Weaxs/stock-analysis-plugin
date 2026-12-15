@@ -238,16 +238,23 @@ function smokeHermes() {
   // openai-api selects Responses; the openai alias honors our Chat Completions proxy.
   const provider = "openai";
   sh(runtimePython, ["-c", `
-import hermes_bootstrap, os, sys
+import hermes_bootstrap, json, os, sys
+from tools.registry import registry
 from hermes_cli.plugins import discover_plugins
 from hermes_cli.runtime_provider import resolve_runtime_provider
 from toolsets import validate_toolset
 discover_plugins()
 assert validate_toolset('stock-analysis'), 'stock-analysis toolset not registered by plugin discovery'
+with open(sys.argv[2], encoding="utf-8") as f:
+    args = json.load(f)["evaluate_factor"]["args"]
+result = registry.dispatch("evaluate_factor", args)
+report = json.loads(result) if isinstance(result, str) else result
+assert report["rank_ic_samples"] == 1 and abs(report["mean_rank_ic"] - 1) < 1e-10, "incorrect factor result"
 runtime = resolve_runtime_provider(requested=sys.argv[1])
 assert runtime['api_mode'] == 'chat_completions', 'smoke requires Chat Completions'
 assert runtime['base_url'].rstrip('/') == os.environ['OPENAI_BASE_URL'].rstrip('/'), 'smoke endpoint mismatch'
-`, provider], { env });
+`, provider, join(repoRoot, "tests/fixtures/stateless_analysis.json")], { env, cwd: WORK });
+  console.log("PASS Hermes plugin discovery -> evaluate_factor -> Python -> RankIC");
   retryQA("hermes", (attempt) => {
     writeFileSync(calledToolsLog, "");
     const usageFile = join(WORK, `hermes-usage-${attempt}.json`);

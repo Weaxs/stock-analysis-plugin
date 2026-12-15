@@ -244,20 +244,7 @@ jobs:
           OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL || vars.OPENAI_BASE_URL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_MODEL: ${{ secrets.OPENAI_MODEL || vars.OPENAI_MODEL }}
-        run: |
-          if [ -z "$OPENAI_BASE_URL" ] || [ -z "$OPENAI_API_KEY" ] || [ -z "$OPENAI_MODEL" ]; then
-            echo "OPENAI_BASE_URL, OPENAI_API_KEY, and OPENAI_MODEL are required — skipping LLM e2e"
-            exit 0
-          fi
-          # Live-provider waits must not serialize fixed-evidence report evaluation.
-          pytest tests/e2e/test_hermes_llm.py -m integration_llm -v --capture=tee-sys &
-          hermes_pid=$!
-          pytest tests/e2e/test_analysis_quality.py -m integration_llm -n 5 -v --durations=0 &
-          quality_pid=$!
-          llm_failed=0
-          wait "$hermes_pid" || llm_failed=1
-          wait "$quality_pid" || llm_failed=1
-          exit "$llm_failed"
+        run: bash .github/scripts/run-llm.sh optional pytest tests/e2e/test_hermes_llm.py -m integration_llm -v --capture=tee-sys
 
       - name: E2E — ${{ matrix.host }} LLM flow
         if: matrix.host != 'hermes'
@@ -265,12 +252,58 @@ jobs:
           OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL || vars.OPENAI_BASE_URL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_MODEL: ${{ secrets.OPENAI_MODEL || vars.OPENAI_MODEL }}
+        run: bash .github/scripts/run-llm.sh optional npx tsx tests/e2e/test_host_llm.ts ${{ matrix.host }}
+
+  # Fixed-evidence generation and grading use the SDK directly, independent of any host.
+  analysis-quality:
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Resolve model endpoint on runner
+        env:
+          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL || vars.OPENAI_BASE_URL }}
+        run: node scripts/ci-resolve-llm-host.mjs
+      - name: Install Python dependencies
+        run: python -m pip install -r tools/requirements.txt -r requirements-dev.txt
+      - name: Evaluate fixed-evidence reports
+        env:
+          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL || vars.OPENAI_BASE_URL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_MODEL: ${{ secrets.OPENAI_MODEL || vars.OPENAI_MODEL }}
+        run: bash .github/scripts/run-llm.sh optional pytest tests/e2e/test_analysis_quality.py -m integration_llm -n 5 -v --durations=0
+
+  dsh-web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install dsh and build the web bundle
         run: |
-          if [ -z "$OPENAI_BASE_URL" ] || [ -z "$OPENAI_API_KEY" ] || [ -z "$OPENAI_MODEL" ]; then
-            echo "OPENAI_BASE_URL, OPENAI_API_KEY, and OPENAI_MODEL are required — skipping LLM e2e"
-            exit 0
-          fi
-          npx tsx tests/e2e/test_host_llm.ts ${{ matrix.host }}
+          npm ci --ignore-scripts
+          npm i -g @deepseek-ai/dsh@0.3.0-rc.1 pnpm@10
+          npm run build:dsh
+          node .github/scripts/prepare-host-package.mjs dsh
+      - name: Exercise the installed web dashboard in Chrome
+        run: |
+          archive=$(cd dsh && npm pack --silent --pack-destination "$RUNNER_TEMP")
+          node tests/e2e/test_dsh_web.mjs "$RUNNER_TEMP/$archive"
 
   e2e-host:
     # Real-host smoke: install the plugin into the actual pi / openclaw /
@@ -329,12 +362,7 @@ jobs:
           OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL || vars.OPENAI_BASE_URL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_MODEL: ${{ secrets.OPENAI_MODEL || vars.OPENAI_MODEL }}
-        run: |
-          if [ -z "$OPENAI_BASE_URL" ] || [ -z "$OPENAI_API_KEY" ] || [ -z "$OPENAI_MODEL" ]; then
-            echo "OPENAI_BASE_URL, OPENAI_API_KEY, and OPENAI_MODEL are required (blocking check)"
-            exit 1
-          fi
-          node tests/e2e/host_smoke.mjs ${{ matrix.host }}
+        run: bash .github/scripts/run-llm.sh required node tests/e2e/host_smoke.mjs ${{ matrix.host }}
 
   build:
     runs-on: ubuntu-latest

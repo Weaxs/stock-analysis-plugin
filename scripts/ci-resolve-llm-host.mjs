@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
-if (process.env.OPENAI_BASE_URL) {
+if (process.env.OPENAI_BASE_URL?.trim()) {
   const host = new URL(process.env.OPENAI_BASE_URL).hostname;
   let resolved = false;
   try {
