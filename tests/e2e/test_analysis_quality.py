@@ -59,7 +59,10 @@ def test_final_report_is_grounded_in_fixed_evidence(client, case):
         f"\nSkill:\n{skill}\nReport schema:\n{schema}"
     )
     if "run_backtest" in case["tools"]:
-        prompt += "回测请求的策略文件路径使用fixture.yaml；这是请求参数，不代表已验证文件内容或数据覆盖期间。"
+        prompt += (
+            "回测请求的策略文件路径使用fixture.yaml；这是请求参数，不代表已验证文件内容或数据覆盖期间。"
+            "在 data_quality.limitations 正文中逐项披露 execution.limitations 和成交假设对结果的影响。"
+        )
     prompt += (
         "\n最终提交前核对 evidence.path，至少逐项包含以下清单："
         + json.dumps(case["required_paths"], ensure_ascii=False)
