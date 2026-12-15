@@ -2665,3 +2665,141 @@ def test_conflicting_bar_basis(command, name, key, stateless_fixtures):
     dataset[key][-1]["adjusted"] = "none"
     code, result = invoke(command, p)
     assert code and "error" in result
+
+
+def test_reverse_dcf_recovers_growth_and_preserves_forward_valuation():
+    code, base = invoke("dcf", dcf_payload())
+    assert code == 0 and "reverse_dcf" not in base
+    p = dcf_payload(reverse=True, current_price=20.445454545454545)
+    code, result = invoke("dcf", p)
+    assert code == 0
+    assert result["reverse_dcf"]["growth_rates"] == pytest.approx([0.1])
+    assert result["valuation"]["value_per_share"] == base["valuation"]["value_per_share"]
+    assert invoke("dcf", dict(p, current_price=10000))[1]["reverse_dcf"]["status"] == "no_solution"
+    for bad in (dict(p, current_price=None), dict(p, reverse="true")):
+        code, error = invoke("dcf", bad)
+        assert code and "error" in error
+
+
+def test_reverse_dcf_reports_both_solutions_and_flat_value():
+    p = dcf_payload(
+        reverse=True,
+        revenue_growth=[0, 0],
+        operating_margin=[0.9, 0.05],
+        tax_rate=[0, 0],
+        wacc=[0, 0],
+        terminal_growth=0,
+        terminal_wacc=0.1,
+        sales_to_capital=1,
+        debt=0,
+        cash=0,
+        current_price=13.375,
+    )
+    code, result = invoke("dcf", p)
+    assert code == 0
+    assert result["reverse_dcf"]["growth_rates"] == pytest.approx([-0.5, 0.5])
+    p.update(operating_margin=[0, 0.5], terminal_wacc=1, current_price=10, revenue_growth=[0.07, 0.07])
+    assert invoke("dcf", p)[1]["reverse_dcf"]["status"] == "indeterminate"
+
+
+def quality_document(period, **values):
+    return {
+        "period": period,
+        "text": "report",
+        "source": period,
+        "metrics": [
+            {"name": k, "value": v, "unit": "CNY million", "basis": "annual consolidated"} for k, v in values.items()
+        ],
+    }
+
+
+def test_financial_quality_uses_comparable_amounts_and_preserves_unknowns():
+    a = quality_document("FY2024", total_assets=80, revenue=100, accounts_receivable=10)
+    b = quality_document(
+        "FY2025",
+        total_assets=120,
+        revenue=110,
+        accounts_receivable=15,
+        net_income=20,
+        operating_cash_flow=8,
+        unrestricted_cash=6,
+        debt_due_12m=12,
+    )
+    p = dict(previous=a, current=b, financial_quality=True)
+    code, result = invoke("disclosure", p)
+    assert code == 0
+    q = result["financial_quality"]
+    assert q["cash_conversion"] == 0.4
+    assert q["accruals_to_avg_assets"] == 0.12
+    assert q["receivables_growth_minus_revenue_pp"] == pytest.approx(40)
+    assert q["cash_to_debt_due_12m"] == 0.5
+    b["metrics"][3]["value"] = -10
+    b["metrics"][4]["value"] = -12
+    b["metrics"][2]["unit"] = "USD"
+    b["metrics"][5]["value"] = None
+    a["metrics"][0]["basis"] = "quarter"
+    q = invoke("disclosure", p)[1]["financial_quality"]
+    assert all(
+        q[k] is None
+        for k in (
+            "cash_conversion",
+            "accruals_to_avg_assets",
+            "receivables_growth_minus_revenue_pp",
+            "cash_to_debt_due_12m",
+        )
+    )
+    code, result = invoke("disclosure", dict(p, financial_quality=1))
+    assert code and "error" in result
+
+
+def test_surprise_requires_pre_release_consensus_and_comparable_actuals():
+    common = dict(symbol="AAPL", period="FY2025Q4", currency="USD", basis="GAAP diluted", revenue_unit="million")
+    a = dict(common, date="2025-10-28", eps=-2, revenue=100, source="archived estimate", kind="consensus")
+    b = dict(common, date="2025-10-29", eps=-1, revenue=90, source="filing", kind="actual")
+    p = dict(period=common["period"], currency="USD", previous=a, current=b, mode="surprise")
+    code, r = invoke("revisions", p)
+    assert code == 0
+    assert r["eps"] == {"estimate": -2, "actual": -1, "delta": 1, "surprise_pct": 50, "direction": "above"}
+    assert r["revenue"]["surprise_pct"] == -10
+    assert r["consensus_source"] == a["source"]
+    a["eps"] = 0
+    assert invoke("revisions", p)[1]["eps"]["surprise_pct"] is None
+    for key, value in dict(
+        date=b["date"],
+        period="FY2024Q4",
+        currency="HKD",
+        basis="adjusted",
+        revenue_unit="billion",
+        source="",
+        symbol="MSFT",
+        kind="actual",
+    ).items():
+        code, r = invoke("revisions", dict(p, previous=dict(a, **{key: value})))
+        assert code and "error" in r
+
+
+def test_reverse_dcf_flat_after_discount_rounding():
+    # With 10% margin, 2x sales/capital and 25% terminal WACC, the growth terms cancel.
+    p = dcf_payload(
+        reverse=True,
+        base_revenue=101,
+        cash=0,
+        debt=0,
+        operating_margin=[0.1],
+        tax_rate=[0],
+        terminal_growth=0,
+        terminal_wacc=0.25,
+        current_price=101 / 20 / 1.1,
+    )
+    code, result = invoke("dcf", p)
+    assert code == 0 and result["reverse_dcf"]["status"] == "indeterminate"
+    assert invoke("dcf", dict(p, current_price=4.6))[1]["reverse_dcf"]["status"] == "no_solution"
+    p.update(
+        base_revenue=100,
+        operating_margin=[0.15],
+        wacc=[0.05],
+        terminal_wacc=0.05,
+        sales_to_capital=0.3174603174603175,
+        current_price=30,
+    )
+    assert invoke("dcf", p)[1]["reverse_dcf"]["status"] == "indeterminate"

@@ -898,7 +898,7 @@
   },
   {
     "name": "get_financials",
-    "description": "获取股票财务摘要及历史趋势，按天缓存。A股annual=true与periods=10取十年年报；港股可配置LIXINGER_TOKEN取非金融公司财务序列，保留币种/披露日/实际财年，历史比率单位percent。有效Yahoo顶层快照按整组保留，currency为财报币种、market_cap_currency为市值币种、snapshot_source标明来源；缺失值及report_date不混入历史数值/日期。缺token或无权限降级原有来源并标注不足，不补造缺失。估值历史用get_valuation_history，披露排期用get_earnings_calendar。include_dcf_inputs=true时A/港/美股追加年度DCF输入：美股优先SEC companyfacts，A股/港股配置LIXINGER_TOKEN时优先理杏仁，主源缺失字段按同财年同币种用Yahoo补齐并在field_sources标注，仍缺列入missing_fields；total_debt不含租赁，lease_liabilities单列；不估算。",
+    "description": "获取股票财务摘要及历史趋势，按天缓存。include_consensus=true 可查分析师一致预期、覆盖数量和 EPS 变化。A股annual=true与periods=10取十年年报；港股可配置LIXINGER_TOKEN取非金融公司财务序列，保留币种/披露日/实际财年，历史比率单位percent。有效Yahoo顶层快照按整组保留，currency为财报币种、market_cap_currency为市值币种、snapshot_source标明来源；缺失值及report_date不混入历史数值/日期。缺token或无权限降级原有来源并标注不足，不补造缺失。估值历史用get_valuation_history，披露排期用get_earnings_calendar。include_dcf_inputs=true时A/港/美股追加年度DCF输入：美股优先SEC companyfacts，A股/港股配置LIXINGER_TOKEN时优先理杏仁，主源缺失字段按同财年同币种用Yahoo补齐并在field_sources标注，仍缺列入missing_fields；total_debt不含租赁，lease_liabilities单列；不估算。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -913,6 +913,14 @@
         "periods": {
           "type": "number",
           "description": "返回最近N个报告期1..40，默认1；annual=true时periods=10请求10年年报"
+        },
+        "consensus_as_of": {
+          "type": "string",
+          "description": "A 股及美股预期截止日 YYYY-MM-DD（含）。A 股用 RQDATAC_CONF 或 TUSHARE_TOKEN（研报重建），美国用 FISCAL_API_KEY。自动开启预期查询，仅限制 consensus，不回填当前预期。财报超预期须用公告日前一天或更早。"
+        },
+        "include_consensus": {
+          "type": "boolean",
+          "description": "附加一致预期，按来源和期间列出 EPS、营收或净利润及覆盖数。默认 false，annual 和 periods 仅控制财报。"
         },
         "include_dcf_inputs": {
           "type": "boolean",
@@ -2089,7 +2097,7 @@
   },
   {
     "name": "analyze_disclosure_changes",
-    "description": "无状态公告财报比较：传新旧正文及指标，返回变更行号、来源与财务变化；负/零基数增长率为null。不下载PDF、不代替经济解读。",
+    "description": "无状态公告财报比较：传新旧正文及指标，返回变更行号、来源与财务变化；负/零基数增长率为null。不下载PDF、不代替经济解读。可检查现金转化、应计利润、应收增速与短债覆盖。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -2230,6 +2238,10 @@
         "max_changes": {
           "type": "number",
           "description": "变化上限1..100，默认30"
+        },
+        "financial_quality": {
+          "type": "boolean",
+          "description": "默认 false。相邻两期同口径 metrics 使用 net_income、operating_cash_flow、total_assets、revenue、accounts_receivable、unrestricted_cash、debt_due_12m。unit 含币种和数量级，缺失不填零。"
         }
       },
       "required": [
@@ -2663,7 +2675,7 @@
   },
   {
     "name": "calculate_dcf_valuation",
-    "description": "无状态达摩达兰式FCFF DCF：输入收入、增长、营业利润率、税率、销售资本比、逐年WACC、永续增长与ROIC及股权桥，输出企业价值、股权价值、每股价值、终值占比和3x3敏感性；不取数、不估WACC、不生成买卖信号。",
+    "description": "无状态达摩达兰式FCFF DCF：输入收入、增长、营业利润率、税率、销售资本比、逐年WACC、永续增长与ROIC及股权桥，输出企业价值、股权价值、每股价值、终值占比和3x3敏感性；不取数、不估WACC、不生成买卖信号。可反推市价隐含的恒定营收增速。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -2750,6 +2762,10 @@
         "current_price": {
           "type": "number",
           "description": "可选当前股价，用于计算upside_pct"
+        },
+        "reverse": {
+          "type": "boolean",
+          "description": "默认 false。true 需 current_price，按预测年数求恒定增长率，保留正向估值。"
         }
       },
       "required": [
@@ -3066,13 +3082,13 @@
   },
   {
     "name": "analyze_earnings_revisions",
-    "description": "同财年盈利预期变化，按先 EPS 后市盈率拆分股价收益。",
+    "description": "同财年盈利预期变化，按先 EPS 后市盈率拆分股价收益。可比较公告前一致预期与实际 EPS 或营收。",
     "parameters": {
       "type": "object",
       "properties": {
         "period": {
           "type": "string",
-          "description": "同一预测财年"
+          "description": "同一财年或财季，须匹配两份快照"
         },
         "currency": {
           "type": "string",
@@ -3081,12 +3097,20 @@
         "previous": {
           "type": "object",
           "additionalProperties": true,
-          "description": "早期快照 {date,eps,price}，日期 YYYY-MM-DD"
+          "description": "早期快照 {date,eps,price}，日期 YYYY-MM-DD；surprise 用公告前预期，kind=consensus，无需 price"
         },
         "current": {
           "type": "object",
           "additionalProperties": true,
-          "description": "更晚快照 {date,eps,price}，同股本口径"
+          "description": "更晚快照 {date,eps,price}，同股本口径；surprise 用首次披露实绩，kind=actual，无需 price"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "revision",
+            "surprise"
+          ],
+          "description": "默认 revision。surprise 要求两份快照均含 symbol,period,currency,basis,source,date,kind 和同一组 eps 或 revenue（后者需 revenue_unit）。日期 YYYY-MM-DD，预期严格早于公告。"
         }
       },
       "required": [

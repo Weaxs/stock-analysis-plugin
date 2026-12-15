@@ -17,9 +17,9 @@ description: 综合股票分析：联合技术、基本面、资金、消息和�
 
 ## 无状态分析扩展
 
-当用户要求同行比较、组合风险/压力测试、目标权重调仓、仓位预算、DCF 估值或新旧分析比较时，MUST 读取[无状态研究工具](references/stateless-analysis.md)，分别使用 compare_stocks、analyze_portfolio_risk、plan_portfolio_rebalance、calculate_position_size、calculate_dcf_valuation、compare_analysis_snapshots。所有用户状态均由本次输入提供；调仓计划数量不等于成交，现金不足或整手差额必须读取 unfilled 说明。
+当用户要求同行比较、组合风险/压力测试、目标权重调仓、仓位预算、DCF 估值（反推隐含营收增速加 `reverse=true`）或新旧分析比较时，MUST 读取[无状态研究工具](references/stateless-analysis.md)，分别使用 compare_stocks、analyze_portfolio_risk、plan_portfolio_rebalance、calculate_position_size、calculate_dcf_valuation、compare_analysis_snapshots。所有用户状态均由本次输入提供；调仓计划数量不等于成交，现金不足或整手差额必须读取 unfilled 说明。
 
-组合收益归因、持仓穿透、盈利预期变化、交易容量、相似行情和因子有效性分别用 `attribute_portfolio_return`、`analyze_portfolio_lookthrough`、`analyze_earnings_revisions`、`estimate_strategy_capacity`、`find_similar_periods` 和 `evaluate_factor`。先查[输入和解释边界](references/stateless-analysis.md)。持续跟踪请让宿主调用 watchlist-digest、thesis-review、event-agenda 或 paper-trading。
+组合收益归因、持仓穿透、盈利预期变化或财报预期差（`mode=surprise`）、交易容量、相似行情和因子有效性分别用 `attribute_portfolio_return`、`analyze_portfolio_lookthrough`、`analyze_earnings_revisions`、`estimate_strategy_capacity`、`find_similar_periods` 和 `evaluate_factor`。先查[输入和解释边界](references/stateless-analysis.md)。持续跟踪请让宿主调用 watchlist-digest、thesis-review、event-agenda 或 paper-trading。
 
 ## 意图路由表
 
@@ -78,7 +78,7 @@ python3 scripts/gather.py <symbol>
 **基本面**：
 - 估值水平：PE/PB 相对行业和历史分位
 - 盈利能力：ROE、净利润率
-- 财务健康：负债率、流动比率
+- 财务健康：负债率、流动比率仅作初筛。分析财报、偿债能力或再融资风险时，须读取 [Mehrling 多主体资产负债表与支付时间表](references/mehrling.md)，沿主要债权债务说明谁欠谁、何时付款、延付会影响谁，分别判断账面净资产和到期支付能力。把资金缺口、融资依赖或证据不足写入现有 `risk_warning`。
 
 **资金面**（A股，必须走 `get_capital_flow(mode=summary)`，不要另起口径）：
 - 资金面评分用返回的 `fund_flow_score`（0-100）与 `fund_flow_score_label`，并写出 `fund_flow_score_components` 的 raw/base/adjust；`flow_source` 标明数据来自 eastmoney 还是 efinance 降级
@@ -138,6 +138,7 @@ python3 scripts/gather.py <symbol>
 按用户问题选择数据，完整说明口径、采样覆盖和缺失项：
 
 - 判断估值贵贱：`get_valuation_history(symbol, years=5)` 的 PE-TTM/PB 历史正值分位与 Band；亏损 PE 不计算分位，实际采样不足五年必须说明；美股为 SEC 申报派生的周采样，读取 `share_basis/warnings`。
+- 查市场一致预期、机构覆盖或 EPS 修正用 `get_financials(symbol, include_consensus=true)`。A 股和美股历史预期传 `consensus_as_of="YYYY-MM-DD"`。读取[预期比较口径](references/stateless-analysis.md)，区分预测、实绩和采集时间。
 - 读多年财报：`get_financials(symbol, periods=10, annual=true)`；A 股按年报筛选，港股按源实际可得年度数返回。财报期不等于公告日，年报历史不能用于假定当时已知信息的回测。
 - 财报季排期：`get_earnings_calendar(report_date="YYYY-MM-DD", symbol=...)`，区分最新预约日期、实际披露日期和已公告业绩预告，不把预告当业绩实绩。
 - 股东变化：`get_shareholder_structure`。A 股北向值是财报十大流通股东中的 HKSCC 名义持股，缺席不等于零，不能当成日度北向买卖；港股南向值按港交所披露日期使用。

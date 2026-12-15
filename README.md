@@ -101,10 +101,12 @@
 
 | 环境变量 | 用途 |
 |---------|------|
-| `TUSHARE_TOKEN` | Tushare 数据源（A 股 K 线 / 行情） |
+| `TUSHARE_TOKEN` | A 股 K 线、行情及 [report_rc](https://tushare.pro/document/2?doc_id=292) 券商研报预期重建，需单独权限 |
+| `RQDATAC_CONF` | [米筐 RQData](https://www.ricequant.com/doc/rqdata/python/alternative-data) 连接 URI，需一致预期权限。插件 Python 环境可选安装 `python -m pip install "rqdatac>=3.8.4"`，源码安装可用 `python -m pip install ".[rqdata]"` |
 | `LONGBRIDGE_APP_KEY` | Longbridge SDK（港股 / 美股） |
 | `LONGBRIDGE_APP_SECRET` | Longbridge SDK |
 | `LONGBRIDGE_ACCESS_TOKEN` | Longbridge SDK |
+| `FISCAL_API_KEY` | [Fiscal.ai Street Consensus](https://docs.fiscal.ai/docs/api-reference#street-consensus) 美股一致预期和历史变更，按订阅权限提供。当前预期缺失时可回退 Yahoo |
 | `ALPHAVANTAGE_API_KEY` | Alpha Vantage（美股 K 线 / 行情） |
 | `FINNHUB_API_KEY` | Finnhub（港股 / 美股） |
 | `XUEQIU_TOKEN` | 雪球（A 股个股所属板块反查，东财不可用时的兜底） |
@@ -212,7 +214,7 @@
 | `get_fund_quote` | 6 位场外公募基金净值；`nav` 是 `nav_date` 对应的已披露日终净值而非实时价，`accumulated_nav` 为累计净值、`change_pct` 为日涨跌幅；`estimated_nav` 目前恒为 `null`（东方财富单只基金估值接口已下线），QDII 净值可能滞后 1-2 交易日 |
 | `get_capital_flow` | 资金流向（仅 A 股） |
 | `get_news` | 个股相关新闻 |
-| `get_financials` | 财务指标；可选追加 A/港/美股年度 DCF 输入 |
+| `get_financials` | 财务指标、可选年度 DCF 输入；`include_consensus=true` 查一致预期，`consensus_as_of=YYYY-MM-DD` 查 A 股及美股历史预期。[来源与限制](docs/tool-behavior.md#一致预期) |
 | `get_stock_info` | 股票基本信息 |
 | `get_chip_distribution` | 筹码分布 |
 | `get_market_indices` | 主要指数行情 |
@@ -299,17 +301,17 @@
 | 工具 | 说明 |
 |------|------|
 | `compare_stocks` | 比较显式输入的同行指标；检查单位、期间和口径，仅对可比数值排序 |
-| `analyze_disclosure_changes` | 比较新旧公告正文与财务指标，返回来源、变更行号和增长率限制 |
+| `analyze_disclosure_changes` | 比较新旧公告正文与财务指标，可加 `financial_quality=true` 检查现金转化、应计利润、应收增速差和短债覆盖 |
 | `analyze_portfolio_risk` | 一次性持仓的集中度、行业/币种敞口、价格盈亏、止损情景、可选相关性与市场/行业/个股/汇率压力测试 |
 | `plan_portfolio_rebalance` | 按目标权重、整手、费用和现金约束生成先卖后买的调仓计划，返回未满足数量与调后敞口 |
 | `calculate_position_size` | 按现金、风险预算、费用、滑点和交易单位计算本次可买数量 |
-| `calculate_dcf_valuation` | 按显式假设计算达摩达兰式 FCFF DCF、股权价值、每股价值与敏感性 |
+| `calculate_dcf_valuation` | 按显式假设计算达摩达兰式 FCFF DCF、股权价值、每股价值与敏感性；`reverse=true` 配合现价反推隐含营收增速 |
 | `analyze_event_study` | 事件前一交易日收盘至各窗口的股票/基准收益差，标明缺失和重叠样本 |
 | `validate_backtest` | 复用现有引擎，滚动训练选候选、样本外验证，比较参数及多个标的 |
 | `compare_analysis_snapshots` | 比较调用方传入的快照，区分新增、删除、变化、数据失效和恢复 |
 | `attribute_portfolio_return` | 单期组合收益归因，分解基准、行业配置、选择、汇率、费用及残差 |
 | `analyze_portfolio_lookthrough` | ETF 与基金单层持仓穿透，汇总直接和间接持股、重叠来源与未披露权重 |
-| `analyze_earnings_revisions` | 同财年盈利预期变化，按先 EPS 后市盈率拆分股价收益 |
+| `analyze_earnings_revisions` | 同财年盈利预期变化，按先 EPS 后市盈率拆分股价收益；`mode=surprise` 比较公告前一致预期与实绩 |
 | `estimate_strategy_capacity` | 按日均成交金额和参与率测算策略资金容量及流动性瓶颈 |
 | `find_similar_periods` | 按日收益路径检索历史相似行情，匹配和后续收益均早于查询窗口 |
 | `evaluate_factor` | 横截面因子评估，输出非重叠窗口 IC、RankIC、分层收益和覆盖 |

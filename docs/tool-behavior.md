@@ -6,6 +6,26 @@
 
 `evaluate_signals` 遇到高低价倒置、开盘价或收盘价超出高低区间时返回 `skipped_no_data`，信号保持未结算。新结算的信号到期价等于入场价时记为 `timeout_flat`，在 `get_signal_summary.summary.timeout_flat` 中单列。胜率仍为获胜数除以全部已结算数，持平只计入分母。旧记录保留原分类。
 
+## 一致预期
+
+`get_financials` 默认不查询预测。CLI 示例：
+
+```bash
+python tools/stock_data.py financials 600519 --include-consensus
+python tools/stock_data.py financials AAPL --consensus-as-of 2025-10-29
+```
+
+`consensus.estimates` 按来源、指标和期间逐条返回。mean 为均值，count 为来源报告的分析师、机构或预测数量，口径因供应商而异。缺失返回 null。EPS 按每股，营收及净利润按原币金额解读，跨源比较前须核对单位、币种和会计口径。历史财报的 annual、periods 不限制预测期间。
+
+- Yahoo 的 0q、+1q、0y、+1y 分别表示当前财季、下一财季、当前财年、下一财年。trend 是同一期间 EPS 在 7、30、60、90 天前的预测值。没有可核实的预期日期，as_of 为 null。
+- A 股另列[同花顺](https://basic.10jqka.com.cn/600519/worth.html)年度 EPS 和净利润，净利润从亿元换算为元。两家独立查询，任一家可单独返回。同一财年不同样本的预测不能相加或直接平均。
+- 美股配置 FISCAL_API_KEY 后优先 [Fiscal.ai Street Consensus](https://docs.fiscal.ai/docs/api-reference#street-consensus)，取不到当前预期时回退 Yahoo。展示该来源时保留 [Data provided by Zacks Investment Research, Inc., www.zacksdata.com](https://www.zacksdata.com)。
+- consensus_as_of 自动开启历史查询，仅接受不晚于 UTC 当天的日期。A 股按以下年度口径查询。美股 Fiscal.ai 对每个 periodId、指标保留截止日当日或之前的最后变更，核对实际 as_of 和订阅覆盖。可能包含已结束的报告期，不能视为当时仍在预测。日期仅限制 consensus，其他财报字段仍是当前查询结果。历史失败不切换到当前数据。
+- [米筐 RQData](https://www.ricequant.com/doc/rqdata/python/alternative-data) 配置 RQDATAC_CONF 后查询截止日及此前 30 天。用 report_range=3，取截止日内已入库的最新交易日快照。该快照缺财年或预测值时不回填更早的预测。以 report_year_t 加 1、2、3 还原预测财年。as_of 取快照日与已返回入库日期中最晚者，晚于截止日则排除。未提供入库时间时只能按供应商快照日期判断。EPS 为元/股，营收和净利润保留供应商数值，unit=provider_native 时须核实金额单位，不可直接和元比较。
+- [Tushare report_rc](https://tushare.pro/document/2?doc_id=292) 配置 TUSHARE_TOKEN 后按截止日及此前 179 天重建。只用同一股票的 YYYYQ4 年度预测，入库及更新时间按上海时区判断。研报日期和数据更新时间均须可确认且不晚于截止日。每机构、每财年取最新一份，按指标剔除缺失值后等权平均，count 是参与该指标的机构数，as_of 为参与样本中最晚的报告或更新时间。EPS 为元/股，营收和净利润由万元换算为元。触及单次 3000 条上限时丢弃不完整样本并提示。method=reconstructed 仅代表可查研报样本，不可认作存档的一致预期。
+- A 股当前查询会附带上述已配置来源，按来源保留结果。历史查询不调用 Yahoo 或同花顺的当前预期。未指定日期时国内预测按上海日期查询。
+- fetched_at 仅是采集时间。部分失败查看 consensus.warnings、consensus.error 或顶层 financials_error。财务摘要与预期均失败时 CLI 非零退出。截止日格式无效也非零退出。
+
 ## 趋势研究
 
 `trend_temperature` 是独立趋势温度指标：`(EMA20-EMA60)/ATR14`，ATR 使用包含跳空的真实波幅简单均值。附分数、EMA差方向 `direction`、七档研究标签、前一期信息、数据日期和价格口径；`validation_status=not_validated`，真实股票试验未支持默认温度交易映射。方向按零轴计算，“平”标签不代表零方向；默认需 60 根预热，零 ATR 或坏行情返回不可用。±0.5/±1.5/±3 的分档尚未校准，不是趋势动物公式、肥尾指标、上涨概率或自动买卖信号，也不修改原综合评分。无需个人持仓存储；[公式、边界及回测说明](../skills/bull-trend/references/trend-temperature.md)。
@@ -51,7 +71,9 @@
 python tools/stateless_analysis.py position_size --input input.json
 ```
 
-对应宿主工具是 `calculate_position_size`。其余 CLI 子命令依次为 `peers/disclosure/portfolio/rebalance/dcf/event_study/robustness/snapshot/attribution/lookthrough/revisions/capacity/similarity/factor`；`dcf` 对应 `calculate_dcf_valuation`，只计算显式假设，不取数或估计 WACC。事件研究可直接传 `symbol/benchmark/start_date/end_date/event_dates`；回测验证可传 `symbols/start_date/end_date/strategies`，由 Python 复用行情接口，避免模型重新抄写历史 K 线。显式价格/datasets 模式仍支持离线计算，两种模式互斥。
+`dcf` 可加 `reverse=true` 和 current_price 求隐含营收增速，`disclosure` 可加 `financial_quality=true` 比较两期财务质量，`revisions` 可用 `mode=surprise` 比较有来源的公告前一致预期和首次披露实绩。三项均由调用方提供数据，省略新参数保留原输出。详见[输入、公式与限制](../skills/stock-analysis/references/stateless-analysis.md)。
+
+上例对应宿主工具是 `calculate_position_size`。其余 CLI 子命令依次为 `peers/disclosure/portfolio/rebalance/dcf/event_study/robustness/snapshot/attribution/lookthrough/revisions/capacity/similarity/factor`；`dcf` 对应 `calculate_dcf_valuation`，只计算显式假设，不取数或估计 WACC。事件研究可直接传 `symbol/benchmark/start_date/end_date/event_dates`；回测验证可传 `symbols/start_date/end_date/strategies`，由 Python 复用行情接口，避免模型重新抄写历史 K 线。显式价格/datasets 模式仍支持离线计算，两种模式互斥。
 
 组合归因、持仓穿透、盈利预期、容量、相似行情与因子分析的输入、覆盖和限制见[研究说明](../skills/stock-analysis/references/stateless-analysis.md#组合与量化研究)。
 

@@ -677,3 +677,139 @@ def fetch_kline(symbol,start,end):
     assert r["mean_rank_ic"] == pytest.approx(1) and r["rank_ic_samples"] == 4
     r = json.loads(hermes_tools.find_similar_periods(dict(dates, symbol="MSFT", window=2, horizon=1)))
     assert r["query_end"] == dates["end_date"] and len(r["matches"]) == 2
+
+
+def test_optional_financial_analysis_real_cli_roundtrip():
+    fixtures = json.loads((Path(__file__).parent / "fixtures/stateless_analysis.json").read_text(encoding="utf-8"))
+    dcf = fixtures["calculate_dcf_valuation"]["args"]
+    assert "reverse_dcf" not in json.loads(hermes_tools.calculate_dcf_valuation(dcf))
+    reverse = json.loads(hermes_tools.calculate_dcf_valuation(dict(dcf, reverse=True)))
+    assert reverse["reverse_dcf"]["status"] == "unique"
+
+    docs = fixtures["analyze_disclosure_changes"]["args"]
+    assert "financial_quality" not in json.loads(hermes_tools.analyze_disclosure_changes(docs))
+    docs["current"]["metrics"] = [
+        dict(name=k, value=v, unit="CNY", basis="annual") for k, v in (("net_income", 10), ("operating_cash_flow", 8))
+    ]
+    result = json.loads(hermes_tools.analyze_disclosure_changes(dict(docs, financial_quality=True)))
+    assert result["financial_quality"]["cash_conversion"] == 0.8
+
+    estimates = fixtures["analyze_earnings_revisions"]["args"]
+    assert json.loads(hermes_tools.analyze_earnings_revisions(estimates))["eps_change"] == 1
+    base = dict(symbol="AAPL", period="FY2025", currency="USD", basis="GAAP diluted")
+    result = json.loads(
+        hermes_tools.analyze_earnings_revisions(
+            dict(
+                period="FY2025",
+                currency="USD",
+                mode="surprise",
+                previous=dict(base, kind="consensus", source="archive", date="2025-10-01", eps=2),
+                current=dict(base, kind="actual", source="filing", date="2025-10-02", eps=3),
+            )
+        )
+    )
+    assert result["eps"]["surprise_pct"] == 50
+
+
+def test_consensus_real_financials_cli(tmp_path, monkeypatch):
+    monkeypatch.setenv("STOCK_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.delenv("FISCAL_API_KEY", raising=False)
+    (tmp_path / "yfinance.py").write_text("""
+import pandas as pd
+class Ticker:
+    def __init__(self, symbol):
+        self.info={"shortName":"Example","currency":"USD"}
+    earnings_estimate=pd.DataFrame([{"avg":-1.23456,"numberOfAnalysts":7,"currency":"USD","methodology":"gaap"},
+                                    {"avg":float("nan")}],index=["0q","+1q"])
+    eps_trend=pd.DataFrame([{"30daysAgo":-2}],index=["0q"])
+    @property
+    def revenue_estimate(self):
+        raise RuntimeError("private-provider-error")
+""")
+    args = {"symbol": "AAPL"}
+    base = json.loads(hermes_tools.get_financials(args))
+    assert base["name"] == "Example" and "consensus" not in base
+    result = json.loads(hermes_tools.get_financials(dict(args, include_consensus=True)))
+    data = result["consensus"]
+    assert len(data["estimates"]) == 1
+    row = data["estimates"][0]
+    assert (row["source"], row["period"], row["metric"], row["mean"], row["count"]) == (
+        "yfinance",
+        "0q",
+        "eps",
+        -1.23456,
+        7,
+    )
+    assert row["as_of"] is None and row["trend"]["30daysAgo"] == -2
+    assert data["warnings"] and "private-provider-error" not in str(result)
+
+
+def test_consensus_cutoff_real_cli(tmp_path, monkeypatch):
+    monkeypatch.setenv("STOCK_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("FISCAL_API_KEY", "fixture-key")
+    (tmp_path / "yfinance.py").write_text("""
+class Ticker:
+    def __init__(self,symbol):
+        self.info={"shortName":"Example","exchange":"NMS"}
+""")
+    (tmp_path / "requests.py").write_text("""
+class Response:
+    def raise_for_status(self): pass
+    def json(self):
+        return {"companyKey":"NASDAQ_AAPL","currency":"USD","epsBasis":"adjusted","history":[
+          dict(periodId="1_Quarterly_2025-09-27",metricId="analyst_eps",asOf=d,mean=v,numEstimates=3)
+          for d,v in [("2025-10-31",9),("2025-10-28",2),("2025-10-01",1)]]}
+def get(url,params,headers,**kwargs):
+    assert params["ticker"]=="AAPL" and params["history"]=="true"
+    assert headers["X-Api-Key"]=="fixture-key"
+    return Response()
+""")
+    args = dict(symbol="AAPL", consensus_as_of="2025-10-29")
+    result = json.loads(hermes_tools.get_financials(args))
+    rows = result["consensus"]["estimates"]
+    assert [(r["as_of"], r["mean"], r["basis"]) for r in rows] == [("2025-10-28", 2, "adjusted")]
+    assert "fixture-key" not in str(result)
+    monkeypatch.delenv("FISCAL_API_KEY")
+    result = json.loads(hermes_tools.get_financials(args))
+    assert result["consensus"]["error"] and not result["consensus"]["estimates"]
+    assert "error" in json.loads(hermes_tools.get_financials(dict(args, consensus_as_of="invalid")))
+
+
+def test_a_consensus_history_tushare_real_cli(tmp_path, monkeypatch):
+    monkeypatch.setenv("STOCK_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("TUSHARE_TOKEN", "fixture-token")
+    monkeypatch.setenv("RQDATAC_CONF", "fixture")
+    (tmp_path / "rqdatac.py").write_text("def init(**kw): raise ValueError('secret-error')\n")
+    (tmp_path / "akshare.py").write_text(
+        """
+import pandas as pd
+def stock_financial_analysis_indicator(**kwargs):
+    return pd.DataFrame([{"日期":"2024-12-31"}])
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "requests.py").write_text("""
+def post(url,json,timeout,**kwargs):
+    assert url.startswith('https://') and json['api_name']=='report_rc'
+    assert json['params']['ts_code']=='000001.SZ' and json['params']['end_date']=='20250310'
+    fields=['ts_code','quarter','org_name','report_date','create_time','eps','op_rt','np']
+    items=[['000001.SZ','2025Q4',org,'202503'+day,'2025-03-'+created+' 10:00:00',eps,20,-1]
+           for org,day,created,eps in [('A','08','08',1),('B','09','09',4),('A','09','09',2),('C','10','11',50),('D','11','11',99)]]
+    items.append(['000001.SZ','2025Q4','Late','20250310','2025-03-10T20:00:00+00:00',60,1,1])
+    return type('Response',(),{'json':lambda self:dict(code=0,data=dict(fields=fields,items=items))})()
+""")
+    result = json.loads(hermes_tools.get_financials(dict(symbol="000001", consensus_as_of="2025-03-10")))
+    data = result["consensus"]
+    assert {r["metric"]: r["mean"] for r in data["estimates"]} == {"eps": 3, "revenue": 200000, "net_income": -10000}
+    assert all(
+        r["count"] == 2
+        and r["period"] == "FY2025"
+        and r["source"] == "tushare"
+        and r["method"] == "reconstructed"
+        and r["as_of"] == "2025-03-09"
+        for r in data["estimates"]
+    )
+    assert data["warnings"] and "secret-error" not in str(result) and "fixture-token" not in str(result)

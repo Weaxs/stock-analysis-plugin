@@ -222,6 +222,12 @@ def dcf(p):
         raise ValueError("terminal_wacc must exceed terminal_growth and terminal_growth must not exceed terminal_roic")
     claims = {key: number(p.get(key, 0), key, 0) for key in ("cash", "debt", "minority_interests", "other_claims")}
     nonoperating = number(p.get("nonoperating_assets", 0), "nonoperating_assets", 0)
+    reverse = p.get("reverse", False)
+    if not isinstance(reverse, bool):
+        raise ValueError("reverse must be boolean")
+    if reverse:
+        # In x = 1 + constant growth, year t revenue is base_revenue * x**t.
+        terms = [[] for _ in range(years + 1)]
     projections, discount, pv_fcff = [], 1, 0
     for year, (rate, margin, tax, wacc) in enumerate(zip(growth, margins, taxes, waccs), 1):
         previous, revenue = revenue, revenue * (1 + rate)
@@ -231,6 +237,10 @@ def dcf(p):
         fcff = nopat - reinvestment
         discount *= 1 + wacc
         present_value = fcff / discount
+        if reverse:
+            capital = p["base_revenue"] / sales_to_capital / discount
+            terms[year - 1].append(capital)
+            terms[year].extend((p["base_revenue"] * margin * (1 - tax) / discount, -capital))
         pv_fcff += present_value
         projections.append(
             {
@@ -245,8 +255,8 @@ def dcf(p):
             }
         )
 
-    def value(terminal_wacc_value, terminal_growth_value):
-        terminal_nopat = revenue * (1 + terminal_growth_value) * margins[-1] * (1 - taxes[-1])
+    def value(terminal_wacc_value, terminal_growth_value, final_revenue=revenue):
+        terminal_nopat = final_revenue * (1 + terminal_growth_value) * margins[-1] * (1 - taxes[-1])
         reinvestment_rate = terminal_growth_value / terminal_roic
         terminal_fcff = terminal_nopat * (1 - reinvestment_rate)
         terminal_value = terminal_fcff / (terminal_wacc_value - terminal_growth_value)
@@ -274,7 +284,7 @@ def dcf(p):
                     "value_per_share": value(wacc_value, growth_value)[5] / shares if valid else None,
                 }
             )
-    return {
+    result = {
         "currency": text(p["currency"], "currency"),
         "units": text(p["units"], "units"),
         "valuation": {
@@ -307,6 +317,51 @@ def dcf(p):
         "warnings": [
             "Input-driven valuation, not a forecast or trade signal. Amounts and shares must use one consistent currency and unit."
         ],
+    }
+    if reverse:
+        if price is None:
+            raise ValueError("reverse requires current_price")
+        terms[0].extend(
+            (
+                claims["cash"],
+                nonoperating,
+                -claims["debt"],
+                -claims["minority_interests"],
+                -claims["other_claims"],
+                -price * shares,
+            )
+        )
+        terms[-1].append(value(terminal_wacc, terminal_growth, p["base_revenue"])[3] / discount)
+        # Round cancellation noise against each coefficient's own inputs before root finding.
+        coefficients = []
+        for parts in terms:
+            total = math.fsum(parts)
+            coefficients.append(0.0 if abs(total) <= 8 * math.ulp(max(map(abs, parts))) else total)
+        result["reverse_dcf"] = implied_growth(p, coefficients, price, years)
+    return result
+
+
+def implied_growth(p, coefficients, price, years):
+    from numpy.polynomial import Polynomial
+
+    rates = []
+    for root in Polynomial(coefficients).roots():
+        rate = float(root.real) - 1
+        if abs(root.imag) > 1e-7 or not -0.990000001 <= rate <= 10.000000001:
+            continue
+        rate = min(10, max(-0.99, rate))
+        if rates and abs(rate - rates[-1]) < 1e-7:
+            continue
+        check = dcf(dict(p, reverse=False, revenue_growth=[rate] * years))
+        if math.isclose(check["valuation"]["value_per_share"], price, rel_tol=1e-8):
+            rates.append(rate)
+    status = "unique" if len(rates) == 1 else "multiple" if rates else "no_solution"
+    return {
+        "status": status if any(coefficients) else "indeterminate",
+        "growth_rates": rates,
+        "years": years,
+        "current_price": price,
+        "growth_range": [-0.99, 10],
     }
 
 
@@ -981,6 +1036,35 @@ def peers(p):
     }
 
 
+def financial_quality(before, after, changes):
+    def amounts(*items):
+        if any(not item or item["value"] is None for item in items):
+            return None
+        if len({(item["unit"], item["basis"]) for item in items}) != 1:
+            return None
+        return [item["value"] for item in items]
+
+    income = amounts(after.get("net_income"), after.get("operating_cash_flow"))
+    debt = amounts(after.get("unrestricted_cash"), after.get("debt_due_12m"))
+    accruals = gap = None
+    assets = amounts(before.get("total_assets"), after.get("total_assets"), after.get("net_income"))
+    if income and assets and min(assets[:2]) > 0:
+        accruals = (income[0] - income[1]) / (assets[0] / 2 + assets[1] / 2)
+    if amounts(after.get("accounts_receivable"), after.get("revenue")):
+        ar, sales = (changes[key]["growth_pct"] for key in ("accounts_receivable", "revenue"))
+        if ar is not None and sales is not None:
+            gap = ar - sales
+    return {
+        "cash_conversion": income[1] / income[0] if income and income[0] > 0 else None,
+        "accruals_to_avg_assets": accruals,
+        "receivables_growth_minus_revenue_pp": gap,
+        "cash_to_debt_due_12m": debt[0] / debt[1] if debt and debt[0] >= 0 and debt[1] > 0 else None,
+        "limitations": [
+            "Null means missing, incompatible or undefined. Verify consecutive periods. Cash coverage excludes other payments and inflows. These indicators cannot establish fraud or solvency."
+        ],
+    }
+
+
 def disclosure(p):
     current, previous = p["current"], p["previous"]
     for document in (current, previous):
@@ -1023,7 +1107,13 @@ def disclosure(p):
             "delta": y["value"] - x["value"] if comparable else None,
             "growth_pct": (y["value"] / x["value"] - 1) * 100 if comparable and x["value"] > 0 else None,
         }
+    quality = p.get("financial_quality", False)
+    if not isinstance(quality, bool):
+        raise ValueError("financial_quality must be boolean")
+    if quality and text(previous["period"], "period") == text(current["period"], "period"):
+        raise ValueError("financial quality requires distinct periods")
     return {
+        **({"financial_quality": financial_quality(before, after, metric_changes)} if quality else {}),
         "text_changes": changes[:limit],
         "total_changes": len(changes),
         "truncated": len(changes) > limit,
@@ -1436,17 +1526,57 @@ def lookthrough(p):
     }
 
 
+def earnings_surprise(a, b, symbol):
+    if a["kind"] != "consensus" or b["kind"] != "actual":
+        raise ValueError("expected consensus then actual")
+    keys = ["period", "currency", "basis"]
+    if "revenue" in a or "revenue" in b:
+        keys.append("revenue_unit")
+    if any(text(a[k], k) != text(b[k], k) for k in keys):
+        raise ValueError("incompatible snapshots")
+    result = {
+        **{k: a[k] for k in keys},
+        "symbol": symbol,
+        "consensus_date": a["date"],
+        "release_date": b["date"],
+        "consensus_source": text(a["source"], "source"),
+        "actual_source": text(b["source"], "source"),
+    }
+    for key in ("eps", "revenue"):
+        if key not in a and key not in b:
+            continue
+        estimate, actual = number(a[key], key), number(b[key], key)
+        delta = actual - estimate
+        result[key] = {
+            "estimate": estimate,
+            "actual": actual,
+            "delta": delta,
+            "surprise_pct": delta / abs(estimate) * 100 if estimate else None,
+            "direction": "above" if delta > 0 else "below" if delta < 0 else "inline",
+        }
+    if "eps" not in result and "revenue" not in result:
+        raise ValueError("supply EPS or revenue")
+    return result
+
+
 def revisions(p):
     period = text(p["period"], "period")
     currency = text(p["currency"], "currency")
     a, b = p["previous"], p["current"]
-    if len({research_symbol(item["symbol"]) for item in (a, b) if "symbol" in item}) > 1:
-        raise ValueError("different issuers")
     for item in (a, b):
         if item.get("period", period) != period or item.get("currency", currency) != currency:
             raise ValueError("inconsistent estimates")
     if iso_day(a["date"]) >= iso_day(b["date"]):
         raise ValueError("estimates out of order")
+    symbols = [research_symbol(item["symbol"]) for item in (a, b) if "symbol" in item]
+    if len(set(symbols)) > 1:
+        raise ValueError("different issuers")
+    if p.get("mode") == "surprise":
+        if len(symbols) != 2:
+            raise ValueError("both snapshots require a symbol")
+        return earnings_surprise(a, b, symbols[0])
+    if p.get("mode", "revision") != "revision":
+        raise ValueError("unknown mode")
     old, new = number(a["eps"], "eps"), number(b["eps"], "eps")
     ratio = positive(b["price"], "price") / positive(a["price"], "price")
     comparable = min(old, new) > 0

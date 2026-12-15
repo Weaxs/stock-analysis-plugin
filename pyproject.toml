@@ -65,6 +65,9 @@ Homepage = "https://github.com/Weaxs/stock-analysis-plugin"
 Repository = "https://github.com/Weaxs/stock-analysis-plugin"
 Issues = "https://github.com/Weaxs/stock-analysis-plugin/issues"
 
+[project.optional-dependencies]
+rqdata = ["rqdatac>=3.8.4"]
+
 [project.scripts]
 stock-analysis-mcp = "mcp_host.server:main"
 
