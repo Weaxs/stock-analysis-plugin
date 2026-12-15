@@ -152,6 +152,7 @@ def test_semantic_review_uses_fresh_context_and_the_actual_final_report():
     }
 
     def request(**kwargs):
+        assert kwargs["timeout"] == 420
         assert [m["role"] for m in kwargs["messages"]] == ["system", "user"]
         data = json.loads(kwargs["messages"][1]["content"])
         assert data["source"] == case["tools"]

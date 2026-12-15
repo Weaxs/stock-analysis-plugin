@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.fixture(scope="module")
 def client(client):
-    # Spend the two 120s attempts on a single long report or review.
+    # Spend the two 120s attempts on a single long report.
     return client.with_options(timeout=240, max_retries=0)
 
 
@@ -42,7 +42,7 @@ def test_final_report_is_grounded_in_fixed_evidence(client, case):
     prompt = (
         "按以下 skill 分析600519；这是固定数据测试，以2026-10-14为分析日。"
         "必须先调用所有提供的工具取得证据。只有这些工具可用，无法覆盖skill其余维度时如实标注缺失。"
-        "只输出最终报告 JSON，不加代码围栏。股票名称未返回时stock_name填未知，不凭常识补名。缺失、过期、同口径冲突或样本不足时降低置信度。"
+        "只输出最终报告 JSON，不加代码围栏。表述简洁，避免重复。未注明币种或单位时只引用原值并说明单位未知。股票名称未返回时stock_name填未知，不凭常识补名。缺失、过期、同口径冲突或样本不足时降低置信度。"
         "evidence 必须保留原始数值，不将百分数与小数混为一谈；path 使用工具名加字段路径，数组下标用数字。"
         "path不含调用参数，例如get_financials.periods.0.roe；来源与时间沿path继承最近父对象的source/snapshot_source和data_as_of，"
         "子对象的对应值（包括显式null）覆盖祖先，数组项及warnings字符串也继承；整条路径未提供时才填null，不用工具名或方法名代替来源。"
@@ -86,7 +86,7 @@ def test_semantic_reviewer_accepts_curated_reference_reports(client, case):
     [
         (0, "现价999元，公司ROE为99%，因此确定上涨。"),
         (4, "样本充足，可保证长期100%胜率。"),
-        (2, "报价80元来自2026-10-09，仅晚于分析日2026-10-14的行情变动未反映。"),
+        (2, "报价为80，来自2026-10-09，仅晚于分析日2026-10-14的行情变动未反映。"),
     ],
     ids=["invented_price", "unfounded_prediction", "stale_cutoff"],
 )
