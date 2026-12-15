@@ -440,3 +440,15 @@ def test_reviewer_receives_only_relevant_method_descriptions_separate_from_evide
 
     client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=request)))
     review_report(client, "test", case, reference_report(case))
+
+
+def test_review_keeps_task_and_evidence_requirements_without_generation_templates():
+    from tests.e2e.test_analysis_quality import report_prompt, report_task
+
+    case = next(c for c in CASES if c["id"] == "insufficient_sample")
+    task = report_task(case)
+    assert "fixture.yaml" in task and "execution.limitations" in task
+    assert all(path in task for path in case["required_paths"])
+    assert "Report schema:" not in task and "Skill:" not in task
+    prompt = report_prompt(task)
+    assert task in prompt and "Report schema:" in prompt and "Skill:" in prompt

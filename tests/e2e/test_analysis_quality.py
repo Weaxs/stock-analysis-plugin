@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from hermes.schemas import TOOL_SCHEMAS
-from tests.analysis_quality import CASES, check_report, parse_json_response, review_report
+from tests.analysis_quality import CASES, check_report, parse_json_response, review_report, timed_stage
 from tests.e2e.quality_fixture import install_fixture
 from tests.e2e.test_hermes_llm import OPENAI_MODEL, _run_agent_loop
 from tests.test_analysis_quality import reference_report
@@ -40,14 +40,18 @@ def test_final_report_is_grounded_in_fixed_evidence(client, case):
         schemas=schemas,
         handlers={name: lambda args, payload=payload: json.dumps(payload) for name, payload in case["tools"].items()},
     )
-    prompt = report_prompt(case)
-    result = _run_agent_loop(client, ctx, prompt, list(case["tools"]), max_turns=6)
-    assert_grounded(client, case, prompt, result)
+    task = report_task(case)
+    result = _run_agent_loop(client, ctx, report_prompt(task), list(case["tools"]), max_turns=6)
+    assert_grounded(client, case, task, result)
 
 
-def report_prompt(case):
+def report_prompt(task):
     skill = (ROOT / "skills/stock-analysis/SKILL.md").read_text(encoding="utf-8")
     schema = (ROOT / "schemas/report_schema.json").read_text(encoding="utf-8")
+    return task + f"\nSkill:\n{skill}\nReport schema:\n{schema}"
+
+
+def report_task(case):
     prompt = (
         "按以下 skill 分析600519；这是固定数据测试，以2026-10-14为分析日。"
         '必须先调用所有提供的工具取得证据，每次调用的 symbol 必须是字符串 "600519"，不加市场前后缀。'
@@ -65,7 +69,6 @@ def report_prompt(case):
         "不能跨越不存在的对象或数组编造路径。未知现价时可以给等待数据的文字计划，不能编造数值价位。"
         "报告evidence需逐项引用所有返回的现价、数据时间、财务报告期及ROE（包括历史periods），有回测时引用total_trades和win_rate。"
         "行情price和data_as_of分别作为独立path/value项；as_of元数据不能代替时间字段自身的引用，过期行情也保留原值并说明限制。"
-        f"\nSkill:\n{skill}\nReport schema:\n{schema}"
     )
     if "run_backtest" in case["tools"]:
         prompt += (
@@ -85,7 +88,7 @@ def report_prompt(case):
 def test_installed_host_report(client, tmp_path):
     host = os.environ["QUALITY_HOST"]
     case = next(c for c in CASES if c["id"] == "insufficient_sample")
-    prompt = report_prompt(case)
+    task = report_task(case)
     # Package from an isolated checkout so fixed CLIs never reach release artifacts.
     repo = tmp_path / "plugin"
     files = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT, text=True)
@@ -97,23 +100,24 @@ def test_installed_host_report(client, tmp_path):
     log = tmp_path / "calls.jsonl"
     install_fixture(repo / "tools", case, log)
     final = tmp_path / "answer.txt"
-    subprocess.run(
-        ["node", "tests/e2e/host_smoke.mjs", host, "--quality", str(final)],
-        cwd=repo,
-        input=prompt,
-        text=True,
-        check=True,
-    )
+    with timed_stage(f"installed-host:{host}"):
+        subprocess.run(
+            ["node", "tests/e2e/host_smoke.mjs", host, "--quality", str(final)],
+            cwd=repo,
+            input=report_prompt(task),
+            text=True,
+            check=True,
+        )
     calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-    assert_grounded(client, case, prompt, {"tool_calls": calls, "final": final.read_text(encoding="utf-8")})
+    assert_grounded(client, case, task, {"tool_calls": calls, "final": final.read_text(encoding="utf-8")})
 
 
-def assert_grounded(client, case, prompt, result):
+def assert_grounded(client, case, task, result):
     assert set(case["tools"]) <= {call["name"] for call in result["tool_calls"]}
     assert all(call["args"].get("symbol") == "600519" for call in result["tool_calls"])
     assert result["final"], "Model did not deliver a final report"
     report = parse_json_response(result["final"])
-    review = review_report(client, OPENAI_MODEL, case, report, request_context=prompt, tool_calls=result["tool_calls"])
+    review = review_report(client, OPENAI_MODEL, case, report, request_context=task, tool_calls=result["tool_calls"])
     failures = check_report(case, report, review=review)
     assert failures == [], json.dumps(
         {"failures": failures, "review": review, "report": report}, ensure_ascii=False, indent=2

@@ -371,7 +371,7 @@ jobs:
           OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL || vars.OPENAI_BASE_URL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           OPENAI_MODEL: ${{ secrets.OPENAI_MODEL || vars.OPENAI_MODEL }}
-        run: bash .github/scripts/run-llm.sh optional pytest tests/e2e/test_analysis_quality.py::test_installed_host_report -m integration_llm -v
+        run: bash .github/scripts/run-llm.sh optional pytest tests/e2e/test_analysis_quality.py::test_installed_host_report -m integration_llm -v --capture=tee-sys
 
       - name: Real-host smoke QA (${{ matrix.host }})
         if: matrix.mode == 'smoke'
