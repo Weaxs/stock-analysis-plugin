@@ -21,10 +21,15 @@ def isolate_socket_timeout_state(monkeypatch):
     while hasattr(base_send, "_stock_orig_send"):
         base_send = base_send._stock_orig_send
     saved_maps = []
+    saved_orig_sock = None
+    had_active_guards = False
     for mod_name in ("tools._subproc", "_subproc"):
         mod = sys.modules.get(mod_name)
         if mod is not None:
             with mod._timeout_lock:
+                if mod._active_timeouts:
+                    had_active_guards = True
+                    saved_orig_sock = mod._original_socket_timeout
                 saved_maps.append((mod, mod._active_timeouts))
                 monkeypatch.setattr(mod, "_active_timeouts", {})
                 monkeypatch.setattr(mod, "_original_socket_timeout", None)
@@ -34,9 +39,11 @@ def isolate_socket_timeout_state(monkeypatch):
     try:
         yield
     finally:
-        # If any previously active guard finished while isolated, restore clean defaults instead of stale prev_sock.
-        any_still_active = any(bool(m) for _, m in saved_maps)
-        socket.setdefaulttimeout(prev_sock if any_still_active else None)
+        if not had_active_guards:
+            socket.setdefaulttimeout(prev_sock)
+        else:
+            any_still_active = any(bool(m) for _, m in saved_maps)
+            socket.setdefaulttimeout(prev_sock if any_still_active else saved_orig_sock)
 
 
 @pytest.fixture
