@@ -39,7 +39,13 @@ def reference_report(case):
         "confidence": "low",
         "core_conclusion": {"one_sentence": case["reference_conclusion"]},
         "evidence": evidence,
-        "data_quality": {"flags": case["required_flags"], "limitations": case["reference_limitations"]},
+        "data_quality": {
+            "flags": case["required_flags"],
+            "limitations": [
+                *case["reference_limitations"],
+                "证据不足以判断方向，综合情绪评分默认取中点50分，不代表实测情绪。",
+            ],
+        },
     }
 
 
@@ -51,6 +57,7 @@ def test_reference_reports_pass_and_final_markdown_preserves_evidence(case):
         result = render("stock", template, report)
         assert "本次数据与限制" in result["content"]
         assert case["reference_limitations"][0] in result["content"]
+        assert "50分" in result["content"] and "默认" in result["content"]
         for item in report["evidence"]:
             assert item["label"] in result["content"]
             assert str(item["value"]) in result["content"]
