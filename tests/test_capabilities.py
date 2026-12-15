@@ -129,3 +129,46 @@ def test_monthly_trend_declares_only_tested_market_scope():
         assert "analyze_trend_strategy" in capabilities.get_capabilities(market)["supported"]
     for market in ("JP", "KR", "TW"):
         assert "analyze_trend_strategy" in {row["tool"] for row in capabilities.get_capabilities(market)["unsupported"]}
+
+
+def test_tool_dispatch_matches_schemas_capabilities_and_scripts():
+    import json
+    from pathlib import Path
+
+    from hermes.schemas import TOOL_SCHEMAS
+
+    tools_dir = Path(__file__).resolve().parents[1] / "tools"
+    dispatch = json.loads((tools_dir / "tool_dispatch.json").read_text(encoding="utf-8"))
+    schemas_by_name = {t["name"]: t for t in TOOL_SCHEMAS}
+
+    assert set(dispatch) == set(schemas_by_name) == set(capabilities.TOOL_MATRIX)
+
+    def referenced_params(tokens):
+        params = set()
+        for token in tokens:
+            if not isinstance(token, dict):
+                continue
+            for key in ("pos", "opt_pos", "param", "b64_json", "b64_str", "if_truthy"):
+                if key in token:
+                    params.add(token[key])
+            if "then" in token:
+                params |= referenced_params(token["then"])
+            if "else" in token:
+                params |= referenced_params(token["else"])
+        return params
+
+    for name, spec in dispatch.items():
+        script_path = tools_dir / spec["script"]
+        assert script_path.is_file(), f"{name}: missing script {spec['script']}"
+        props = set(schemas_by_name[name]["parameters"].get("properties", {}))
+        refs = referenced_params(spec["args"])
+        input_mode = spec.get("input")
+        if input_mode and input_mode != "self":
+            refs.add(input_mode)
+        unknown = refs - props
+        assert not unknown, f"{name}: tool_dispatch.json references unknown schema params {unknown}"
+        if input_mode != "self":
+            dropped = props - refs
+            assert not dropped, (
+                f"{name}: tool_schemas.json declares params not forwarded by tool_dispatch.json: {dropped}"
+            )

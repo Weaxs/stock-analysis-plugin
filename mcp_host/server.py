@@ -365,7 +365,11 @@ def _run_direct(call, script: str, argv: list) -> str:
 
 def _run_slot(call, script: str, argv: list) -> str:
     tools_dir = tools.TOOLS_DIR
-    if os.environ.get("STOCK_MCP_NO_POOL") == "1" or not (tools_dir / "_worker.py").is_file():
+    if (
+        os.environ.get("STOCK_MCP_NO_POOL") == "1"
+        or not (tools_dir / "_worker.py").is_file()
+        or (script == "stock_data.py" and argv and str(argv[0]) in ("quotes", "klines"))
+    ):
         return _run_direct(call, script, argv)
     with call.lock:
         if call.cancelled:

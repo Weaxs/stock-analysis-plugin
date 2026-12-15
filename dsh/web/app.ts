@@ -15,6 +15,7 @@ import {
   stamp,
 } from "./format.js";
 import { clearDetachedSparkTip, pruneSparkCache, sparkCached } from "./spark.js";
+import { api, readJson, writeJson } from "./io.js";
 import type {
   Direction,
   IndexRow,
@@ -36,7 +37,6 @@ import type {
 
 const POLL_IDLE = 15000;
 const POLL_BUSY = 5000;
-const REQUEST_TIMEOUT = 15000;
 const CACHE_KEY = "stock-dashboard:v3:snapshot";
 const PREF_KEY = "stock-dashboard:v2:prefs";
 const CACHE_TTL = 24 * 60 * 60 * 1000;
@@ -87,22 +87,6 @@ const state = {
 
 // ---------- storage ----------
 
-function readJson<T>(key: string): T | null {
-  try {
-    return JSON.parse(localStorage.getItem(key) || "null") as T | null;
-  } catch {
-    return null;
-  }
-}
-
-function writeJson(key: string, value: unknown) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Quota/private mode must not block quotes.
-  }
-}
-
 function savePrefs() {
   writeJson(PREF_KEY, {
     region: state.region,
@@ -111,34 +95,6 @@ function savePrefs() {
     groups: state.groups,
     alerts: state.alerts,
   });
-}
-
-// ---------- API ----------
-
-async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
-  try {
-    let response: Response;
-    try {
-      response = await fetch(path, { ...options, signal: controller.signal });
-    } catch (error) {
-      throw new Error((error as Error).name === "AbortError" ? "行情服务响应超时" : "无法连接行情服务，请确认 dsh 正在运行");
-    }
-    let value: unknown;
-    try {
-      value = await response.json();
-    } catch {
-      throw new Error("行情服务返回了无法解析的数据");
-    }
-    if (!response.ok) {
-      const message = (value as { error?: unknown } | null)?.error;
-      throw new Error(typeof message === "string" ? message : `请求失败（${response.status}）`);
-    }
-    return value as T;
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 // ---------- rendering ----------

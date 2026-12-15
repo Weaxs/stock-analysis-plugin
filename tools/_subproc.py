@@ -186,7 +186,8 @@ def socket_timeout(seconds: float):
     global _original_socket_timeout, _original_send
     token = object()
     with _timeout_lock:
-        if not _active_timeouts:
+        active_map = _active_timeouts
+        if not active_map:
             _original_socket_timeout = socket.getdefaulttimeout()
             _original_send = requests.sessions.Session.send if requests is not None else None
             if requests is not None:
@@ -198,20 +199,22 @@ def socket_timeout(seconds: float):
                             kwargs["timeout"] = min(_active_timeouts.values())
                     return original_send(session, request, **kwargs)
 
+                bounded_send._stock_orig_send = original_send
                 requests.sessions.Session.send = bounded_send
-        _active_timeouts[token] = seconds
-        socket.setdefaulttimeout(min(_active_timeouts.values()))
+        active_map[token] = seconds
+        socket.setdefaulttimeout(min(active_map.values()))
     try:
         yield
     finally:
         with _timeout_lock:
-            del _active_timeouts[token]
-            if _active_timeouts:
-                socket.setdefaulttimeout(min(_active_timeouts.values()))
-            else:
-                if requests is not None and _original_send is not None:
-                    requests.sessions.Session.send = _original_send
-                socket.setdefaulttimeout(_original_socket_timeout)
+            removed = active_map.pop(token, None)
+            if removed is not None and active_map is _active_timeouts:
+                if active_map:
+                    socket.setdefaulttimeout(min(active_map.values()))
+                else:
+                    if requests is not None and _original_send is not None:
+                        requests.sessions.Session.send = _original_send
+                    socket.setdefaulttimeout(_original_socket_timeout)
 
 
 _SECRET_PARAM_RE = re.compile(r"(?i)((?:api[_-]?key|token|secret|access[_-]?token)=)[^&\s]+")

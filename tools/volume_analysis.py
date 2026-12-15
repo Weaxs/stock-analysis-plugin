@@ -10,7 +10,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _subproc import utf8_stdio  # noqa: E402
+from _subproc import json_safe, utf8_stdio  # noqa: E402
 from technical import fetch_kline, to_dataframe  # noqa: E402
 
 
@@ -35,6 +35,8 @@ def analyze_volume(symbol: str, period: str = "daily", count: int = 60) -> dict:
     vc = vol_change.tail(min_len).values
     mask = ~(np.isnan(pc) | np.isnan(vc))
     corr = float(np.corrcoef(pc[mask], vc[mask])[0, 1]) if mask.sum() > 2 else None
+    if corr is not None and not np.isfinite(corr):
+        corr = None
 
     up_days = df[close > close.shift(1)]
     down_days = df[close < close.shift(1)]
@@ -147,7 +149,7 @@ def main():
         sys.exit(1)
 
     result = analyze_volume(args.symbol, args.period, args.count)
-    print(json.dumps(result, ensure_ascii=False, default=str))
+    print(json.dumps(json_safe(result), ensure_ascii=False, allow_nan=False, default=str))
 
 
 if __name__ == "__main__":

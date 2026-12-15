@@ -121,6 +121,42 @@ class TestBuildItem:
         assert "get_capital_flow" in item["next_tools"]
 
 
+def test_build_context_include_market_review_and_cli(monkeypatch, capsys):
+    import json
+    import sys
+
+    monkeypatch.setattr(
+        watchlist_context,
+        "analyze_watchlist",
+        lambda symbols, **kw: {
+            "results": {s: {"quote": {"name": s, "price": 100}} for s in symbols},
+        },
+    )
+    monkeypatch.setattr(watchlist_context, "_run_json", lambda *a, **kw: {"anomalies": []})
+    monkeypatch.setattr(watchlist_context, "review_market", lambda m, **kw: {"market": m, "summary": f"{m} ok"})
+
+    # Single market
+    res = watchlist_context.build_context(["600519"], include_market_review=True)
+    assert res["market_review"] == {"A": {"market": "A", "summary": "A ok"}}
+    assert res["summary"]["success"] == 1
+
+    # Multi-market parallel review branch
+    res_multi = watchlist_context.build_context(["600519", "AAPL"], include_market_review=True)
+    assert set(res_multi["market_review"]) == {"A", "US"}
+
+    # Empty symbol list returns empty summary
+    empty = watchlist_context.build_context([])
+    assert empty["summary"]["total"] == 0
+    assert empty["items"] == []
+
+    # CLI build subcommand emits JSON
+    monkeypatch.setattr(sys, "argv", ["watchlist_context.py", "build", "600519", "--include-market-review"])
+    watchlist_context.main()
+    out = json.loads(capsys.readouterr().out)
+    assert out["summary"]["success"] == 1
+    assert out["market_review"] == {"A": {"market": "A", "summary": "A ok"}}
+
+
 if __name__ == "__main__":
     import os
     import subprocess
