@@ -18,16 +18,24 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Ubuntu CI uses 
         ("e2e-llm", "pytest", "tests/e2e/test_hermes_llm.py"),
         ("analysis-quality", "pytest", "tests/e2e/test_analysis_quality.py"),
         ("e2e-llm", "npx", "tests/e2e/test_host_llm.ts"),
+        ("e2e-host", "pytest", "tests/e2e/test_analysis_quality.py::test_installed_host_report"),
         ("e2e-host", "node", "tests/e2e/host_smoke.mjs"),
     ],
 )
 def test_llm_job_isolation_and_exit_status(tmp_path, job, command, suite):
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
-    assert bool(jobs[job].get("continue-on-error")) == (job != "e2e-host")
+    blocking = suite == "tests/e2e/host_smoke.mjs"
+    if job == "e2e-host":
+        assert jobs[job]["continue-on-error"] == "${{ matrix.mode == 'quality' }}"
+        assert set(jobs[job]["strategy"]["matrix"]["mode"]) == {"smoke", "quality"}
+    else:
+        assert jobs[job]["continue-on-error"] is True
     steps = jobs[job]["steps"]
     if job == "e2e-llm":
         assert all("test_analysis_quality.py" not in step.get("run", "") for step in steps)
     step = next(step for step in steps if suite in step.get("run", ""))
+    if job == "e2e-host":
+        assert step["if"] == ("matrix.mode == 'smoke'" if blocking else "matrix.mode == 'quality'")
     executable = tmp_path / command
     executable.write_text("""#!/usr/bin/env bash
 [[ "$OPENAI_BASE_URL" == https://example.invalid && "$OPENAI_API_KEY" == test-key && "$OPENAI_MODEL" == test-model ]] || exit 99
@@ -44,7 +52,7 @@ exit 17
         OPENAI_API_KEY="test-key\r",
     )
     run = step["run"].replace("${{ matrix.host }}", "dsh")
-    for key, expected in [("test-key\r", 17), ("  ", 1 if job == "e2e-host" else 0)]:
+    for key, expected in [("test-key\r", 17), ("  ", 1 if blocking else 0)]:
         result = subprocess.run(
             ["bash", "-eo", "pipefail", "-c", run],
             cwd=ROOT,
