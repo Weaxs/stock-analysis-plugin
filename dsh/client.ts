@@ -118,6 +118,7 @@ window.__ModuleLoader__.load({
 
       function DashboardPanel() {
         const ref = React.useRef<HTMLIFrameElement | null>(null);
+        const drag = React.useRef<HTMLDivElement | null>(null);
         const [src] = React.useState(() => (scheme ? `${SRC}?theme=${scheme}` : SRC));
         const [bg] = React.useState(() => palette().bg || "transparent");
         React.useEffect(() => {
@@ -127,11 +128,54 @@ window.__ModuleLoader__.load({
             if (frame) frames.delete(frame);
           };
         }, []);
-        return h("iframe", {
+        // Electron reads drag regions from the host document. Match the visible
+        // header up to the first action, including after scrolling or resizing.
+        React.useEffect(() => {
+          const frame = ref.current;
+          const region = drag.current;
+          if (!frame || !region) return;
+          let cleanup: (() => void) | undefined;
+          const sync = () => {
+            cleanup?.();
+            const bar = frame.contentDocument?.querySelector(".bar");
+            const actions = bar?.querySelector(".bar-actions");
+            const view = frame.contentWindow;
+            if (!bar || !actions || !view) return;
+            const update = () => {
+              region.style.width = actions.getBoundingClientRect().left + "px";
+              region.style.height = Math.max(0, bar.getBoundingClientRect().bottom) + "px";
+            };
+            const observer = new ResizeObserver(update);
+            observer.observe(bar);
+            observer.observe(actions);
+            view.addEventListener("resize", update);
+            view.addEventListener("scroll", update);
+            update();
+            cleanup = () => {
+              observer.disconnect();
+              view.removeEventListener("resize", update);
+              view.removeEventListener("scroll", update);
+            };
+          };
+          frame.addEventListener("load", sync);
+          sync();
+          return () => {
+            frame.removeEventListener("load", sync);
+            cleanup?.();
+          };
+        }, []);
+        const dashboard = h("iframe", {
           ref, src, title: "股票仪表盘", allow: "fullscreen", referrerPolicy: "no-referrer",
           onLoad: (event: { currentTarget: HTMLIFrameElement }) => post(event.currentTarget),
           style: { width: "100%", height: "100%", border: 0, display: "block", background: bg },
         });
+        if (document.documentElement.dataset.platform !== "darwin") return dashboard;
+        return h("div", { style: { position: "relative", height: "100%", width: "100%" } },
+          dashboard,
+          h("div", {
+            ref: drag, "data-window-drag": "", "aria-hidden": true,
+            style: { position: "absolute", top: 0, left: 0 },
+          }));
       }
 
       ctx.slots.inject("sidebar.panellist", () =>

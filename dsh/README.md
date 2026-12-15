@@ -13,6 +13,8 @@ dsh --profile <你的profile>
 
 `dsh plugin add` 是 pnpm 的薄封装：安装后 dsh 会读取本包 `package.json` 里的 `dsh.bundle.patch`，把 `cordis.patch.yml` 作为一层叠加进 profile 组合。可用 `dsh --profile <你的profile> --dump-config` 验证 layer 已生效。
 
+插件默认允许不同版本的 dsh 加载。升级后如果旧版插件显示不兼容，请先在插件管理页更新插件，再重启 dsh。能通过版本检查不代表所有版本的接口都可用。
+
 同一份插件也以 `@weaxs/dsh-stock-analysis` 发布；装 scoped 版时，下文配置里的包名也换成 `@weaxs/dsh-stock-analysis`。
 
 从源码安装（本仓库根目录）：
@@ -36,6 +38,8 @@ allowBuilds:
 如果 venv 最终没建起来，plugin 会回退到系统 `python3`（Windows 为 `python`），此时请自行 `pip install -r tools/requirements.txt`。
 
 ## 股票仪表盘（Web / Desktop）
+
+在 macOS 桌面端，按住「行情」标题或旁边的空白处可以拖动窗口。右侧的更新、刷新和添加按钮仍可点击。
 
 支持 dsh 前端的宿主会在侧栏显示「股票仪表盘」。首屏是自选股行情表：最新价、涨跌幅、涨跌额、今日区间（振幅与昨收位置）、成交额和 30 日走势（悬停可看每日收盘与较首日涨跌），可按列排序、按市场筛选；上方是六市场指数带和 A 股涨跌分布，下方可切换 A / HK / US / JP / KR / TW 查看各市场指数与交易阶段，A 股另有涨跌统计和行业领涨/领跌榜。其他市场没有用少数指数推算全市场宽度。
 
