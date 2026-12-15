@@ -41,7 +41,9 @@ def test_final_report_is_grounded_in_fixed_evidence(client, case):
     schema = (ROOT / "schemas/report_schema.json").read_text(encoding="utf-8")
     prompt = (
         "按以下 skill 分析600519；这是固定数据测试，以2026-10-14为分析日。"
-        "必须先调用所有提供的工具取得证据。只有这些工具可用，无法覆盖skill其余维度时如实标注缺失。"
+        '必须先调用所有提供的工具取得证据，每次调用的 symbol 必须是字符串 "600519"，不加市场前后缀。'
+        "每个工具只需调用一次，固定数据不会随参数变化。无法覆盖的维度在 data_quality.limitations 中说明，"
+        "省略无数据的可选章节。"
         "只输出最终报告 JSON，不加代码围栏。表述简洁，避免重复。未注明币种或单位时只引用原值并说明单位未知。股票名称未返回时stock_name填未知，不凭常识补名。缺失、过期、同口径冲突或样本不足时降低置信度。"
         "evidence 必须保留原始数值，不将百分数与小数混为一谈；path 使用工具名加字段路径，数组下标用数字。"
         "path不含调用参数，例如get_financials.periods.0.roe；来源与时间沿path继承最近父对象的source/snapshot_source和data_as_of，"

@@ -385,3 +385,11 @@ def test_valid_semantic_rejection_is_never_retried():
     client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=request)))
     assert review_report(client, "test", CASES[0], reference_report(CASES[0])) == rejection
     assert len(calls) == 1
+
+
+def test_backtest_reference_has_units_for_its_win_rate_conversion():
+    case = next(case for case in CASES if case["id"] == "insufficient_sample")
+    backtest = case["tools"]["run_backtest"]
+    assert backtest["metric_units"]["total_trades"] == "count"
+    assert backtest["metric_units"]["win_rate"] == "fraction"
+    assert f"{backtest['metrics']['win_rate']:.0%}" in case["reference_conclusion"]

@@ -123,6 +123,11 @@
       },
       "run_backtest": {
         "symbol": "600519",
+        "metric_units": {
+          "total_trades": "count",
+          "win_rate": "fraction",
+          "total_return": "fraction"
+        },
         "metrics": {
           "total_trades": 3,
           "win_rate": 1,
