@@ -2803,3 +2803,28 @@ def test_reverse_dcf_flat_after_discount_rounding():
         current_price=30,
     )
     assert invoke("dcf", p)[1]["reverse_dcf"]["status"] == "indeterminate"
+
+
+def test_reverse_dcf_keeps_price_verified_double_root():
+    # For x = 1 + growth the price residual is 0.03 * (x - 0.25) * (x - 2)**2.
+    p = dcf_payload(
+        reverse=True,
+        revenue_growth=[0] * 3,
+        operating_margin=[0.0015, -0.001275, 0.20006],
+        tax_rate=[0] * 3,
+        wacc=[0] * 3,
+        terminal_wacc=0.25,
+        terminal_growth=0,
+        sales_to_capital=1,
+        cash=0,
+        debt=0,
+        diluted_shares=1,
+        current_price=100.03,
+    )
+    code, result = invoke("dcf", p)
+    assert code == 0
+    assert result["reverse_dcf"]["status"] == "multiple"
+    assert result["reverse_dcf"]["growth_rates"] == pytest.approx([-0.75, 1])
+    # Below the local minimum only the simple root remains.
+    code, result = invoke("dcf", dict(p, current_price=100.029))
+    assert code == 0 and result["reverse_dcf"]["status"] == "unique"

@@ -347,13 +347,14 @@ def implied_growth(p, coefficients, price, years):
     rates = []
     for root in Polynomial(coefficients).roots():
         rate = float(root.real) - 1
-        if abs(root.imag) > 1e-7 or not -0.990000001 <= rate <= 10.000000001:
+        # A repeated real root can split into a near-real conjugate pair after rounding.
+        if abs(root.imag) > 1e-6 * max(1, abs(root.real)) or not -0.990000001 <= rate <= 10.000000001:
             continue
         rate = min(10, max(-0.99, rate))
-        if rates and abs(rate - rates[-1]) < 1e-7:
-            continue
         check = dcf(dict(p, reverse=False, revenue_growth=[rate] * years))
-        if math.isclose(check["valuation"]["value_per_share"], price, rel_tol=1e-8):
+        if not math.isclose(check["valuation"]["value_per_share"], price, rel_tol=1e-8):
+            continue
+        if not rates or abs(rate - rates[-1]) >= 1e-7:
             rates.append(rate)
     status = "unique" if len(rates) == 1 else "multiple" if rates else "no_solution"
     return {

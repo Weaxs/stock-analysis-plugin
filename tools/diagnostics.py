@@ -60,6 +60,12 @@ PROVIDERS = {
 # Non-quote auxiliary services: search engines, filings, sentiment, credit/macro
 # service -> (category, import_name, required_env_vars, note)
 SERVICES = {
+    "fiscal_ai": (
+        "consensus",
+        "requests",
+        ["FISCAL_API_KEY"],
+        "Fiscal.ai US analyst estimates. Subscription access is not checked.",
+    ),
     "tavily": ("search", "requests", ["TAVILY_API_KEY"], "Tavily web search"),
     "brave": ("search", "requests", ["BRAVE_API_KEY"], "Brave web search"),
     "serpapi": ("search", "requests", ["SERPAPI_KEY"], "SerpAPI Google search"),
