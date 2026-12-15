@@ -19,7 +19,7 @@ jobs:
 
       - name: Install ruff
         # Pinned — must match ci.yml and requirements-dev.txt.
-        run: pip install "ruff==0.15.20"
+        run: pip install "ruff==0.17.7"
 
       - name: Ruff auto-fix (lint)
         run: ruff check --fix tools/ skills/ tests/ hermes/ mcp_host/ scripts/

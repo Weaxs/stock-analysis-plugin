@@ -8,6 +8,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 const require = createRequire(resolve(process.argv[2], "probe.cjs"));
 const pkg = async n => import(pathToFileURL(require.resolve(n)).href);
+const { evaluatePluginCompatibility } = await pkg('@deepseek-ai/dsh-app-boot');
+const manifest = JSON.parse(readFileSync(resolve(repo, "dsh/package.json"), "utf8"));
+for (const version of ["0.2.2-rc.5", "0.3.0-rc.2", "0.4.0-rc.1", "1.0.0"]) {
+  assert.equal(evaluatePluginCompatibility(manifest, {}, version), undefined, version);
+}
 const { parse } = require("yaml");
 const overlay = parse(readFileSync(new URL("../../dsh/research.patch.yml", import.meta.url), "utf8"));
 const definitions = overlay.find(row => row.insert).insert;

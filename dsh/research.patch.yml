@@ -1,4 +1,4 @@
-# Optional overlay for dsh 0.3.0-rc.1 base/headless profiles. Install stock-analysis first.
+# Optional overlay for dsh 0.3.0-rc.2 base/headless profiles. Install stock-analysis first.
 - id: tool-registry-native
   disabled: true
 - id: tool-registry-ptc

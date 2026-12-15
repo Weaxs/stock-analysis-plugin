@@ -13,6 +13,8 @@ dsh --profile <你的profile>
 
 `dsh plugin add` 是 pnpm 的薄封装：安装后 dsh 会读取本包 `package.json` 里的 `dsh.bundle.patch`，把 `cordis.patch.yml` 作为一层叠加进 profile 组合。可用 `dsh --profile <你的profile> --dump-config` 验证 layer 已生效。
 
+插件默认允许不同版本的 dsh 加载。升级后如果旧版插件显示不兼容，请先在插件管理页更新插件，再重启 dsh。能通过版本检查不代表所有版本的接口都可用。
+
 同一份插件也以 `@weaxs/dsh-stock-analysis` 发布；装 scoped 版时，下文配置里的包名也换成 `@weaxs/dsh-stock-analysis`。
 
 从源码安装（本仓库根目录）：
@@ -37,6 +39,8 @@ allowBuilds:
 
 ## 股票仪表盘（Web / Desktop）
 
+在 macOS 桌面端，按住「行情」标题或旁边的空白处可以拖动窗口。右侧的更新、刷新和添加按钮仍可点击。
+
 支持 dsh 前端的宿主会在侧栏显示「股票仪表盘」。首屏是自选股行情表：最新价、涨跌幅、涨跌额、今日区间（振幅与昨收位置）、成交额和 30 日走势（悬停可看每日收盘与较首日涨跌），可按列排序、按市场筛选；上方是六市场指数带和 A 股涨跌分布，下方可切换 A / HK / US / JP / KR / TW 查看各市场指数与交易阶段，A 股另有涨跌统计和行业领涨/领跌榜。其他市场没有用少数指数推算全市场宽度。
 
 自选股支持按中文名/拼音模糊搜索（`/api/search`）或按代码逗号批量导入和删除，同一港股的数字代码忽略前导零并保留首次写法，去重后最多 30 只，覆盖六个市场；行内支持一键复制 Agent 分析提示词、自定义分组标签筛选与本地价格阈值高亮提醒（保存在浏览器本地偏好）。显示本地缓存、刷新失败或报价标为过期时，保留价格并暂停对应的阈值高亮。列表保存在 `$STOCK_WATCHLIST_FILE`，未配置时保存到 `$DSH_HOME/stock-analysis/watchlist.json`（`DSH_HOME` 默认为 `~/.dsh`）。文件损坏时拒绝静默覆盖。
@@ -57,7 +61,7 @@ allowBuilds:
 
 ## 按需工具发现
 
-dsh 0.3.0-rc.1 通过 `AgentToolRegistry` 为每个 Agent 单独加载工具，0.2.2 沿用 `when` 条件。原生模式下，首次请求只提供 `stock_tool_search` 和其他插件的工具。搜索 `get_quote` 并设置 `limit: 1` 后，下一次请求会增加 `get_quote`，其他 Agent 的工具列表保持不变。
+dsh 0.3.0-rc.2 通过 `AgentToolRegistry` 为每个 Agent 单独加载工具，0.2.2 沿用 `when` 条件。原生模式下，首次请求只提供 `stock_tool_search` 和其他插件的工具。搜索 `get_quote` 并设置 `limit: 1` 后，下一次请求会增加 `get_quote`，其他 Agent 的工具列表保持不变。
 
 按需发现只控制工具加载，不改变 83 个分析工具的名称、参数和输出。搜索支持中文描述、英文关键词或确切工具名，例如 `财务`、`get_quote`、`run_backtest`；命中工具在下一次模型请求提供完整 schema，再按原名调用。默认最多加载 5 项，`limit` 可设 1 到 20；无匹配返回空列表。
 

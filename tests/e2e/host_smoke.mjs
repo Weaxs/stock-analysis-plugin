@@ -209,10 +209,10 @@ function smokeHermes() {
   const hermes = join(binDir, process.platform === "win32" ? "hermes.exe" : "hermes");
   sh(python, ["-m", "pip", "install", "--quiet", "--upgrade", "pip"]);
   const source = join(WORK, "hermes-source");
-  sh("git", ["clone", "--quiet", "--depth", "1", "--branch", "v1.0.3", "https://github.com/NousResearch/hermes-agent.git", source]);
-  assertCond(sh("git", ["-C", source, "rev-parse", "HEAD"]).trim() === "0d1146454c1f98757ec420f14ab480c29dc8367e", "Hermes source commit must match verified release");
+  sh("git", ["clone", "--quiet", "--depth", "1", "--branch", "v1.0.4", "https://github.com/NousResearch/hermes-agent.git", source]);
+  assertCond(sh("git", ["-C", source, "rev-parse", "HEAD"]).trim() === "3158e0779add50282a6fa69e16e4eb2a26a9a623", "Hermes source commit must match verified release");
   // Hermes' uv.lock carries dependency overrides that pip cannot represent.
-  sh(python, ["-m", "pip", "install", "--quiet", "uv==0.13.6"]);
+  sh(python, ["-m", "pip", "install", "--quiet", "uv==0.13.15"]);
   const uv = join(binDir, process.platform === "win32" ? "uv.exe" : "uv");
   sh(uv, ["sync", "--locked", "--no-dev", "--inexact", "--project", source, "--python", python], {
     env: { ...process.env, UV_PROJECT_ENVIRONMENT: venv },

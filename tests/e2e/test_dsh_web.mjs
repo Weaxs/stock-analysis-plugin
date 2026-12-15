@@ -50,7 +50,21 @@ try {
     await page.addLocatorHandler(page.getByRole("dialog", { name }), dialog =>
       dialog.getByRole("button", { name: action }).click());
   }
+  await page.evaluate(() => { document.documentElement.dataset.platform = "darwin"; });
   await panel.click();
+  const dashboard = page.locator('iframe[title="股票仪表盘"]');
+  const drag = dashboard.locator('..').locator(':scope > [data-window-drag]');
+  await frame.locator("#refresh").waitFor();
+  assert.equal(await drag.count(), 1, "dsh needs a drag region outside the iframe");
+  await drag.waitFor();
+  assert.equal(await drag.evaluate(el => getComputedStyle(el).webkitAppRegion), "drag");
+  const region = await drag.boundingBox();
+  const title = await frame.locator("h1").boundingBox();
+  const actions = await frame.locator(".bar-actions").boundingBox();
+  assert(region.y <= title.y && region.y + region.height >= title.y + title.height);
+  assert(region.x <= title.x && region.x + region.width >= title.x + title.width);
+  assert(region.x + region.width <= actions.x);
+
   await frame.locator('#market-tabs [data-region="us"]').click();
   await frame.locator('#market-tabs [data-region="us"][aria-selected="true"]').waitFor();
   await frame.locator("#add-toggle").click();
