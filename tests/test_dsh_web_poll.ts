@@ -404,6 +404,18 @@ assert(!copiedTexts.at(-1)?.includes("我目前空仓观察"), "copied prompt do
 // Unknown market phases keep rhythm action hidden; explicit phases drive button label and prompt.
 assert.equal(byId("rhythm-action").hidden, true, "rhythm action stays hidden until a market phase is known");
 
+// Mixed closed + unknown watched regions must not fall back to global closed rhythm.
+fundAndAdvisor.push({
+  symbol: "AAPL", region: "us",
+  quote: { name: "Apple", price: 200, change_pct: 0.5 },
+  trend: null,
+} as unknown as (typeof fundAndAdvisor)[number]);
+currentPhases = { cn: { phase: "closed" } };
+for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
+await new Promise(resolve => setTimeout(resolve, 10));
+assert.equal(byId("rhythm-action").hidden, true, "closed CN + unknown US keeps rhythm action hidden");
+fundAndAdvisor.pop();
+
 currentPhases = { cn: { phase: "closed" } };
 for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
 await new Promise(resolve => setTimeout(resolve, 10));

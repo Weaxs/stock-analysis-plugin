@@ -71,9 +71,10 @@ function formatQuoteMeta(item: WatchItem): { source?: string; timeLabel?: string
   return { source: q?.source, timeLabel };
 }
 
-function toggleExpanded(symbol: string) {
+function toggleExpanded(symbol: string, restoreSelector?: string) {
   state.expanded = state.expanded === symbol ? null : symbol;
   renderRows(new Map());
+  if (restoreSelector) document.querySelector<HTMLElement>(restoreSelector)?.focus();
 }
 const INDEX_NAMES: Record<string, string> = {
   sh000001: "上证指数", sz399001: "深证成指", sz399006: "创业板指", sh000688: "科创50", sh000300: "沪深300", sh000016: "上证50",
@@ -180,7 +181,7 @@ function detectRhythm(snap: Snapshot): { id: RhythmId; label: string; title: str
   if (phases.some(p => p === "pre_market")) {
     return { id: "pre", label: "盘前要点", title: "复制盘前自选股与事件催化提示词" };
   }
-  if (phases.some(p => p === "closed")) {
+  if (phases.length === regions.length && phases.every(p => p === "closed")) {
     return { id: "closed", label: "休市深研", title: "复制休市期间自选股深度体检提示词" };
   }
   return null;
@@ -1240,13 +1241,15 @@ $("watch-focus").addEventListener("click", event => {
   const pill = closest<HTMLButtonElement>(event, "button[data-focus]");
   const sym = pill?.dataset.focus;
   if (!sym) return;
-  toggleExpanded(sym);
-  document.querySelector<HTMLElement>(`tr.watch-row[data-symbol="${escapeCssAttr(sym)}"]`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  const escaped = escapeCssAttr(sym);
+  toggleExpanded(sym, `#watch-focus button[data-focus="${escaped}"]`);
+  document.querySelector<HTMLElement>(`tr.watch-row[data-symbol="${escaped}"]`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
 });
 $("rows").addEventListener("click", event => {
   const expandBtn = closest<HTMLButtonElement>(event, "button[data-expand]");
   if (expandBtn?.dataset.expand) {
-    toggleExpanded(expandBtn.dataset.expand);
+    const sym = expandBtn.dataset.expand;
+    toggleExpanded(sym, `#rows button[data-expand="${escapeCssAttr(sym)}"]`);
     return;
   }
   const analyze = closest<HTMLButtonElement>(event, "button[data-analyze]");
