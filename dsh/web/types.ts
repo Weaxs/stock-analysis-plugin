@@ -8,6 +8,7 @@ export interface Quote {
   symbol?: string;
   name?: string;
   price?: Numeric;
+  open?: Numeric;
   nav?: Numeric;
   nav_date?: string;
   advisor_org?: string;
@@ -104,4 +105,12 @@ export interface SearchHit {
 export interface PriceAlert {
   above?: number;
   below?: number;
+}
+
+export type PromptMode = "full" | "anomaly" | "action";
+export type RhythmId = "intraday" | "pre" | "post" | "closed";
+
+export interface PositionTag {
+  status: "holding";
+  cost?: number;
 }

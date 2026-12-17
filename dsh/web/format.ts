@@ -24,6 +24,26 @@ export function priceDigits(symbol: string, region: WatchRegion, price: number |
   return 2;
 }
 
+export function currencySymbol(region: WatchRegion): string {
+  switch (region) {
+    case "cn":
+    case "fund":
+      return "¥";
+    case "hk":
+      return "HK$";
+    case "us":
+      return "$";
+    case "jp":
+      return "JP¥";
+    case "kr":
+      return "₩";
+    case "tw":
+      return "NT$";
+    default:
+      return "";
+  }
+}
+
 export function fmtPrice(value: Numeric, digits: number): string {
   const parsed = num(value);
   return parsed === null ? "—" : fixed(parsed, digits);

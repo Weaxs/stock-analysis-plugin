@@ -101,9 +101,10 @@ const fundAndAdvisor = [
     trend: null,
   },
 ];
+let currentPhases: Record<string, { phase?: string }> = {};
 function payload(tradeDate: string | null = null) {
   return {
-    watchlist: fundAndAdvisor, ribbon: [], phases: {},
+    watchlist: fundAndAdvisor, ribbon: [], phases: currentPhases,
     market: { region: "cn", indices: [] },
     stats: {
       cn: {
@@ -365,4 +366,59 @@ pendingSearch.resolve!({ query: "茅台", results: [{ symbol: "600519", name: "�
 await new Promise(resolve => setTimeout(resolve, 10));
 assert.equal(byId("search-results").hidden, true, "stale search response must not reopen cleared dropdown");
 
-console.log("dsh web: watchlist polling, fund NAV, advisor rows, search, groups, alerts, analyze, undo and theme cleanup passed");
+// UX polish: currency prefix, focus bar, row detail expansion, holding/cost context in prompt, and rhythm button.
+const liveRowsText = JSON.stringify(byId("rows").children);
+assert(liveRowsText.includes("¥"), "currency symbol renders with fund/CN price");
+assert.equal(byId("watch-focus").hidden, false, "focus bar surfaces alert-hit items");
+assert(JSON.stringify(byId("watch-focus").children).includes("触达 ≥ 1.5"), "focus pill explains why item is highlighted");
+
+// Clicking a focus pill expands the inline detail row with scenario actions.
+const focusPill = { dataset: { focus: "018147" } };
+for (const listener of byId("watch-focus").listeners.get("click") ?? []) {
+  listener({ target: { closest: (sel: string) => (sel === "button[data-focus]" ? focusPill : null) } });
+}
+const expandedRows = JSON.stringify(byId("rows").children);
+assert(expandedRows.includes("全面体检") && expandedRows.includes("异动归因"), "expanding row renders scenario action buttons");
+
+// Setting holding cost updates row tags and feeds position context into copied prompts.
+window.prompt = () => "1.5";
+const posBtn = { dataset: { position: "018147", label: "建信新兴市场混合(QDII)C" } };
+for (const listener of byId("rows").listeners.get("click") ?? []) {
+  listener({ target: { closest: (sel: string) => (sel === "button[data-position]" ? posBtn : null) } });
+}
+const heldRows = JSON.stringify(byId("rows").children);
+assert(heldRows.includes("持有") && heldRows.includes("浮盈"), "holding cost renders holding badge and reference PnL");
+
+copiedTexts.length = 0;
+const actionAnalyze = { dataset: { analyze: "018147", label: "建信新兴市场混合(QDII)C", mode: "action" } };
+for (const listener of byId("rows").listeners.get("click") ?? []) {
+  listener({ target: { closest: (sel: string) => (sel === "button[data-analyze]" ? actionAnalyze : null) } });
+}
+await new Promise(resolve => setTimeout(resolve, 10));
+assert(copiedTexts.at(-1)?.includes("参考成本 ¥1.5000"), "copied prompt carries holding cost context");
+assert(copiedTexts.at(-1)?.includes("关注价位：上方 1.5"), "copied prompt carries configured alert level");
+
+// Rhythm action reflects watched-market phases (post_market beats unrelated US pre_market; lunch_break stays intraday).
+assert.equal(byId("rhythm-action").hidden, false, "rhythm action button is visible when watchlist is non-empty");
+copiedTexts.length = 0;
+for (const listener of byId("rhythm-action").listeners.get("click") ?? []) {
+  listener({});
+}
+await new Promise(resolve => setTimeout(resolve, 10));
+assert(copiedTexts.length === 1 && copiedTexts[0].includes("018147"), "rhythm action copies session-aware watchlist prompt");
+
+currentPhases = { cn: { phase: "post_market" }, us: { phase: "pre_market" } };
+for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
+await new Promise(resolve => setTimeout(resolve, 10));
+assert.equal(byId("rhythm-action").textContent, "今日复盘", "CN post_market shows 今日复盘 even when US is pre_market");
+
+currentPhases = { cn: { phase: "lunch_break" }, us: { phase: "closed" } };
+for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
+await new Promise(resolve => setTimeout(resolve, 10));
+assert.equal(byId("rhythm-action").textContent, "盘中异动速览", "CN lunch_break stays in intraday rhythm");
+
+// Detail row uses colSpan=7 when turnover column is hidden (fund/advisor rows have no turnover).
+const detailRow = byId("rows").children.find((node: unknown) => (node as { className?: string }).className === "detail-row") as { children?: Array<{ colSpan?: number }> } | undefined;
+assert.equal(detailRow?.children?.[0]?.colSpan, 7, "detail row colSpan matches 7 visible columns when turnover is hidden");
+
+console.log("dsh web: watchlist polling, fund NAV, advisor rows, search, groups, alerts, analyze, undo, UX polish and theme cleanup passed");

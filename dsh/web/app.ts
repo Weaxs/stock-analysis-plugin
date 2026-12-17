@@ -2,6 +2,7 @@
 import { $, el, icon, skeleton } from "./dom.js";
 import {
   clock,
+  currencySymbol,
   dir,
   fixed,
   fmtAmount,
@@ -21,9 +22,12 @@ import type {
   IndexRow,
   Numeric,
   Phase,
+  PositionTag,
   PriceAlert,
+  PromptMode,
   Quote,
   Region,
+  RhythmId,
   SearchHit,
   Sector,
   Slot,
@@ -44,6 +48,39 @@ const REGION_NAMES: Record<Region, string> = { cn: "A股", hk: "港股", us: "�
 const REGIONS = Object.keys(REGION_NAMES) as Region[];
 const WATCH_REGION_NAMES: Record<WatchRegion, string> = { ...REGION_NAMES, fund: "场外基金", advisor: "投顾组合" };
 const TRADING = new Set(["morning", "afternoon", "intraday"]);
+const INTRADAY_RHYTHM = new Set(["morning", "lunch_break", "afternoon", "intraday"]);
+const PROMPT_MODES = new Set<PromptMode>(["full", "anomaly", "action"]);
+const escapeCssAttr = (value: string) =>
+  typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(value) : value.replace(/["\\]/g, "\\$&");
+
+function validCost(pos: PositionTag | undefined): number | null {
+  if (!pos || pos.status !== "holding") return null;
+  return typeof pos.cost === "number" && Number.isFinite(pos.cost) && pos.cost > 0 ? pos.cost : null;
+}
+
+function fmtCurrencyPrice(value: Numeric, ccy: string, digits: number): string {
+  return num(value) === null ? "—" : `${ccy}${fmtPrice(value, digits)}`;
+}
+
+function formatAlertLevels(rule: PriceAlert | undefined, style: "prompt" | "badge"): string {
+  if (!rule) return "";
+  const sep = style === "prompt" ? " / " : "，";
+  const up = style === "prompt" ? `上方 ${rule.above}` : `≥ ${rule.above}`;
+  const dn = style === "prompt" ? `下方 ${rule.below}` : `≤ ${rule.below}`;
+  return [rule.above !== undefined ? up : "", rule.below !== undefined ? dn : ""].filter(Boolean).join(sep);
+}
+
+function formatQuoteMeta(item: WatchItem): { source?: string; timeLabel?: string } {
+  const q = item.quote;
+  const quotedAt = item.region === "fund" ? q?.nav_date : q?.as_of || q?.data_as_of;
+  const timeLabel = quotedAt ? (item.region === "fund" ? `净值日 ${quotedAt}` : stamp(quotedAt)) : undefined;
+  return { source: q?.source, timeLabel };
+}
+
+function toggleExpanded(symbol: string) {
+  state.expanded = state.expanded === symbol ? null : symbol;
+  renderRows(new Map());
+}
 const INDEX_NAMES: Record<string, string> = {
   sh000001: "上证指数", sz399001: "深证成指", sz399006: "创业板指", sh000688: "科创50", sh000300: "沪深300", sh000016: "上证50",
   "^HSI": "恒生指数", "^HSCE": "国企指数", "^HSTECH": "恒生科技",
@@ -64,6 +101,8 @@ const state = {
   filter: "all" as WatchRegion | "all" | string,
   groups: {} as Record<string, string>,
   alerts: {} as Record<string, PriceAlert>,
+  positions: {} as Record<string, PositionTag>,
+  expanded: null as string | null,
   prices: new Map<string, number | null>(),
   marketCache: new Map<Region, Snapshot["market"]>(),
   sectionSigs: { ribbon: "", pulse: "", filters: "", rows: "", market: "" },
@@ -94,7 +133,84 @@ function savePrefs() {
     filter: state.filter,
     groups: state.groups,
     alerts: state.alerts,
+    positions: state.positions,
   });
+}
+
+function copyPrompt(prompt: string, successMessage: string) {
+  if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
+    void navigator.clipboard.writeText(prompt).then(
+      () => showToast(successMessage),
+      () => showToast(`剪贴板不可用，请手动复制：${prompt}`),
+    );
+  } else {
+    showToast(`剪贴板不可用，请手动复制：${prompt}`);
+  }
+}
+
+function buildAnalyzePrompt(item: WatchItem | undefined, symbol: string, label: string, mode: PromptMode = "full"): string {
+  const px = item ? watchPrice(item) : null;
+  const pct = item?.quote?.change_pct;
+  const ccy = item ? currencySymbol(item.region) : "";
+  const digits = item ? priceDigits(symbol, item.region, px, false) : 2;
+  const parts: string[] = [];
+  if (px !== null) {
+    parts.push(`当前参考价 ${fmtCurrencyPrice(px, ccy, digits)}${num(pct) !== null ? `（日涨跌 ${fmtPct(pct)}）` : ""}`);
+  }
+  const p30 = periodChange(item?.trend);
+  if (p30 !== null) parts.push(`近30日 ${fmtPct(p30)}`);
+  const pos = state.positions[symbol];
+  const cost = validCost(pos);
+  if (pos?.status === "holding") {
+    parts.push(cost !== null ? `我目前持有该标的，参考成本 ${fmtCurrencyPrice(cost, ccy, digits)}` : "我目前持有该标的");
+  } else {
+    parts.push("我目前空仓观察");
+  }
+  const levels = formatAlertLevels(state.alerts[symbol], "prompt");
+  if (levels) parts.push(`关注价位：${levels}`);
+  const ctx = parts.length ? `（${parts.join("；")}）` : "";
+  if (mode === "anomaly") {
+    return `请分析 ${label}（${symbol}）${ctx} 近期价格与量价异动的原因，结合新闻、公告与资金面给出判断。`;
+  }
+  if (mode === "action") {
+    return pos?.status === "holding"
+      ? `请结合我的持仓处境分析 ${label}（${symbol}）${ctx}，给出继续持有、减仓或止损的观察条件。`
+      : `请帮我评估 ${label}（${symbol}）${ctx} 当前是否值得介入，给出关键支撑位、买点条件与失效条件。`;
+  }
+  return `请用 stock-analysis 全面分析 ${label}（${symbol}）${ctx}。`;
+}
+
+function detectRhythm(snap: Snapshot): { id: RhythmId; label: string; title: string } {
+  const watchedRegions = new Set<Region>();
+  for (const item of snap.watchlist) {
+    watchedRegions.add(isRegion(item.region) ? item.region : "cn");
+  }
+  const regions = watchedRegions.size ? [...watchedRegions] : [state.region];
+  const phases = regions.map(r => snap.phases?.[r]?.phase ?? "");
+  if (phases.some(p => INTRADAY_RHYTHM.has(p))) {
+    return { id: "intraday", label: "盘中异动速览", title: "复制盘中自选股异动排查提示词" };
+  }
+  if (phases.some(p => p === "post_market")) {
+    return { id: "post", label: "今日复盘", title: "复制盘后自选股与大盘复盘提示词" };
+  }
+  if (phases.some(p => p === "pre_market")) {
+    return { id: "pre", label: "盘前要点", title: "复制盘前自选股与事件催化提示词" };
+  }
+  return { id: "closed", label: "休市深研", title: "复制休市期间自选股深度体检提示词" };
+}
+
+function renderRhythm() {
+  const btn = $("rhythm-action");
+  const snap = state.snap;
+  if (!snap || !snap.watchlist.length) {
+    btn.hidden = true;
+    return;
+  }
+  const rhythm = detectRhythm(snap);
+  btn.textContent = rhythm.label;
+  btn.title = rhythm.title;
+  btn.dataset.rhythm = rhythm.id;
+  btn.hidden = false;
 }
 
 // ---------- rendering ----------
@@ -118,6 +234,7 @@ function renderStatus() {
     node.append(el("span", "live"), document.createTextNode(`${open.map(region => REGION_NAMES[region]).join("、")}交易中 · `));
   }
   node.append(document.createTextNode(state.fromCache ? "显示上次数据，正在更新…" : `${clock(state.lastOk, true)} 已同步`));
+  renderRhythm();
   if (!state.fromCache && [...(snap.ribbon || []), ...snap.market.indices].some(isStale)) {
     node.append(document.createTextNode(" · "), el("span", "warn", "部分指数更新失败"));
   }
@@ -389,6 +506,125 @@ function emptyRow(): HTMLTableRowElement {
   return row;
 }
 
+function amplitudePct(quote: Quote | null): number | null {
+  const high = num(quote?.high);
+  const low = num(quote?.low);
+  const prev = num(quote?.prev_close);
+  if (high === null || low === null || prev === null || prev <= 0 || high < low) return null;
+  return ((high - low) / prev) * 100;
+}
+
+function renderFocus(items: WatchItem[], alertsEnabled: boolean) {
+  const bar = $("watch-focus");
+  const candidates: Array<{ item: WatchItem; score: number; reason: string; tone: Direction | "alert"; isAlert: boolean }> = [];
+  for (const item of items) {
+    const quote = item.quote;
+    if (!quote || item.quoteError) continue;
+    const price = watchPrice(item);
+    const hit = alertsEnabled && !quote.stale ? alertHit(item.symbol, price) : null;
+    if (hit) {
+      candidates.push({ item, score: 1000, reason: hit, tone: "alert", isAlert: true });
+      continue;
+    }
+    const pct = num(quote.change_pct);
+    const amp = amplitudePct(quote);
+    if (pct !== null && Math.abs(pct) >= 3) {
+      candidates.push({ item, score: Math.abs(pct), reason: fmtPct(pct), tone: dir(pct), isAlert: false });
+    } else if (amp !== null && amp >= 5) {
+      candidates.push({ item, score: amp * 0.5, reason: `振幅 ${fixed(amp, 1)}%`, tone: dir(pct), isAlert: false });
+    }
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  const top = candidates.slice(0, 3);
+  if (!top.length) {
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
+  bar.replaceChildren(el("span", "focus-label", "今日焦点"));
+  for (const entry of top) {
+    const pill = el("button", `focus-pill${entry.isAlert ? " is-alert" : ""}`);
+    pill.type = "button";
+    pill.dataset.focus = entry.item.symbol;
+    pill.append(
+      el("span", "", entry.item.quote?.name || entry.item.symbol),
+      el("span", `focus-reason ${entry.tone === "alert" ? "" : entry.tone}`, entry.reason),
+    );
+    bar.append(pill);
+  }
+  bar.hidden = false;
+}
+
+function renderDetailRow(item: WatchItem, digits: number, hitAlert: string | null, colSpan: number): HTMLTableRowElement {
+  const tr = el("tr", "detail-row");
+  tr.dataset.detail = item.symbol;
+  const td = el("td");
+  td.colSpan = colSpan;
+  const panelNode = el("div", "detail-panel");
+
+  const left = el("div");
+  const metrics = el("div", "detail-metrics");
+  const q = item.quote;
+  const ccy = currencySymbol(item.region);
+  const addMetric = (label: string, val: string) => {
+    const wrap = el("span");
+    wrap.append(document.createTextNode(label), el("strong", "", val));
+    metrics.append(wrap);
+  };
+  if (item.region === "fund") {
+    addMetric("单位净值", fmtCurrencyPrice(q?.nav ?? q?.price, ccy, digits));
+    addMetric("净值日期", q?.nav_date || "—");
+  } else if (item.region !== "advisor") {
+    if (num(q?.open) !== null) addMetric("今开", fmtCurrencyPrice(q?.open, ccy, digits));
+    addMetric("最高", fmtCurrencyPrice(q?.high, ccy, digits));
+    addMetric("最低", fmtCurrencyPrice(q?.low, ccy, digits));
+    addMetric("昨收", fmtCurrencyPrice(q?.prev_close, ccy, digits));
+  }
+  const p30 = periodChange(item.trend);
+  if (p30 !== null) addMetric("30日", fmtPct(p30));
+  left.append(metrics);
+
+  const subParts: string[] = [];
+  const pos = state.positions[item.symbol];
+  const cost = validCost(pos);
+  if (pos?.status === "holding") {
+    subParts.push(cost !== null ? `状态：已持有（参考成本 ${fmtCurrencyPrice(cost, ccy, digits)}）` : "状态：已持有");
+  } else {
+    subParts.push("状态：空仓观察");
+  }
+  const levels = formatAlertLevels(state.alerts[item.symbol], "badge");
+  if (levels) subParts.push(`提醒：${levels}${hitAlert ? `（${hitAlert}）` : ""}`);
+  const qMeta = formatQuoteMeta(item);
+  if (qMeta.source || qMeta.timeLabel) {
+    subParts.push([qMeta.source && `来源 ${qMeta.source}`, qMeta.timeLabel].filter(Boolean).join(" · "));
+  }
+  left.append(el("div", "detail-sub", subParts.join(" ｜ ")));
+
+  const actions = el("div", "detail-actions");
+  const label = q?.name || item.symbol;
+  const makeBtn = (text: string, dataKey: string, dataVal: string, primary = false, mode?: PromptMode) => {
+    const btn = el("button", `detail-btn${primary ? " primary" : ""}`, text);
+    btn.type = "button";
+    btn.dataset[dataKey] = dataVal;
+    btn.dataset.label = label;
+    if (mode) btn.dataset.mode = mode;
+    return btn;
+  };
+  const rule = state.alerts[item.symbol];
+  actions.append(
+    makeBtn("全面体检", "analyze", item.symbol, true, "full"),
+    makeBtn("异动归因", "analyze", item.symbol, false, "anomaly"),
+    makeBtn(pos?.status === "holding" ? "持仓应对" : "买点评估", "analyze", item.symbol, false, "action"),
+    makeBtn(pos?.status === "holding" ? "改持仓/成本" : "标为持有", "position", item.symbol),
+    makeBtn(rule?.above || rule?.below ? "改价格提醒" : "设价格提醒", "alert", item.symbol),
+  );
+
+  panelNode.append(left, actions);
+  td.append(panelNode);
+  tr.append(td);
+  return tr;
+}
+
 function renderRows(flash: Map<string, Direction>) {
   const items = state.snap ? visibleItems() : null;
   const alertsEnabled = !state.fromCache && !state.error;
@@ -398,6 +634,8 @@ function renderRows(flash: Map<string, Direction>) {
     filter: state.filter,
     groups: state.groups,
     alerts: state.alerts,
+    positions: state.positions,
+    expanded: state.expanded,
     alertsEnabled,
     items,
   });
@@ -406,6 +644,8 @@ function renderRows(flash: Map<string, Direction>) {
   const body = $("rows");
   body.replaceChildren();
   if (!state.snap) {
+    $("watch-focus").hidden = true;
+    document.querySelector(".quotes")?.classList.remove("hide-amount");
     for (let i = 0; i < 3; i++) {
       const row = el("tr");
       for (const width of [120, 56, 70, 48, 90, 56, 120, 0]) {
@@ -418,10 +658,16 @@ function renderRows(flash: Map<string, Direction>) {
     return;
   }
   if (!state.snap.watchlist.length) {
+    $("watch-focus").hidden = true;
+    document.querySelector(".quotes")?.classList.remove("hide-amount");
     pruneSparkCache("watch:");
     body.append(emptyRow());
     return;
   }
+  renderFocus(items!, alertsEnabled);
+  const hasAnyTurnover = items!.some(item => (!item.quote && item.quoteLoading) || (num(item.quote?.turnover) ?? 0) > 0);
+  document.querySelector(".quotes")?.classList.toggle("hide-amount", !hasAnyTurnover);
+  const detailColSpan = hasAnyTurnover ? 8 : 7;
   const activeWatchKeys = new Set(state.snap.watchlist.map(item => `watch:${item.symbol}`));
   pruneSparkCache("watch:", activeWatchKeys);
   for (const item of items!) {
@@ -429,15 +675,26 @@ function renderRows(flash: Map<string, Direction>) {
     const price = watchPrice(item);
     const digits = priceDigits(item.symbol, item.region, price, false);
     const change = dir(quote?.change_pct);
-    const row = el("tr");
+    const isExpanded = state.expanded === item.symbol;
+    const row = el("tr", `watch-row${isExpanded ? " is-expanded" : ""}`);
     row.dataset.symbol = item.symbol;
     const hitAlert = alertsEnabled && !item.quoteError && !quote?.stale ? alertHit(item.symbol, price) : null;
     if (hitAlert) row.classList.add("is-alert");
 
     const nameCell = el("td", "c-name");
-    nameCell.append(el("span", "name", quote?.name || item.symbol));
+    const fullName = quote?.name || item.symbol;
+    nameCell.append(el("span", "name", fullName));
     const meta = el("div", "meta");
     meta.append(el("span", "code", item.symbol), el("span", "tag", WATCH_REGION_NAMES[item.region]));
+    const pos = state.positions[item.symbol];
+    const cost = validCost(pos);
+    if (pos?.status === "holding") {
+      meta.append(el("span", "tag hold-tag", "持有"));
+      if (cost !== null && price !== null) {
+        const pnl = ((price / cost) - 1) * 100;
+        meta.append(el("span", `tag ${pnl >= 0 ? "pnl-up" : "pnl-down"}`, `${pnl >= 0 ? "浮盈" : "浮亏"} ${fmtPct(pnl)}`));
+      }
+    }
     const grp = state.groups[item.symbol];
     if (grp) meta.append(el("span", "tag group-tag", `#${grp}`));
     if (hitAlert) meta.append(el("span", "tag alert-badge", hitAlert));
@@ -446,9 +703,9 @@ function renderRows(flash: Map<string, Direction>) {
     if (item.region !== "fund" && quote?.stale) meta.append(el("span", "stale", "报价可能不是最新"));
     if (item.quoteError) meta.append(el("span", "stale", quote ? "更新失败，显示上次数据" : item.quoteError));
     nameCell.append(meta);
-    const quotedAt = item.region === "fund" ? quote?.nav_date : quote?.as_of || quote?.data_as_of;
-    const asOf = quotedAt && (item.region === "fund" ? `净值日 ${quotedAt}` : `数据时间 ${stamp(quotedAt)}`);
-    const evidence = [quote?.source && `来源 ${quote.source}`, asOf].filter(Boolean).join(" · ");
+    const qMeta = formatQuoteMeta(item);
+    const asOf = qMeta.timeLabel && (item.region === "fund" ? qMeta.timeLabel : `数据时间 ${qMeta.timeLabel}`);
+    const evidence = [fullName !== item.symbol ? fullName : "", qMeta.source && `来源 ${qMeta.source}`, asOf].filter(Boolean).join(" · ");
     if (evidence) nameCell.title = evidence;
 
     const loadingQuote = !quote && item.quoteLoading;
@@ -457,8 +714,17 @@ function renderRows(flash: Map<string, Direction>) {
       td.append(content);
       return td;
     };
-    const priceNode = item.region === "advisor" ? el("span", "amount", "无统一净值")
-      : loadingQuote ? skeleton(56) : el("span", `price ${change}`, fmtPrice(price, digits));
+    const ccy = currencySymbol(item.region);
+    let priceNode: HTMLElement;
+    if (item.region === "advisor") {
+      priceNode = el("span", "amount", "无统一净值");
+    } else if (loadingQuote) {
+      priceNode = skeleton(56);
+    } else {
+      priceNode = el("span", `price ${change}`);
+      if (price !== null && ccy) priceNode.append(el("span", "ccy", ccy));
+      priceNode.append(document.createTextNode(fmtPrice(price, digits)));
+    }
     const flashed = flash.get(item.symbol);
     if (!loadingQuote && flashed) priceNode.classList.add(`flash-${flashed}`);
     const trendCell = el("div", "trend-cell");
@@ -476,36 +742,46 @@ function renderRows(flash: Map<string, Direction>) {
     const analyze = el("button", "row-btn");
     analyze.type = "button";
     analyze.dataset.analyze = item.symbol;
-    analyze.dataset.label = quote?.name || item.symbol;
-    analyze.title = "复制 Agent 分析提示词";
-    analyze.setAttribute("aria-label", `复制 ${quote?.name || item.symbol} 分析提示词`);
+    analyze.dataset.label = fullName;
+    analyze.title = "复制带上下文的分析提示词";
+    analyze.setAttribute("aria-label", `复制 ${fullName} 分析提示词`);
     analyze.append(icon(["M4 15l4-4 3 3 5-7", "M13 7h3v3"], 13));
+
+    const posBtn = el("button", `row-btn${pos?.status === "holding" ? " is-set" : ""}`);
+    posBtn.type = "button";
+    posBtn.dataset.position = item.symbol;
+    posBtn.dataset.label = fullName;
+    posBtn.title = pos?.status === "holding"
+      ? (cost !== null ? `已持有（成本 ${cost}，点击修改）` : "已持有（点击设置成本或取消）")
+      : "标记持有状态与参考成本";
+    posBtn.setAttribute("aria-label", `设置 ${fullName} 持仓标记`);
+    posBtn.append(icon(["M4 7h12v9H4z", "M7 7V5a3 3 0 0 1 6 0v2"], 13));
 
     const hasAlert = Boolean(state.alerts[item.symbol]?.above || state.alerts[item.symbol]?.below);
     const alertBtn = el("button", `row-btn${hasAlert ? " is-set" : ""}`);
     alertBtn.type = "button";
     alertBtn.dataset.alert = item.symbol;
-    alertBtn.dataset.label = quote?.name || item.symbol;
+    alertBtn.dataset.label = fullName;
     alertBtn.title = hasAlert ? "修改或清除价格提醒" : "设置价格阈值提醒";
-    alertBtn.setAttribute("aria-label", `设置 ${quote?.name || item.symbol} 价格提醒`);
+    alertBtn.setAttribute("aria-label", `设置 ${fullName} 价格提醒`);
     alertBtn.append(icon(["M10 3a4.5 4.5 0 0 1 4.5 4.5V12l1.5 2H4l1.5-2V7.5A4.5 4.5 0 0 1 10 3z", "M8.5 16a1.5 1.5 0 0 0 3 0"], 13));
 
     const groupBtn = el("button", `row-btn${grp ? " is-set" : ""}`);
     groupBtn.type = "button";
     groupBtn.dataset.group = item.symbol;
-    groupBtn.dataset.label = quote?.name || item.symbol;
+    groupBtn.dataset.label = fullName;
     groupBtn.title = grp ? `分组：#${grp}（点击修改）` : "设置自选分组标签";
-    groupBtn.setAttribute("aria-label", `设置 ${quote?.name || item.symbol} 分组`);
+    groupBtn.setAttribute("aria-label", `设置 ${fullName} 分组`);
     groupBtn.append(icon(["M4 6h12", "M4 10h8", "M4 14h6"], 13));
 
     const remove = el("button", "remove");
     remove.type = "button";
     remove.dataset.remove = item.symbol;
-    remove.dataset.label = quote?.name || item.symbol;
-    remove.setAttribute("aria-label", `从自选中删除 ${quote?.name || item.symbol}`);
+    remove.dataset.label = fullName;
+    remove.setAttribute("aria-label", `从自选中删除 ${fullName}`);
     remove.title = "删除";
     remove.append(icon(["M5.5 5.5l9 9", "M14.5 5.5l-9 9"]));
-    actions.append(analyze, alertBtn, groupBtn, remove);
+    actions.append(analyze, posBtn, alertBtn, groupBtn, remove);
 
     row.append(
       nameCell,
@@ -518,6 +794,9 @@ function renderRows(flash: Map<string, Direction>) {
       cell("c-act", actions),
     );
     body.append(row);
+    if (isExpanded) {
+      body.append(renderDetailRow(item, digits, hitAlert, detailColSpan));
+    }
   }
   for (const th of document.querySelectorAll<HTMLTableCellElement>(".quotes th")) {
     const key = th.querySelector<HTMLButtonElement>("button")?.dataset.sort;
@@ -875,7 +1154,7 @@ async function changeWatchlist(op: "add" | "remove", symbols: string[], label?: 
   const message = $("add-message");
   const submit = document.getElementById("add-submit") as HTMLButtonElement | null;
   const removingRow = op === "remove" && symbols.length === 1
-    ? document.querySelector<HTMLTableRowElement>(`#rows tr[data-symbol="${typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(symbols[0]) : symbols[0].replace(/"/g, '\\"')}"]`)
+    ? document.querySelector<HTMLTableRowElement>(`#rows tr[data-symbol="${escapeCssAttr(symbols[0])}"]`)
     : null;
   if (op === "add") {
     if (submit) submit.disabled = true;
@@ -892,7 +1171,10 @@ async function changeWatchlist(op: "add" | "remove", symbols: string[], label?: 
       message.textContent = "";
       setAddForm(false);
     } else if (symbols.length === 1) {
+      if (state.expanded && symbols.includes(state.expanded)) state.expanded = null;
       showUndo(symbols[0], label || symbols[0]);
+    } else if (op === "remove" && state.expanded && symbols.includes(state.expanded)) {
+      state.expanded = null;
     }
     await poll();
   } catch (error) {
@@ -968,23 +1250,66 @@ $("refresh").addEventListener("click", async () => {
     button.disabled = false;
   }
 });
+$("rhythm-action").addEventListener("click", () => {
+  const snap = state.snap;
+  if (!snap || !snap.watchlist.length) return;
+  const rhythm = detectRhythm(snap);
+  const syms = snap.watchlist.slice(0, 12).map(w => `${w.quote?.name || w.symbol}(${w.symbol})`).join("、");
+  const prompts: Record<RhythmId, string> = {
+    intraday: `现在是盘中交易时段，请帮我快速排查我的自选股（${syms}）中是否有显著放量、异动或触及关键价位的标的，重点说明原因。`,
+    pre: `现在是盘前时段，请帮我梳理我的自选股（${syms}）今日需要关注的隔夜动态、公告或事件催化。`,
+    post: `请结合今日行情做盘后复盘：对比大盘强弱，指出我的自选股（${syms}）里今天变化最显著的标的与原因。`,
+    closed: `现在是休市时段，请帮我对我的自选股（${syms}）做一次财报质量、估值水位与风险排雷体检，挑出最值得重点跟踪的 2-3 只。`,
+  };
+  copyPrompt(prompts[rhythm.id], `已复制「${rhythm.label}」提示词`);
+});
+$("watch-focus").addEventListener("click", event => {
+  const pill = closest<HTMLButtonElement>(event, "button[data-focus]");
+  const sym = pill?.dataset.focus;
+  if (!sym) return;
+  toggleExpanded(sym);
+  document.querySelector<HTMLElement>(`tr.watch-row[data-symbol="${escapeCssAttr(sym)}"]`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+});
 $("rows").addEventListener("click", event => {
   const analyze = closest<HTMLButtonElement>(event, "button[data-analyze]");
   if (analyze?.dataset.analyze) {
     const sym = analyze.dataset.analyze;
     const item = state.snap?.watchlist.find(w => w.symbol === sym);
     const label = analyze.dataset.label || sym;
-    const px = item ? watchPrice(item) : null;
-    const pct = item?.quote?.change_pct;
-    const pricePart = px !== null ? `，当前参考价 ${px}${num(pct) !== null ? `（${fmtPct(pct)}）` : ""}` : "";
-    const prompt = `请用 stock-analysis 全面分析 ${label}（${sym}）${pricePart}。`;
-    if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
-      void navigator.clipboard.writeText(prompt).then(
-        () => showToast(`已复制 ${label} 分析提示词`),
-        () => showToast(`剪贴板不可用，请手动复制：${prompt}`),
-      );
-    } else {
-      showToast(`剪贴板不可用，请手动复制：${prompt}`);
+    const rawMode = analyze.dataset.mode as PromptMode | undefined;
+    const mode: PromptMode = rawMode && PROMPT_MODES.has(rawMode) ? rawMode : "full";
+    const prompt = buildAnalyzePrompt(item, sym, label, mode);
+    const modeLabel = mode === "anomaly" ? "异动归因" : mode === "action" ? "操作建议" : "分析";
+    copyPrompt(prompt, `已复制 ${label} ${modeLabel}提示词`);
+    return;
+  }
+  const posBtn = closest<HTMLButtonElement>(event, "button[data-position]");
+  if (posBtn?.dataset.position && typeof window.prompt === "function") {
+    const sym = posBtn.dataset.position;
+    const cur = state.positions[sym];
+    const curCost = validCost(cur);
+    const curStr = cur?.status === "holding" ? (curCost !== null ? String(curCost) : "持有") : "";
+    const input = window.prompt(`标记 ${posBtn.dataset.label || sym} 持仓状态（输入参考成本价如 1500，输入「持有」仅标持有，留空恢复空仓观察）`, curStr);
+    if (input !== null) {
+      const trimmed = input.trim();
+      if (!trimmed) {
+        delete state.positions[sym];
+        savePrefs();
+        renderRows(new Map());
+      } else if (trimmed === "持有" || trimmed.toLowerCase() === "holding") {
+        state.positions[sym] = { status: "holding" };
+        savePrefs();
+        renderRows(new Map());
+      } else {
+        const val = Number(trimmed);
+        if (!Number.isFinite(val) || val <= 0) {
+          showToast("请输入正数成本价或「持有」（已保留原设置）");
+        } else {
+          state.positions[sym] = { status: "holding", cost: val };
+          savePrefs();
+          renderRows(new Map());
+        }
+      }
     }
     return;
   }
@@ -1049,7 +1374,12 @@ $("rows").addEventListener("click", event => {
     void changeWatchlist("remove", [remove.dataset.remove], remove.dataset.label);
     return;
   }
-  if (closest(event, "[data-action='open-add']")) setAddForm(true);
+  if (closest(event, "[data-action='open-add']")) {
+    setAddForm(true);
+    return;
+  }
+  const watchRow = closest<HTMLTableRowElement>(event, "tr.watch-row");
+  if (watchRow?.dataset.symbol) toggleExpanded(watchRow.dataset.symbol);
 });
 $("watch-undo").addEventListener("click", event => {
   const button = closest<HTMLButtonElement>(event, "button[data-undo]");
@@ -1128,13 +1458,22 @@ document.addEventListener("visibilitychange", () => {
   else clearTimeout(state.pollTimer);
 });
 
-const prefs = readJson<{ region?: unknown; sort?: { key?: unknown; dir?: unknown }; filter?: unknown; groups?: Record<string, string>; alerts?: Record<string, PriceAlert> }>(PREF_KEY);
+const prefs = readJson<{ region?: unknown; sort?: { key?: unknown; dir?: unknown }; filter?: unknown; groups?: Record<string, string>; alerts?: Record<string, PriceAlert>; positions?: Record<string, PositionTag> }>(PREF_KEY);
 if (prefs) {
   if (isRegion(prefs.region)) state.region = prefs.region;
   if (SORT_KEYS.has(prefs.sort?.key as SortKey) && (prefs.sort?.dir === 1 || prefs.sort?.dir === -1)) state.sort = { key: prefs.sort.key as SortKey, dir: prefs.sort.dir };
   if (prefs.filter === "all" || isWatchRegion(prefs.filter) || isGroupFilter(prefs.filter)) state.filter = prefs.filter;
   if (prefs.groups && typeof prefs.groups === "object") state.groups = prefs.groups;
   if (prefs.alerts && typeof prefs.alerts === "object") state.alerts = prefs.alerts;
+  if (prefs.positions && typeof prefs.positions === "object" && !Array.isArray(prefs.positions)) {
+    for (const [sym, raw] of Object.entries(prefs.positions)) {
+      if (raw && typeof raw === "object" && (raw as { status?: unknown }).status === "holding") {
+        const rawCost = (raw as { cost?: unknown }).cost;
+        const cost = typeof rawCost === "number" && Number.isFinite(rawCost) && rawCost > 0 ? rawCost : undefined;
+        state.positions[sym] = cost !== undefined ? { status: "holding", cost } : { status: "holding" };
+      }
+    }
+  }
 }
 const cached = readJson<{ savedAt: number; snap: Snapshot }>(CACHE_KEY);
 if (cached?.snap && Date.now() - cached.savedAt < CACHE_TTL && cached.snap.market?.region === state.region) applySnapshot(cached.snap, true);
