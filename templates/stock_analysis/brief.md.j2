@@ -1,5 +1,5 @@
 {%- import '_macros.j2' as m -%}
-{{ m.decision_emoji(decision_type) }} **{{ stock_name }}（{{ stock_code }}）** | {{ m.decision_label(decision_type) }} · 评分 {{ sentiment_score }} · 置信 {{ m.confidence_label(confidence) }}
+{{ m.decision_emoji(decision_type) }} **{{ stock_name }}（{{ stock_code }}）** | {{ m.decision_label(decision_type) }}{% if confidence %} · 置信度 {{ m.confidence_label(confidence) }}{% endif %}
 
 {% if core_conclusion and core_conclusion.one_sentence -%}
 > {{ core_conclusion.one_sentence }}
@@ -10,23 +10,31 @@
 {% if risk_screening and (risk_screening.data_complete is sameas false or risk_screening.risk_level == 'unknown') %}
 ⚠️ **数据不完整** — 当前风险筛查不能判定为低风险。
 {% endif %}
+{% if core_conclusion and core_conclusion.position_advice -%}
+- 🧭 **应对：** 空仓者：{{ core_conclusion.position_advice.no_position or '-' }} ｜ 持仓者：{{ core_conclusion.position_advice.has_position or '-' }}
+{% endif %}
 
 {% set dp = data_perspective or {} -%}
 {% set pp = dp.price_position or {} -%}
 {% set ts = dp.trend_status or {} -%}
 {% set ff = dp.fund_flow or {} -%}
+{% if ts.ma_alignment or ts.is_bullish is boolean -%}
 - 📈 **趋势：** {{ ts.ma_alignment or '-' }}{{ ('（看多）' if ts.is_bullish else '（看空）') if ts.is_bullish is boolean else '' }}
+{% endif -%}
+{% if pp.get('current_price') is not none or pp.get('support_level') is not none or pp.get('resistance_level') is not none -%}
 - 💰 **价位：** 现价 {{ m.fmt_num(pp.current_price) }} | 支撑 {{ m.fmt_num(pp.support_level) }} | 压力 {{ m.fmt_num(pp.resistance_level) }}
+{% endif -%}
 {# Show the capital-flow line whenever a fund_flow object exists, including
    insufficient_sample status and legitimate zero values. #}
 {% if ff %}
-- 💧 **资金：** 评分 {{ m.fmt_num(ff.score, 0) }}（{{ ff.label or '-' }}）| 主力 5/10/20 日 {{ m.fmt_num(ff.main_net_5d) }}/{{ m.fmt_num(ff.main_net_10d) }}/{{ m.fmt_num(ff.main_net_20d) }} 亿 | 散户 {{ m.fmt_num(ff.retail_net_5d) }}/{{ m.fmt_num(ff.retail_net_10d) }}/{{ m.fmt_num(ff.retail_net_20d) }} 亿{% if ff.transfer_direction %} ｜{{ ff.transfer_direction }}{% endif %}
+- 💧 **资金：** 主力 5/10/20 日 {{ m.fmt_num(ff.main_net_5d) }}/{{ m.fmt_num(ff.main_net_10d) }}/{{ m.fmt_num(ff.main_net_20d) }} 亿 | 散户 {{ m.fmt_num(ff.retail_net_5d) }}/{{ m.fmt_num(ff.retail_net_10d) }}/{{ m.fmt_num(ff.retail_net_20d) }} 亿{% if ff.transfer_direction %} ｜{{ ff.transfer_direction }}{% endif %}（评分 {{ m.fmt_num(ff.score, 0) }} · {{ ff.label or '-' }}）
 {% endif %}
 
 {% set bp = battle_plan or {} -%}
-{% if bp -%}
-- 🎯 **作战：** 买点 {{ m.fmt_num(bp.ideal_buy) }} | 止损 {{ m.fmt_num(bp.stop_loss) }} | 止盈 {{ m.fmt_num(bp.take_profit) }} | 仓位 {{ bp.suggested_position or '-' }}
-{%- endif %}
+{% set has_bp = bp.get('ideal_buy') is not none or bp.get('stop_loss') is not none or bp.get('take_profit') is not none or bp.get('suggested_position') -%}
+{% if has_bp -%}
+- 🎯 **交易计划：** 买点 {{ m.fmt_num(bp.ideal_buy) }} | 止损 {{ m.fmt_num(bp.stop_loss) }} | 止盈 {{ m.fmt_num(bp.take_profit) }} | 仓位 {{ bp.suggested_position or '-' }}
+{% endif %}
 
 {% set intel = intelligence or {} -%}
 {% if intel.positive_catalysts -%}

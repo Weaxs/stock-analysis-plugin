@@ -2,6 +2,7 @@
   "name": "@weaxs/dsh-stock-analysis",
   "version": "0.2.11",
   "description": "DeepSeek Harness (dsh) plugin for stock analysis, screening, and strategy backtesting across A/HK/US/JP/KR/TW markets",
+  "icon": "./icon.svg",
   "type": "module",
   "main": "./dist/index.js",
   "exports": {
@@ -10,7 +11,9 @@
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./research-role": "./dist/research-role.js",
     "./research.patch.yml": "./research.patch.yml",
-    "./deepseek-search.patch.yml": "./deepseek-search.patch.yml"
+    "./deepseek-search.patch.yml": "./deepseek-search.patch.yml",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
   },
   "dsh": {
     "bundle": {
@@ -31,6 +34,8 @@
   },
   "files": [
     "dist/",
+    "icon.svg",
+    "locale/*.json",
     "research.patch.yml",
     "deepseek-search.patch.yml",
     "cordis.patch.yml",

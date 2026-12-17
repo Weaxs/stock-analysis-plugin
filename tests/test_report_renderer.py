@@ -290,3 +290,56 @@ def test_macro_liquidity_survives_report_rendering(kind, template):
     assert "hibor_1m" in text
     assert "实际利率在观察窗内持平" in text
     assert "授权进展单独核对" in text
+
+
+def test_stock_report_ux_collapses_evidence_and_omits_empty_battle_plan():
+    report = {
+        "stock_name": "贵州茅台",
+        "stock_code": "600519",
+        "analysis_date": "2026-12-17",
+        "decision_type": "hold",
+        "sentiment_score": 68,
+        "confidence": "medium",
+        "core_conclusion": {
+            "one_sentence": "估值回到低位，但增速放缓，适合等待业绩拐点",
+            "position_advice": {"no_position": "继续观察", "has_position": "持有观察"},
+        },
+        "risk_screening": {"risk_level": "low", "risk_score": 15, "flags": []},
+        "battle_plan": {},
+        "data_quality": {"flags": ["partial_data"], "limitations": ["未获取最新机构调研纪要"]},
+        "evidence": [
+            {"label": "最新价", "value": 1430.0, "source": "tencent", "as_of": "2026-12-17T15:00:00+08:00"},
+        ],
+    }
+    full = report_renderer.render("stock", "full", report)["content"]
+    assert "情绪分" not in full
+    assert "风险分" not in full
+    assert "交易计划" not in full
+    assert "作战计划" not in full
+    assert full.index("不同处境怎么看") < full.index("## 风险筛查")
+    assert "未获取最新机构调研纪要" in full
+    assert "<details>" in full
+    assert "查看本次引用的 1 条原始数据来源与时间" in full
+    assert "1430.0" in full
+
+    brief = report_renderer.render("stock", "brief", report)["content"]
+    assert "评分 68" not in brief
+    assert "交易计划" not in brief
+    assert "空仓者：继续观察" in brief
+
+
+def test_stock_brief_position_advice_precedes_trend_and_omits_detail_only_battle_plan():
+    report = {
+        "stock_name": "贵州茅台",
+        "stock_code": "600519",
+        "decision_type": "hold",
+        "core_conclusion": {
+            "one_sentence": "震荡整理",
+            "position_advice": {"no_position": "等待突破", "has_position": "继续持有"},
+        },
+        "data_perspective": {"trend_status": {"ma_alignment": "盘整", "is_bullish": None}},
+        "battle_plan": {"entry_plan": "等待放量突破后再入场"},
+    }
+    brief = report_renderer.render("stock", "brief", report)["content"]
+    assert brief.index("应对：") < brief.index("趋势：")
+    assert "交易计划" not in brief

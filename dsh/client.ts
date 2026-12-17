@@ -51,11 +51,12 @@ window.__ModuleLoader__.load({
       const size = props?.size ?? 18;
       return h("svg", {
         width: size, height: size, viewBox: "0 0 24 24", fill: "none",
-        stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round", strokeLinejoin: "round",
+        stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round",
         "aria-hidden": true,
       },
-      h("path", { d: "M4 19V9M4 7V5M4 21v-2M10 16V4M10 2V1M10 19v-3M16 18V8M16 6V4M16 21v-3M22 15V5M22 3V2M22 19v-4" }),
-      h("path", { d: "M2 9h4v10H2zM8 4h4v12H8zM14 8h4v10h-4zM20 5h4v10h-4z" }));
+      h("path", { d: "M4 14.5L9 10L13.2 12.4L19.5 6" }),
+      h("path", { d: "M16 6H19.5V9.5" }),
+      h("path", { d: "M5.5 19.5V16.5M10 19.5V14M14.5 19.5V15.5M19 19.5V11.5" }));
     }
 
     function apply(ctx: ClientContext) {

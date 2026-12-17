@@ -101,9 +101,10 @@ const fundAndAdvisor = [
     trend: null,
   },
 ];
+let currentPhases: Record<string, { phase?: string }> = {};
 function payload(tradeDate: string | null = null) {
   return {
-    watchlist: fundAndAdvisor, ribbon: [], phases: {},
+    watchlist: fundAndAdvisor, ribbon: [], phases: currentPhases,
     market: { region: "cn", indices: [] },
     stats: {
       cn: {
@@ -365,4 +366,80 @@ pendingSearch.resolve!({ query: "茅台", results: [{ symbol: "600519", name: "�
 await new Promise(resolve => setTimeout(resolve, 10));
 assert.equal(byId("search-results").hidden, true, "stale search response must not reopen cleared dropdown");
 
-console.log("dsh web: watchlist polling, fund NAV, advisor rows, search, groups, alerts, analyze, undo and theme cleanup passed");
+// UX polish: currency prefix, focus bar, keyboard-accessible row expansion, neutral prompts, and session-aware rhythm.
+const liveRowsText = JSON.stringify(byId("rows").children);
+assert(liveRowsText.includes("¥"), "currency symbol renders with fund/CN price");
+assert(liveRowsText.includes('"expand":"018147"'), "each row renders a keyboard-accessible expand button");
+assert.equal(byId("watch-focus").hidden, false, "focus bar surfaces alert-hit items");
+assert(JSON.stringify(byId("watch-focus").children).includes("触达 ≥ 1.5"), "focus pill explains why item is highlighted");
+
+// Stale quotes are excluded from focus bar (including percentage-change / amplitude branches).
+Object.assign(fundAndAdvisor[0].quote!, { stale: true, change_pct: 6.5 });
+for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
+await new Promise(resolve => setTimeout(resolve, 10));
+assert.equal(byId("watch-focus").hidden, true, "stale quote does not appear in focus bar");
+Object.assign(fundAndAdvisor[0].quote!, { stale: false, change_pct: 1.06 });
+for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
+await new Promise(resolve => setTimeout(resolve, 10));
+assert.equal(byId("watch-focus").hidden, false, "fresh quote restores focus bar");
+
+// Activating the native expand button toggles inline detail row with scenario actions.
+const expandBtn = { dataset: { expand: "018147" } };
+for (const listener of byId("rows").listeners.get("click") ?? []) {
+  listener({ target: { closest: (sel: string) => (sel === "button[data-expand]" ? expandBtn : null) } });
+}
+const expandedRows = JSON.stringify(byId("rows").children);
+assert(expandedRows.includes("全面体检") && expandedRows.includes("异动归因") && expandedRows.includes("关键位评估"), "expanding row renders scenario action buttons");
+
+// Copied prompt carries configured alert levels without fabricating holding status.
+copiedTexts.length = 0;
+const actionAnalyze = { dataset: { analyze: "018147", label: "建信新兴市场混合(QDII)C", mode: "action" } };
+for (const listener of byId("rows").listeners.get("click") ?? []) {
+  listener({ target: { closest: (sel: string) => (sel === "button[data-analyze]" ? actionAnalyze : null) } });
+}
+await new Promise(resolve => setTimeout(resolve, 10));
+assert(copiedTexts.at(-1)?.includes("关注价位：上方 1.5"), "copied prompt carries configured alert level");
+assert(!copiedTexts.at(-1)?.includes("我目前空仓观察"), "copied prompt does not fabricate holding status");
+
+// Unknown market phases keep rhythm action hidden; explicit phases drive button label and prompt.
+assert.equal(byId("rhythm-action").hidden, true, "rhythm action stays hidden until a market phase is known");
+
+// Mixed closed + unknown watched regions must not fall back to global closed rhythm.
+fundAndAdvisor.push({
+  symbol: "AAPL", region: "us",
+  quote: { name: "Apple", price: 200, change_pct: 0.5 },
+  trend: null,
+} as unknown as (typeof fundAndAdvisor)[number]);
+currentPhases = { cn: { phase: "closed" } };
+for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
+await new Promise(resolve => setTimeout(resolve, 10));
+assert.equal(byId("rhythm-action").hidden, true, "closed CN + unknown US keeps rhythm action hidden");
+fundAndAdvisor.pop();
+
+currentPhases = { cn: { phase: "closed" } };
+for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
+await new Promise(resolve => setTimeout(resolve, 10));
+assert.equal(byId("rhythm-action").hidden, false, "explicit closed phase shows rhythm action");
+assert.equal(byId("rhythm-action").textContent, "休市深研");
+copiedTexts.length = 0;
+for (const listener of byId("rhythm-action").listeners.get("click") ?? []) {
+  listener({});
+}
+await new Promise(resolve => setTimeout(resolve, 10));
+assert(copiedTexts.length === 1 && copiedTexts[0].includes("018147"), "rhythm action copies session-aware watchlist prompt");
+
+currentPhases = { cn: { phase: "post_market" }, us: { phase: "pre_market" } };
+for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
+await new Promise(resolve => setTimeout(resolve, 10));
+assert.equal(byId("rhythm-action").textContent, "今日复盘", "CN post_market shows 今日复盘 even when US is pre_market");
+
+currentPhases = { cn: { phase: "lunch_break" }, us: { phase: "closed" } };
+for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
+await new Promise(resolve => setTimeout(resolve, 10));
+assert.equal(byId("rhythm-action").textContent, "盘中异动速览", "CN lunch_break stays in intraday rhythm");
+
+// Detail row uses colSpan=7 when turnover column is hidden (fund/advisor rows have no turnover).
+const detailRow = byId("rows").children.find((node: unknown) => (node as { className?: string }).className === "detail-row") as { children?: Array<{ colSpan?: number }> } | undefined;
+assert.equal(detailRow?.children?.[0]?.colSpan, 7, "detail row colSpan matches 7 visible columns when turnover is hidden");
+
+console.log("dsh web: watchlist polling, fund NAV, advisor rows, search, groups, alerts, analyze, undo, UX polish and theme cleanup passed");

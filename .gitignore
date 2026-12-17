@@ -33,6 +33,7 @@ node_modules/
 !tests/fixtures/stateless_analysis.json
 !tests/fixtures/trend_temperature.json
 !openclaw/openclaw.plugin.json
+!dsh/locale/*.json
 !strategies/**/*.yaml
 
 # Env
