@@ -27,7 +27,7 @@
 {# Show the capital-flow line whenever a fund_flow object exists, including
    insufficient_sample status and legitimate zero values. #}
 {% if ff %}
-- 💧 **资金：** 主力 5/10/20 日 {{ m.fmt_num(ff.main_net_5d) }}/{{ m.fmt_num(ff.main_net_10d) }}/{{ m.fmt_num(ff.main_net_20d) }} 亿 | 散户 {{ m.fmt_num(ff.retail_net_5d) }}/{{ m.fmt_num(ff.retail_net_10d) }}/{{ m.fmt_num(ff.retail_net_20d) }} 亿{% if ff.transfer_direction %} ｜{{ ff.transfer_direction }}{% endif %}{% if ff.label %}（{{ ff.label }}）{% endif %}
+- 💧 **资金：** 主力 5/10/20 日 {{ m.fmt_num(ff.main_net_5d) }}/{{ m.fmt_num(ff.main_net_10d) }}/{{ m.fmt_num(ff.main_net_20d) }} 亿 | 散户 {{ m.fmt_num(ff.retail_net_5d) }}/{{ m.fmt_num(ff.retail_net_10d) }}/{{ m.fmt_num(ff.retail_net_20d) }} 亿{% if ff.transfer_direction %} ｜{{ ff.transfer_direction }}{% endif %}（评分 {{ m.fmt_num(ff.score, 0) }} · {{ ff.label or '-' }}）
 {% endif %}
 
 {% set bp = battle_plan or {} -%}

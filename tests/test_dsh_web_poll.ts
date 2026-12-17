@@ -366,40 +366,49 @@ pendingSearch.resolve!({ query: "茅台", results: [{ symbol: "600519", name: "�
 await new Promise(resolve => setTimeout(resolve, 10));
 assert.equal(byId("search-results").hidden, true, "stale search response must not reopen cleared dropdown");
 
-// UX polish: currency prefix, focus bar, row detail expansion, holding/cost context in prompt, and rhythm button.
+// UX polish: currency prefix, focus bar, keyboard-accessible row expansion, neutral prompts, and session-aware rhythm.
 const liveRowsText = JSON.stringify(byId("rows").children);
 assert(liveRowsText.includes("¥"), "currency symbol renders with fund/CN price");
+assert(liveRowsText.includes('"expand":"018147"'), "each row renders a keyboard-accessible expand button");
 assert.equal(byId("watch-focus").hidden, false, "focus bar surfaces alert-hit items");
 assert(JSON.stringify(byId("watch-focus").children).includes("触达 ≥ 1.5"), "focus pill explains why item is highlighted");
 
-// Clicking a focus pill expands the inline detail row with scenario actions.
-const focusPill = { dataset: { focus: "018147" } };
-for (const listener of byId("watch-focus").listeners.get("click") ?? []) {
-  listener({ target: { closest: (sel: string) => (sel === "button[data-focus]" ? focusPill : null) } });
+// Stale quotes are excluded from focus bar (including percentage-change / amplitude branches).
+Object.assign(fundAndAdvisor[0].quote!, { stale: true, change_pct: 6.5 });
+for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
+await new Promise(resolve => setTimeout(resolve, 10));
+assert.equal(byId("watch-focus").hidden, true, "stale quote does not appear in focus bar");
+Object.assign(fundAndAdvisor[0].quote!, { stale: false, change_pct: 1.06 });
+for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
+await new Promise(resolve => setTimeout(resolve, 10));
+assert.equal(byId("watch-focus").hidden, false, "fresh quote restores focus bar");
+
+// Activating the native expand button toggles inline detail row with scenario actions.
+const expandBtn = { dataset: { expand: "018147" } };
+for (const listener of byId("rows").listeners.get("click") ?? []) {
+  listener({ target: { closest: (sel: string) => (sel === "button[data-expand]" ? expandBtn : null) } });
 }
 const expandedRows = JSON.stringify(byId("rows").children);
-assert(expandedRows.includes("全面体检") && expandedRows.includes("异动归因"), "expanding row renders scenario action buttons");
+assert(expandedRows.includes("全面体检") && expandedRows.includes("异动归因") && expandedRows.includes("关键位评估"), "expanding row renders scenario action buttons");
 
-// Setting holding cost updates row tags and feeds position context into copied prompts.
-window.prompt = () => "1.5";
-const posBtn = { dataset: { position: "018147", label: "建信新兴市场混合(QDII)C" } };
-for (const listener of byId("rows").listeners.get("click") ?? []) {
-  listener({ target: { closest: (sel: string) => (sel === "button[data-position]" ? posBtn : null) } });
-}
-const heldRows = JSON.stringify(byId("rows").children);
-assert(heldRows.includes("持有") && heldRows.includes("浮盈"), "holding cost renders holding badge and reference PnL");
-
+// Copied prompt carries configured alert levels without fabricating holding status.
 copiedTexts.length = 0;
 const actionAnalyze = { dataset: { analyze: "018147", label: "建信新兴市场混合(QDII)C", mode: "action" } };
 for (const listener of byId("rows").listeners.get("click") ?? []) {
   listener({ target: { closest: (sel: string) => (sel === "button[data-analyze]" ? actionAnalyze : null) } });
 }
 await new Promise(resolve => setTimeout(resolve, 10));
-assert(copiedTexts.at(-1)?.includes("参考成本 ¥1.5000"), "copied prompt carries holding cost context");
 assert(copiedTexts.at(-1)?.includes("关注价位：上方 1.5"), "copied prompt carries configured alert level");
+assert(!copiedTexts.at(-1)?.includes("我目前空仓观察"), "copied prompt does not fabricate holding status");
 
-// Rhythm action reflects watched-market phases (post_market beats unrelated US pre_market; lunch_break stays intraday).
-assert.equal(byId("rhythm-action").hidden, false, "rhythm action button is visible when watchlist is non-empty");
+// Unknown market phases keep rhythm action hidden; explicit phases drive button label and prompt.
+assert.equal(byId("rhythm-action").hidden, true, "rhythm action stays hidden until a market phase is known");
+
+currentPhases = { cn: { phase: "closed" } };
+for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
+await new Promise(resolve => setTimeout(resolve, 10));
+assert.equal(byId("rhythm-action").hidden, false, "explicit closed phase shows rhythm action");
+assert.equal(byId("rhythm-action").textContent, "休市深研");
 copiedTexts.length = 0;
 for (const listener of byId("rhythm-action").listeners.get("click") ?? []) {
   listener({});

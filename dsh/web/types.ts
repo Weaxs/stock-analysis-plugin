@@ -109,8 +109,3 @@ export interface PriceAlert {
 
 export type PromptMode = "full" | "anomaly" | "action";
 export type RhythmId = "intraday" | "pre" | "post" | "closed";
-
-export interface PositionTag {
-  status: "holding";
-  cost?: number;
-}

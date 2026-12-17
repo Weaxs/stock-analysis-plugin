@@ -22,7 +22,6 @@ import type {
   IndexRow,
   Numeric,
   Phase,
-  PositionTag,
   PriceAlert,
   PromptMode,
   Quote,
@@ -52,11 +51,6 @@ const INTRADAY_RHYTHM = new Set(["morning", "lunch_break", "afternoon", "intrada
 const PROMPT_MODES = new Set<PromptMode>(["full", "anomaly", "action"]);
 const escapeCssAttr = (value: string) =>
   typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(value) : value.replace(/["\\]/g, "\\$&");
-
-function validCost(pos: PositionTag | undefined): number | null {
-  if (!pos || pos.status !== "holding") return null;
-  return typeof pos.cost === "number" && Number.isFinite(pos.cost) && pos.cost > 0 ? pos.cost : null;
-}
 
 function fmtCurrencyPrice(value: Numeric, ccy: string, digits: number): string {
   return num(value) === null ? "—" : `${ccy}${fmtPrice(value, digits)}`;
@@ -101,7 +95,6 @@ const state = {
   filter: "all" as WatchRegion | "all" | string,
   groups: {} as Record<string, string>,
   alerts: {} as Record<string, PriceAlert>,
-  positions: {} as Record<string, PositionTag>,
   expanded: null as string | null,
   prices: new Map<string, number | null>(),
   marketCache: new Map<Region, Snapshot["market"]>(),
@@ -133,7 +126,6 @@ function savePrefs() {
     filter: state.filter,
     groups: state.groups,
     alerts: state.alerts,
-    positions: state.positions,
   });
 }
 
@@ -159,13 +151,6 @@ function buildAnalyzePrompt(item: WatchItem | undefined, symbol: string, label: 
   }
   const p30 = periodChange(item?.trend);
   if (p30 !== null) parts.push(`近30日 ${fmtPct(p30)}`);
-  const pos = state.positions[symbol];
-  const cost = validCost(pos);
-  if (pos?.status === "holding") {
-    parts.push(cost !== null ? `我目前持有该标的，参考成本 ${fmtCurrencyPrice(cost, ccy, digits)}` : "我目前持有该标的");
-  } else {
-    parts.push("我目前空仓观察");
-  }
   const levels = formatAlertLevels(state.alerts[symbol], "prompt");
   if (levels) parts.push(`关注价位：${levels}`);
   const ctx = parts.length ? `（${parts.join("；")}）` : "";
@@ -173,20 +158,19 @@ function buildAnalyzePrompt(item: WatchItem | undefined, symbol: string, label: 
     return `请分析 ${label}（${symbol}）${ctx} 近期价格与量价异动的原因，结合新闻、公告与资金面给出判断。`;
   }
   if (mode === "action") {
-    return pos?.status === "holding"
-      ? `请结合我的持仓处境分析 ${label}（${symbol}）${ctx}，给出继续持有、减仓或止损的观察条件。`
-      : `请帮我评估 ${label}（${symbol}）${ctx} 当前是否值得介入，给出关键支撑位、买点条件与失效条件。`;
+    return `请评估 ${label}（${symbol}）${ctx} 当前的关键支撑位、压力位与观察条件，分别给出空仓观察与已持仓的应对思路。`;
   }
   return `请用 stock-analysis 全面分析 ${label}（${symbol}）${ctx}。`;
 }
 
-function detectRhythm(snap: Snapshot): { id: RhythmId; label: string; title: string } {
+function detectRhythm(snap: Snapshot): { id: RhythmId; label: string; title: string } | null {
   const watchedRegions = new Set<Region>();
   for (const item of snap.watchlist) {
     watchedRegions.add(isRegion(item.region) ? item.region : "cn");
   }
   const regions = watchedRegions.size ? [...watchedRegions] : [state.region];
-  const phases = regions.map(r => snap.phases?.[r]?.phase ?? "");
+  const phases = regions.map(r => snap.phases?.[r]?.phase ?? "").filter(Boolean);
+  if (!phases.length) return null;
   if (phases.some(p => INTRADAY_RHYTHM.has(p))) {
     return { id: "intraday", label: "盘中异动速览", title: "复制盘中自选股异动排查提示词" };
   }
@@ -196,17 +180,20 @@ function detectRhythm(snap: Snapshot): { id: RhythmId; label: string; title: str
   if (phases.some(p => p === "pre_market")) {
     return { id: "pre", label: "盘前要点", title: "复制盘前自选股与事件催化提示词" };
   }
-  return { id: "closed", label: "休市深研", title: "复制休市期间自选股深度体检提示词" };
+  if (phases.some(p => p === "closed")) {
+    return { id: "closed", label: "休市深研", title: "复制休市期间自选股深度体检提示词" };
+  }
+  return null;
 }
 
 function renderRhythm() {
   const btn = $("rhythm-action");
   const snap = state.snap;
-  if (!snap || !snap.watchlist.length) {
+  const rhythm = snap && snap.watchlist.length ? detectRhythm(snap) : null;
+  if (!rhythm) {
     btn.hidden = true;
     return;
   }
-  const rhythm = detectRhythm(snap);
   btn.textContent = rhythm.label;
   btn.title = rhythm.title;
   btn.dataset.rhythm = rhythm.id;
@@ -516,12 +503,17 @@ function amplitudePct(quote: Quote | null): number | null {
 
 function renderFocus(items: WatchItem[], alertsEnabled: boolean) {
   const bar = $("watch-focus");
+  if (!alertsEnabled) {
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
   const candidates: Array<{ item: WatchItem; score: number; reason: string; tone: Direction | "alert"; isAlert: boolean }> = [];
   for (const item of items) {
     const quote = item.quote;
-    if (!quote || item.quoteError) continue;
+    if (!quote || item.quoteError || quote.stale) continue;
     const price = watchPrice(item);
-    const hit = alertsEnabled && !quote.stale ? alertHit(item.symbol, price) : null;
+    const hit = alertHit(item.symbol, price);
     if (hit) {
       candidates.push({ item, score: 1000, reason: hit, tone: "alert", isAlert: true });
       continue;
@@ -585,20 +577,13 @@ function renderDetailRow(item: WatchItem, digits: number, hitAlert: string | nul
   left.append(metrics);
 
   const subParts: string[] = [];
-  const pos = state.positions[item.symbol];
-  const cost = validCost(pos);
-  if (pos?.status === "holding") {
-    subParts.push(cost !== null ? `状态：已持有（参考成本 ${fmtCurrencyPrice(cost, ccy, digits)}）` : "状态：已持有");
-  } else {
-    subParts.push("状态：空仓观察");
-  }
   const levels = formatAlertLevels(state.alerts[item.symbol], "badge");
   if (levels) subParts.push(`提醒：${levels}${hitAlert ? `（${hitAlert}）` : ""}`);
   const qMeta = formatQuoteMeta(item);
   if (qMeta.source || qMeta.timeLabel) {
     subParts.push([qMeta.source && `来源 ${qMeta.source}`, qMeta.timeLabel].filter(Boolean).join(" · "));
   }
-  left.append(el("div", "detail-sub", subParts.join(" ｜ ")));
+  if (subParts.length) left.append(el("div", "detail-sub", subParts.join(" ｜ ")));
 
   const actions = el("div", "detail-actions");
   const label = q?.name || item.symbol;
@@ -614,8 +599,7 @@ function renderDetailRow(item: WatchItem, digits: number, hitAlert: string | nul
   actions.append(
     makeBtn("全面体检", "analyze", item.symbol, true, "full"),
     makeBtn("异动归因", "analyze", item.symbol, false, "anomaly"),
-    makeBtn(pos?.status === "holding" ? "持仓应对" : "买点评估", "analyze", item.symbol, false, "action"),
-    makeBtn(pos?.status === "holding" ? "改持仓/成本" : "标为持有", "position", item.symbol),
+    makeBtn("关键位评估", "analyze", item.symbol, false, "action"),
     makeBtn(rule?.above || rule?.below ? "改价格提醒" : "设价格提醒", "alert", item.symbol),
   );
 
@@ -634,7 +618,6 @@ function renderRows(flash: Map<string, Direction>) {
     filter: state.filter,
     groups: state.groups,
     alerts: state.alerts,
-    positions: state.positions,
     expanded: state.expanded,
     alertsEnabled,
     items,
@@ -686,15 +669,6 @@ function renderRows(flash: Map<string, Direction>) {
     nameCell.append(el("span", "name", fullName));
     const meta = el("div", "meta");
     meta.append(el("span", "code", item.symbol), el("span", "tag", WATCH_REGION_NAMES[item.region]));
-    const pos = state.positions[item.symbol];
-    const cost = validCost(pos);
-    if (pos?.status === "holding") {
-      meta.append(el("span", "tag hold-tag", "持有"));
-      if (cost !== null && price !== null) {
-        const pnl = ((price / cost) - 1) * 100;
-        meta.append(el("span", `tag ${pnl >= 0 ? "pnl-up" : "pnl-down"}`, `${pnl >= 0 ? "浮盈" : "浮亏"} ${fmtPct(pnl)}`));
-      }
-    }
     const grp = state.groups[item.symbol];
     if (grp) meta.append(el("span", "tag group-tag", `#${grp}`));
     if (hitAlert) meta.append(el("span", "tag alert-badge", hitAlert));
@@ -723,7 +697,7 @@ function renderRows(flash: Map<string, Direction>) {
     } else {
       priceNode = el("span", `price ${change}`);
       if (price !== null && ccy) priceNode.append(el("span", "ccy", ccy));
-      priceNode.append(document.createTextNode(fmtPrice(price, digits)));
+      priceNode.append(el("span", "price-val", fmtPrice(price, digits)));
     }
     const flashed = flash.get(item.symbol);
     if (!loadingQuote && flashed) priceNode.classList.add(`flash-${flashed}`);
@@ -747,15 +721,13 @@ function renderRows(flash: Map<string, Direction>) {
     analyze.setAttribute("aria-label", `复制 ${fullName} 分析提示词`);
     analyze.append(icon(["M4 15l4-4 3 3 5-7", "M13 7h3v3"], 13));
 
-    const posBtn = el("button", `row-btn${pos?.status === "holding" ? " is-set" : ""}`);
-    posBtn.type = "button";
-    posBtn.dataset.position = item.symbol;
-    posBtn.dataset.label = fullName;
-    posBtn.title = pos?.status === "holding"
-      ? (cost !== null ? `已持有（成本 ${cost}，点击修改）` : "已持有（点击设置成本或取消）")
-      : "标记持有状态与参考成本";
-    posBtn.setAttribute("aria-label", `设置 ${fullName} 持仓标记`);
-    posBtn.append(icon(["M4 7h12v9H4z", "M7 7V5a3 3 0 0 1 6 0v2"], 13));
+    const expandBtn = el("button", `row-btn${isExpanded ? " is-set" : ""}`);
+    expandBtn.type = "button";
+    expandBtn.dataset.expand = item.symbol;
+    expandBtn.setAttribute("aria-expanded", String(isExpanded));
+    expandBtn.setAttribute("aria-label", `${isExpanded ? "收起" : "展开"} ${fullName} 详情`);
+    expandBtn.title = isExpanded ? "收起详情" : "展开详情与快捷提问";
+    expandBtn.append(icon([isExpanded ? "M6 12l4-4 4 4" : "M6 8l4 4 4-4"], 13));
 
     const hasAlert = Boolean(state.alerts[item.symbol]?.above || state.alerts[item.symbol]?.below);
     const alertBtn = el("button", `row-btn${hasAlert ? " is-set" : ""}`);
@@ -781,7 +753,7 @@ function renderRows(flash: Map<string, Direction>) {
     remove.setAttribute("aria-label", `从自选中删除 ${fullName}`);
     remove.title = "删除";
     remove.append(icon(["M5.5 5.5l9 9", "M14.5 5.5l-9 9"]));
-    actions.append(analyze, posBtn, alertBtn, groupBtn, remove);
+    actions.append(expandBtn, analyze, alertBtn, groupBtn, remove);
 
     row.append(
       nameCell,
@@ -1254,7 +1226,8 @@ $("rhythm-action").addEventListener("click", () => {
   const snap = state.snap;
   if (!snap || !snap.watchlist.length) return;
   const rhythm = detectRhythm(snap);
-  const syms = snap.watchlist.slice(0, 12).map(w => `${w.quote?.name || w.symbol}(${w.symbol})`).join("、");
+  if (!rhythm) return;
+  const syms = snap.watchlist.map(w => `${w.quote?.name || w.symbol}(${w.symbol})`).join("、");
   const prompts: Record<RhythmId, string> = {
     intraday: `现在是盘中交易时段，请帮我快速排查我的自选股（${syms}）中是否有显著放量、异动或触及关键价位的标的，重点说明原因。`,
     pre: `现在是盘前时段，请帮我梳理我的自选股（${syms}）今日需要关注的隔夜动态、公告或事件催化。`,
@@ -1271,6 +1244,11 @@ $("watch-focus").addEventListener("click", event => {
   document.querySelector<HTMLElement>(`tr.watch-row[data-symbol="${escapeCssAttr(sym)}"]`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
 });
 $("rows").addEventListener("click", event => {
+  const expandBtn = closest<HTMLButtonElement>(event, "button[data-expand]");
+  if (expandBtn?.dataset.expand) {
+    toggleExpanded(expandBtn.dataset.expand);
+    return;
+  }
   const analyze = closest<HTMLButtonElement>(event, "button[data-analyze]");
   if (analyze?.dataset.analyze) {
     const sym = analyze.dataset.analyze;
@@ -1279,38 +1257,8 @@ $("rows").addEventListener("click", event => {
     const rawMode = analyze.dataset.mode as PromptMode | undefined;
     const mode: PromptMode = rawMode && PROMPT_MODES.has(rawMode) ? rawMode : "full";
     const prompt = buildAnalyzePrompt(item, sym, label, mode);
-    const modeLabel = mode === "anomaly" ? "异动归因" : mode === "action" ? "操作建议" : "分析";
+    const modeLabel = mode === "anomaly" ? "异动归因" : mode === "action" ? "关键位评估" : "分析";
     copyPrompt(prompt, `已复制 ${label} ${modeLabel}提示词`);
-    return;
-  }
-  const posBtn = closest<HTMLButtonElement>(event, "button[data-position]");
-  if (posBtn?.dataset.position && typeof window.prompt === "function") {
-    const sym = posBtn.dataset.position;
-    const cur = state.positions[sym];
-    const curCost = validCost(cur);
-    const curStr = cur?.status === "holding" ? (curCost !== null ? String(curCost) : "持有") : "";
-    const input = window.prompt(`标记 ${posBtn.dataset.label || sym} 持仓状态（输入参考成本价如 1500，输入「持有」仅标持有，留空恢复空仓观察）`, curStr);
-    if (input !== null) {
-      const trimmed = input.trim();
-      if (!trimmed) {
-        delete state.positions[sym];
-        savePrefs();
-        renderRows(new Map());
-      } else if (trimmed === "持有" || trimmed.toLowerCase() === "holding") {
-        state.positions[sym] = { status: "holding" };
-        savePrefs();
-        renderRows(new Map());
-      } else {
-        const val = Number(trimmed);
-        if (!Number.isFinite(val) || val <= 0) {
-          showToast("请输入正数成本价或「持有」（已保留原设置）");
-        } else {
-          state.positions[sym] = { status: "holding", cost: val };
-          savePrefs();
-          renderRows(new Map());
-        }
-      }
-    }
     return;
   }
   const alertBtn = closest<HTMLButtonElement>(event, "button[data-alert]");
@@ -1458,22 +1406,13 @@ document.addEventListener("visibilitychange", () => {
   else clearTimeout(state.pollTimer);
 });
 
-const prefs = readJson<{ region?: unknown; sort?: { key?: unknown; dir?: unknown }; filter?: unknown; groups?: Record<string, string>; alerts?: Record<string, PriceAlert>; positions?: Record<string, PositionTag> }>(PREF_KEY);
+const prefs = readJson<{ region?: unknown; sort?: { key?: unknown; dir?: unknown }; filter?: unknown; groups?: Record<string, string>; alerts?: Record<string, PriceAlert> }>(PREF_KEY);
 if (prefs) {
   if (isRegion(prefs.region)) state.region = prefs.region;
   if (SORT_KEYS.has(prefs.sort?.key as SortKey) && (prefs.sort?.dir === 1 || prefs.sort?.dir === -1)) state.sort = { key: prefs.sort.key as SortKey, dir: prefs.sort.dir };
   if (prefs.filter === "all" || isWatchRegion(prefs.filter) || isGroupFilter(prefs.filter)) state.filter = prefs.filter;
   if (prefs.groups && typeof prefs.groups === "object") state.groups = prefs.groups;
   if (prefs.alerts && typeof prefs.alerts === "object") state.alerts = prefs.alerts;
-  if (prefs.positions && typeof prefs.positions === "object" && !Array.isArray(prefs.positions)) {
-    for (const [sym, raw] of Object.entries(prefs.positions)) {
-      if (raw && typeof raw === "object" && (raw as { status?: unknown }).status === "holding") {
-        const rawCost = (raw as { cost?: unknown }).cost;
-        const cost = typeof rawCost === "number" && Number.isFinite(rawCost) && rawCost > 0 ? rawCost : undefined;
-        state.positions[sym] = cost !== undefined ? { status: "holding", cost } : { status: "holding" };
-      }
-    }
-  }
 }
 const cached = readJson<{ savedAt: number; snap: Snapshot }>(CACHE_KEY);
 if (cached?.snap && Date.now() - cached.savedAt < CACHE_TTL && cached.snap.market?.region === state.region) applySnapshot(cached.snap, true);
