@@ -79,4 +79,4 @@ gather 工具返回以下字段：
 
 ## 历史信号复盘（可选）
 
-当用户进行收盘复盘且本机存在历史信号记录时，可按需调用 `evaluate_signals` 检查是否有到期未结算的分析信号；仅在存在新结算记录时，直接根据本次返回的已结算条目（`outcome` 为 `target_hit`、`stop_hit`、`timeout_profit`、`timeout_loss` 或 `timeout_flat`）汇总简短的胜率与平均收益摘要，不混用 `get_signal_summary` 的历史累计值；无记录或未到期时直接跳过，不干扰大盘复盘主流程。
+当用户进行收盘复盘且本机存在历史信号记录时，可按需调用 `evaluate_signals` 检查是否有到期未结算的分析信号；仅在存在新结算记录时，保持 `render_market_report` 的 `final=false`，并在渲染结果末尾显式追加基于本次返回已结算条目（`outcome` 为 `target_hit`、`stop_hit`、`timeout_profit`、`timeout_loss` 或 `timeout_flat`）汇总的简短胜率与平均收益摘要后再交付（不混用 `get_signal_summary` 的历史累计值）；无记录或未到期时直接跳过，不干扰大盘复盘主流程。

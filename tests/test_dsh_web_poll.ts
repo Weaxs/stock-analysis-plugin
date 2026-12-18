@@ -471,7 +471,12 @@ for (const listener of byId("watch-compare").listeners.get("click") ?? []) {
   listener({ target: { closest: (sel: string) => (sel === "button[data-compare-copy]" ? copyCompareBtn : null) } });
 }
 await new Promise(resolve => setTimeout(resolve, 10));
-assert(!copiedTexts.at(-1)?.includes("1.7160"), "stale quote omits retained price in compare prompt");
+assert.equal(copiedTexts.length, 1, "stale quote still copies compare_stocks prompt");
+assert(
+  copiedTexts[0].includes("compare_stocks") && copiedTexts[0].includes("018147") && copiedTexts[0].includes("TIAA001001"),
+  "stale compare prompt includes tool name and both selected symbols",
+);
+assert(!copiedTexts[0].includes("1.7160"), "stale quote omits retained price in compare prompt");
 Object.assign(fundAndAdvisor[0].quote!, { stale: false });
 
 const clearCompareBtn = { dataset: { compareClear: "1" } };
