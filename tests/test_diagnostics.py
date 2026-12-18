@@ -251,3 +251,30 @@ def test_fiscal_service_shows_key_readiness_without_claiming_access(monkeypatch)
     assert service["available"] and service["reachable"] is None
     assert "subscription" in service["note"].lower()
     assert "private-fixture-key" not in str(service)
+
+
+def test_setup_guide_summarizes_market_keys_without_dumping_all_env_vars(monkeypatch):
+    for key in (
+        "TAVILY_API_KEY",
+        "BRAVE_API_KEY",
+        "SERPAPI_KEY",
+        "BOCHA_API_KEY",
+        "SEARXNG_BASE_URLS",
+        "SEC_USER_AGENT",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    res = diagnostics.diagnose("US")
+    guide = res["setup_guide"]
+    assert len(guide) == 1
+    assert guide[0]["market"] == "US"
+    assert guide[0]["ready_without_key"]
+    envs = [item["env"] for item in guide[0]["recommended_optional"]]
+    assert envs == ["TAVILY_API_KEY", "SEC_USER_AGENT"]
+    assert all(item["configured"] is False for item in guide[0]["recommended_optional"])
+
+    monkeypatch.setenv("SEC_USER_AGENT", "stock-app user@example.com")
+    res_after = diagnostics.diagnose("US")
+    sec_item = next(
+        item for item in res_after["setup_guide"][0]["recommended_optional"] if item["env"] == "SEC_USER_AGENT"
+    )
+    assert sec_item["configured"] is True

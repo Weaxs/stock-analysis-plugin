@@ -49,6 +49,11 @@ const WATCH_REGION_NAMES: Record<WatchRegion, string> = { ...REGION_NAMES, fund:
 const TRADING = new Set(["morning", "afternoon", "intraday"]);
 const INTRADAY_RHYTHM = new Set(["morning", "lunch_break", "afternoon", "intraday"]);
 const PROMPT_MODES = new Set<PromptMode>(["full", "anomaly", "action"]);
+const EMPTY_PRESETS: ReadonlyArray<{ id: string; label: string; symbols: string[] }> = [
+  { id: "cn-core", label: "一键体验：A股核心", symbols: ["600519", "300750", "510300"] },
+  { id: "hk-us-tech", label: "港美科技", symbols: ["00700.HK", "AAPL", "NVDA"] },
+  { id: "broad-etf", label: "主要宽基", symbols: ["510300", "159915", "sh000001"] },
+];
 const escapeCssAttr = (value: string) =>
   typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(value) : value.replace(/["\\]/g, "\\$&");
 
@@ -96,6 +101,7 @@ const state = {
   filter: "all" as WatchRegion | "all" | string,
   groups: {} as Record<string, string>,
   alerts: {} as Record<string, PriceAlert>,
+  selected: new Set<string>(),
   expanded: null as string | null,
   prices: new Map<string, number | null>(),
   marketCache: new Map<Region, Snapshot["market"]>(),
@@ -485,13 +491,51 @@ function emptyRow(): HTMLTableRowElement {
   const row = el("tr");
   const cell = el("td", "empty");
   cell.colSpan = 8;
-  cell.append(el("strong", "", "还没有自选股"), el("p", "", "添加 600519、00700.HK 或 AAPL 这样的代码，价格和 30 日走势会在后台持续更新。"));
+  cell.append(el("strong", "", "还没有自选股"), el("p", "", "添加 600519、00700.HK 或 AAPL 这样的代码，或直接选一组常用标的快速体验。"));
   const button = el("button", "btn primary", "添加自选");
   button.type = "button";
   button.dataset.action = "open-add";
   cell.append(button);
+  const presets = el("div", "empty-presets");
+  for (const preset of EMPTY_PRESETS) {
+    const btn = el("button", "detail-btn", preset.label);
+    btn.type = "button";
+    btn.dataset.preset = preset.id;
+    presets.append(btn);
+  }
+  cell.append(presets);
   row.append(cell);
   return row;
+}
+
+function renderCompareBar() {
+  const bar = $("watch-compare");
+  const snap = state.snap;
+  if (!snap || state.selected.size < 2) {
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
+  const picked = snap.watchlist.filter(item => state.selected.has(item.symbol));
+  if (picked.length < 2) {
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
+  const names = picked.map(item => item.quote?.name || item.symbol).join(" / ");
+  const copyBtn = el("button", "detail-btn primary", `对比这 ${picked.length} 只`);
+  copyBtn.type = "button";
+  copyBtn.dataset.compareCopy = "1";
+  const clearBtn = el("button", "detail-btn", "清空");
+  clearBtn.type = "button";
+  clearBtn.dataset.compareClear = "1";
+  bar.replaceChildren(
+    el("span", "focus-label", "横向对比"),
+    el("span", "compare-names", names),
+    copyBtn,
+    clearBtn,
+  );
+  bar.hidden = false;
 }
 
 function amplitudePct(quote: Quote | null): number | null {
@@ -611,6 +655,12 @@ function renderDetailRow(item: WatchItem, digits: number, hitAlert: string | nul
 }
 
 function renderRows(flash: Map<string, Direction>) {
+  if (state.snap) {
+    const valid = new Set(state.snap.watchlist.map(item => item.symbol));
+    for (const sym of state.selected) {
+      if (!valid.has(sym)) state.selected.delete(sym);
+    }
+  }
   const items = state.snap ? visibleItems() : null;
   const alertsEnabled = !state.fromCache && !state.error;
   const sig = items === null ? "__loading__" : JSON.stringify({
@@ -619,6 +669,7 @@ function renderRows(flash: Map<string, Direction>) {
     filter: state.filter,
     groups: state.groups,
     alerts: state.alerts,
+    selected: [...state.selected],
     expanded: state.expanded,
     alertsEnabled,
     items,
@@ -629,6 +680,7 @@ function renderRows(flash: Map<string, Direction>) {
   body.replaceChildren();
   if (!state.snap) {
     $("watch-focus").hidden = true;
+    $("watch-compare").hidden = true;
     document.querySelector(".quotes")?.classList.remove("hide-amount");
     for (let i = 0; i < 3; i++) {
       const row = el("tr");
@@ -643,12 +695,14 @@ function renderRows(flash: Map<string, Direction>) {
   }
   if (!state.snap.watchlist.length) {
     $("watch-focus").hidden = true;
+    $("watch-compare").hidden = true;
     document.querySelector(".quotes")?.classList.remove("hide-amount");
     pruneSparkCache("watch:");
     body.append(emptyRow());
     return;
   }
   renderFocus(items!, alertsEnabled);
+  renderCompareBar();
   const hasAnyTurnover = items!.some(item => (!item.quote && item.quoteLoading) || (num(item.quote?.turnover) ?? 0) > 0);
   document.querySelector(".quotes")?.classList.toggle("hide-amount", !hasAnyTurnover);
   const detailColSpan = hasAnyTurnover ? 8 : 7;
@@ -722,6 +776,15 @@ function renderRows(flash: Map<string, Direction>) {
     analyze.setAttribute("aria-label", `复制 ${fullName} 分析提示词`);
     analyze.append(icon(["M4 15l4-4 3 3 5-7", "M13 7h3v3"], 13));
 
+    const isSelected = state.selected.has(item.symbol);
+    const selectBtn = el("button", `row-btn${isSelected ? " is-selected" : ""}`);
+    selectBtn.type = "button";
+    selectBtn.dataset.select = item.symbol;
+    selectBtn.setAttribute("aria-pressed", String(isSelected));
+    selectBtn.setAttribute("aria-label", `${isSelected ? "取消选择" : "选择"} ${fullName} 用于横向对比`);
+    selectBtn.title = isSelected ? "已选中（点击取消对比）" : "勾选用于多股横向对比";
+    selectBtn.append(icon(isSelected ? ["M4.5 10.5l3.5 3.5 7.5-8"] : ["M4.5 4.5h11v11h-11z"], 13));
+
     const expandBtn = el("button", `row-btn${isExpanded ? " is-set" : ""}`);
     expandBtn.type = "button";
     expandBtn.dataset.expand = item.symbol;
@@ -754,7 +817,7 @@ function renderRows(flash: Map<string, Direction>) {
     remove.setAttribute("aria-label", `从自选中删除 ${fullName}`);
     remove.title = "删除";
     remove.append(icon(["M5.5 5.5l9 9", "M14.5 5.5l-9 9"]));
-    actions.append(expandBtn, analyze, alertBtn, groupBtn, remove);
+    actions.append(selectBtn, expandBtn, analyze, alertBtn, groupBtn, remove);
 
     row.append(
       nameCell,
@@ -1245,7 +1308,48 @@ $("watch-focus").addEventListener("click", event => {
   toggleExpanded(sym, `#watch-focus button[data-focus="${escaped}"]`);
   document.querySelector<HTMLElement>(`tr.watch-row[data-symbol="${escaped}"]`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
 });
+$("watch-compare").addEventListener("click", event => {
+  if (closest(event, "button[data-compare-clear]")) {
+    state.selected.clear();
+    renderRows(new Map());
+    return;
+  }
+  if (closest(event, "button[data-compare-copy]")) {
+    const snap = state.snap;
+    if (!snap) return;
+    const picked = snap.watchlist.filter(item => state.selected.has(item.symbol));
+    if (picked.length < 2) return;
+    const desc = picked.map(item => {
+      const px = watchPrice(item);
+      const ccy = currencySymbol(item.region);
+      const digits = priceDigits(item.symbol, item.region, px, false);
+      const p30 = periodChange(item.trend);
+      const parts = [
+        px !== null ? `现价 ${fmtCurrencyPrice(px, ccy, digits)}` : "",
+        p30 !== null ? `30日 ${fmtPct(p30)}` : "",
+      ].filter(Boolean);
+      return `${item.quote?.name || item.symbol}（${item.symbol}${parts.length ? `，${parts.join("，")}` : ""}）`;
+    }).join("、");
+    const prompt = `请用 compare_stocks 横向对比这 ${picked.length} 只标的：${desc}。统一货币与统计口径，比较估值、成长、盈利能力与风险差异，给出各自适用场景。`;
+    copyPrompt(prompt, `已复制 ${picked.length} 只标的的横向对比提示词`);
+  }
+});
 $("rows").addEventListener("click", event => {
+  const presetBtn = closest<HTMLButtonElement>(event, "button[data-preset]");
+  if (presetBtn?.dataset.preset) {
+    const preset = EMPTY_PRESETS.find(p => p.id === presetBtn.dataset.preset);
+    if (preset) void changeWatchlist("add", preset.symbols);
+    return;
+  }
+  const selectBtn = closest<HTMLButtonElement>(event, "button[data-select]");
+  if (selectBtn?.dataset.select) {
+    const sym = selectBtn.dataset.select;
+    if (state.selected.has(sym)) state.selected.delete(sym);
+    else state.selected.add(sym);
+    renderRows(new Map());
+    document.querySelector<HTMLElement>(`#rows button[data-select="${escapeCssAttr(sym)}"]`)?.focus();
+    return;
+  }
   const expandBtn = closest<HTMLButtonElement>(event, "button[data-expand]");
   if (expandBtn?.dataset.expand) {
     const sym = expandBtn.dataset.expand;

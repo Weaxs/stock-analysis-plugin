@@ -442,4 +442,35 @@ assert.equal(byId("rhythm-action").textContent, "盘中异动速览", "CN lunch_
 const detailRow = byId("rows").children.find((node: unknown) => (node as { className?: string }).className === "detail-row") as { children?: Array<{ colSpan?: number }> } | undefined;
 assert.equal(detailRow?.children?.[0]?.colSpan, 7, "detail row colSpan matches 7 visible columns when turnover is hidden");
 
-console.log("dsh web: watchlist polling, fund NAV, advisor rows, search, groups, alerts, analyze, undo, UX polish and theme cleanup passed");
+// Multi-select compare bar appears when >= 2 rows are selected and copies a compare_stocks prompt.
+assert.equal(byId("watch-compare").hidden, true, "compare bar hidden before selection");
+for (const sym of ["018147", "TIAA001001"]) {
+  const selBtn = { dataset: { select: sym } };
+  for (const listener of byId("rows").listeners.get("click") ?? []) {
+    listener({ target: { closest: (sel: string) => (sel === "button[data-select]" ? selBtn : null) } });
+  }
+}
+assert.equal(byId("watch-compare").hidden, false, "compare bar visible when 2 items selected");
+copiedTexts.length = 0;
+const copyCompareBtn = { dataset: { compareCopy: "1" } };
+for (const listener of byId("watch-compare").listeners.get("click") ?? []) {
+  listener({ target: { closest: (sel: string) => (sel === "button[data-compare-copy]" ? copyCompareBtn : null) } });
+}
+await new Promise(resolve => setTimeout(resolve, 10));
+assert(copiedTexts.at(-1)?.includes("compare_stocks") && copiedTexts.at(-1)?.includes("018147") && copiedTexts.at(-1)?.includes("TIAA001001"), "compare bar copies compare_stocks prompt for selected items");
+
+const clearCompareBtn = { dataset: { compareClear: "1" } };
+for (const listener of byId("watch-compare").listeners.get("click") ?? []) {
+  listener({ target: { closest: (sel: string) => (sel === "button[data-compare-clear]" ? clearCompareBtn : null) } });
+}
+assert.equal(byId("watch-compare").hidden, true, "clearing selection hides compare bar");
+
+// Empty-state preset button adds preset symbols via /api/watchlist.
+const presetBtn = { dataset: { preset: "cn-core" } };
+for (const listener of byId("rows").listeners.get("click") ?? []) {
+  listener({ target: { closest: (sel: string) => (sel === "button[data-preset]" ? presetBtn : null) } });
+}
+await new Promise(resolve => setTimeout(resolve, 10));
+assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "510300"] }, "empty-state preset imports symbols");
+
+console.log("dsh web: watchlist polling, fund NAV, advisor rows, search, groups, alerts, analyze, undo, UX polish, compare and presets passed");

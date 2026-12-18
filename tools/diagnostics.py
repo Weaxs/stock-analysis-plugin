@@ -196,6 +196,50 @@ def _apply_probes(entries: list[dict]) -> None:
                 entry["probe_error"] = err
 
 
+_MARKET_READY_WITHOUT_KEY: dict[str, list[str]] = {
+    "A": ["实时行情", "K线与技术分析", "财报与巨潮公告", "资金流与大盘复盘"],
+    "HK": ["行情与K线", "HKEXnews公告", "基础财务与技术分析"],
+    "US": ["行情与K线（延迟）", "基础财务与技术分析", "行业ETF代理"],
+    "JP": ["行情与K线（延迟）", "基础技术分析"],
+    "KR": ["行情与K线（延迟）", "基础技术分析"],
+    "TW": ["行情与K线（延迟）", "基础技术分析"],
+}
+
+_MARKET_TOP_OPTIONAL: dict[str, list[tuple[str, str, str]]] = {
+    # (env_var, provider_or_service_name, unlocks)
+    "A": [("TUSHARE_TOKEN", "tushare", "A 股备用行情/K线与券商研报一致预期")],
+    "HK": [("LIXINGER_TOKEN", "lixinger", "港股财务与历史估值水位补充")],
+    "US": [("SEC_USER_AGENT", "sec_edgar", "免费填联系邮箱即可解锁 SEC 13F 机构持仓、Form 4 内部人交易与美股财报/DCF")],
+    "JP": [],
+    "KR": [],
+    "TW": [],
+}
+
+
+def _build_setup_guide(markets_to_report: list[str], all_providers: list[dict], all_services: list[dict]) -> list[dict]:
+    avail = {e["name"]: bool(e["available"]) for e in all_providers + all_services}
+    search_ready = any(s["category"] == "search" and s["available"] for s in all_services)
+    guide = []
+    for m in markets_to_report:
+        recs = [
+            {
+                "env": "TAVILY_API_KEY",
+                "configured": search_ready,
+                "unlocks": "新闻与综合情报搜索（也可用 BRAVE/SERPAPI/BOCHA/SEARXNG 任一替代）",
+            }
+        ]
+        for env, key_name, unlocks in _MARKET_TOP_OPTIONAL.get(m, []):
+            recs.append({"env": env, "configured": avail.get(key_name, False), "unlocks": unlocks})
+        guide.append(
+            {
+                "market": m,
+                "ready_without_key": _MARKET_READY_WITHOUT_KEY.get(m, []),
+                "recommended_optional": recs,
+            }
+        )
+    return guide
+
+
 def diagnose(market: str = "all", probe: bool = False) -> dict:
     market = (market or "all").upper()
     all_providers = [_check_provider(p) for p in PROVIDERS]
@@ -232,6 +276,7 @@ def diagnose(market: str = "all", probe: bool = False) -> dict:
             "sec_edgar_ready": any(s["name"] == "sec_edgar" and s["available"] for s in all_services),
             "sentiment_api_ready": any(s["name"] == "adanos_sentiment" and s["available"] for s in all_services),
         },
+        "setup_guide": _build_setup_guide(markets_to_report, all_providers, all_services),
     }
 
     for m in markets_to_report:

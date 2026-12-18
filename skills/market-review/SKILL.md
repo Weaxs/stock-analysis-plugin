@@ -76,3 +76,7 @@ gather 工具返回以下字段：
 完成标准：市场阶段、温度和次日策略均可追溯到返回数据，非 A 股报告不出现 A 股专属宽度或板块结论。
 
 数据不足时 temperature.score 和 strategy_stance 保持 null，temperature.level/signal 为 unknown。将 data_quality.limitations 保留在报告中；未知状态不能写成中性、均衡或有效仓位建议。
+
+## 历史信号复盘（可选）
+
+当用户进行收盘复盘且本机存在历史信号记录时，可按需调用 `evaluate_signals` 检查是否有到期未结算的分析信号；仅在存在新结算记录时附带一条简短的胜率与平均收益摘要（可配合 `get_signal_summary`），无记录或未到期时直接跳过，不干扰大盘复盘主流程。
