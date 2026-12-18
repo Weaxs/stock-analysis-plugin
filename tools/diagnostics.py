@@ -207,15 +207,24 @@ _MARKET_TOP_OPTIONAL: dict[str, list[tuple[str, str, str]]] = {
 }
 
 
+_KEYLESS_QUOTE_PROVIDERS = {"akshare", "efinance", "tencent", "sina", "tradingview", "yfinance"}
+_KEYLESS_KLINE_PROVIDERS = {"akshare", "efinance", "tencent", "sina", "baostock", "yfinance"}
+
+
 def _ready_without_key(market: str, avail: dict[str, bool]) -> list[str]:
     keyless_quote_ok = any(
-        market in markets and not env_vars and avail.get(name, False)
+        market in markets and not env_vars and name in _KEYLESS_QUOTE_PROVIDERS and avail.get(name, False)
+        for name, (_pkg, env_vars, markets, _note) in PROVIDERS.items()
+    )
+    keyless_kline_ok = any(
+        market in markets and not env_vars and name in _KEYLESS_KLINE_PROVIDERS and avail.get(name, False)
         for name, (_pkg, env_vars, markets, _note) in PROVIDERS.items()
     )
     items: list[str] = []
     if keyless_quote_ok:
-        items.append("实时行情" if market == "A" else ("行情与K线" if market == "HK" else "行情与K线（延迟）"))
-        items.append("K线与技术分析" if market == "A" else "基础技术分析")
+        items.append("实时行情" if market == "A" else ("行情" if market == "HK" else "行情（延迟）"))
+    if keyless_kline_ok:
+        items.append("K线与技术分析")
     if market == "A":
         if avail.get("akshare"):
             items.append("财报")
@@ -237,13 +246,12 @@ def _ready_without_key(market: str, avail: dict[str, bool]) -> list[str]:
 
 def _build_setup_guide(markets_to_report: list[str], all_providers: list[dict], all_services: list[dict]) -> list[dict]:
     avail = {e["name"]: bool(e["available"]) for e in all_providers + all_services}
-    search_ready = any(s["category"] == "search" and s["available"] for s in all_services)
     guide = []
     for m in markets_to_report:
         recs = [
             {
                 "env": "TAVILY_API_KEY",
-                "configured": search_ready,
+                "configured": avail.get("tavily", False),
                 "unlocks": "新闻与综合情报搜索（也可用 BRAVE/SERPAPI/BOCHA/SEARXNG 任一替代）",
             }
         ]

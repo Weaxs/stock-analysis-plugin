@@ -291,3 +291,23 @@ def test_setup_guide_reflects_missing_keyless_provider(monkeypatch):
     monkeypatch.setattr(diagnostics.importlib.util, "find_spec", no_yfinance)
     res = diagnostics.diagnose("JP")
     assert res["setup_guide"][0]["ready_without_key"] == []
+
+
+def test_setup_guide_separates_kline_only_baostock_and_tavily_status(monkeypatch):
+    real_find_spec = diagnostics.importlib.util.find_spec
+
+    def baostock_only(name, *args, **kwargs):
+        if name in ("requests", "akshare", "efinance"):
+            return None
+        if name == "baostock":
+            return object()
+        return real_find_spec(name, *args, **kwargs)
+
+    monkeypatch.setattr(diagnostics.importlib.util, "find_spec", baostock_only)
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.setenv("BRAVE_API_KEY", "fake-brave")
+    res = diagnostics.diagnose("A")
+    ready = res["setup_guide"][0]["ready_without_key"]
+    assert ready == ["K线与技术分析"]
+    tavily_rec = next(item for item in res["setup_guide"][0]["recommended_optional"] if item["env"] == "TAVILY_API_KEY")
+    assert tavily_rec["configured"] is False
