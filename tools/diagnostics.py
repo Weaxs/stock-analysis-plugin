@@ -198,7 +198,7 @@ def _apply_probes(entries: list[dict]) -> None:
 
 _MARKET_TOP_OPTIONAL: dict[str, list[tuple[str, str, str]]] = {
     # (env_var, provider_or_service_name, unlocks)
-    "A": [("TUSHARE_TOKEN", "tushare", "A 股备用行情/K线与券商研报一致预期")],
+    "A": [("TUSHARE_TOKEN", "tushare", "A 股备用行情/K线；券商研报一致预期需 Tushare report_rc 权限")],
     "HK": [("LIXINGER_TOKEN", "lixinger", "港股财务与历史估值水位补充")],
     "US": [("SEC_USER_AGENT", "sec_edgar", "免费填联系邮箱即可解锁 SEC 13F 机构持仓、Form 4 内部人交易与美股财报/DCF")],
     "JP": [],
@@ -207,8 +207,8 @@ _MARKET_TOP_OPTIONAL: dict[str, list[tuple[str, str, str]]] = {
 }
 
 
-_KEYLESS_QUOTE_PROVIDERS = {"akshare", "efinance", "tencent", "sina", "tradingview", "yfinance"}
-_KEYLESS_KLINE_PROVIDERS = {"akshare", "efinance", "tencent", "sina", "baostock", "yfinance"}
+_KEYLESS_QUOTE_PROVIDERS = {"akshare", "efinance", "tencent", "sina", "yfinance"}
+_KEYLESS_KLINE_PROVIDERS = {"akshare", "efinance", "tencent", "baostock", "yfinance"}
 
 
 def _ready_without_key(market: str, avail: dict[str, bool]) -> list[str]:
