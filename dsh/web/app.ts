@@ -511,6 +511,9 @@ function emptyRow(): HTMLTableRowElement {
 function renderCompareBar() {
   const bar = $("watch-compare");
   const snap = state.snap;
+  const active = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
+  const restoreCompare = active?.dataset?.compareCopy ? "button[data-compare-copy]"
+    : active?.dataset?.compareClear ? "button[data-compare-clear]" : null;
   if (!snap || state.selected.size < 2) {
     bar.hidden = true;
     bar.replaceChildren();
@@ -536,6 +539,7 @@ function renderCompareBar() {
     clearBtn,
   );
   bar.hidden = false;
+  if (restoreCompare) bar.querySelector<HTMLElement>(restoreCompare)?.focus();
 }
 
 function amplitudePct(quote: Quote | null): number | null {
@@ -1216,12 +1220,12 @@ async function changeWatchlist(op: "add" | "remove", symbols: string[], label?: 
   } catch (error) {
     removingRow?.classList.remove("is-removing");
     const reason = (error as Error).message;
-    if (op === "add") {
+    if (op === "add" && !$("add-form").hidden) {
       message.className = "add-message error";
       message.textContent = reason;
     } else {
       const notice = $("watch-error");
-      notice.textContent = `删除失败：${reason}`;
+      notice.textContent = `${op === "add" ? "添加失败" : "删除失败"}：${reason}`;
       notice.hidden = false;
       setTimeout(() => {
         notice.hidden = true;
@@ -1312,6 +1316,7 @@ $("watch-compare").addEventListener("click", event => {
   if (closest(event, "button[data-compare-clear]")) {
     state.selected.clear();
     renderRows(new Map());
+    $("add-toggle").focus();
     return;
   }
   if (closest(event, "button[data-compare-copy]")) {
@@ -1320,14 +1325,21 @@ $("watch-compare").addEventListener("click", event => {
     const picked = snap.watchlist.filter(item => state.selected.has(item.symbol));
     if (picked.length < 2) return;
     const desc = picked.map(item => {
-      const px = watchPrice(item);
+      const fresh = !state.fromCache && !item.quoteError && !item.quote?.stale;
+      const px = fresh ? watchPrice(item) : null;
       const ccy = currencySymbol(item.region);
       const digits = priceDigits(item.symbol, item.region, px, false);
-      const p30 = periodChange(item.trend);
-      const parts = [
-        px !== null ? `现价 ${fmtCurrencyPrice(px, ccy, digits)}` : "",
-        p30 !== null ? `30日 ${fmtPct(p30)}` : "",
-      ].filter(Boolean);
+      const p30 = fresh ? periodChange(item.trend) : null;
+      const parts: string[] = [];
+      if (px !== null) {
+        if (item.region === "fund") {
+          const navDate = item.quote?.nav_date ? `，净值日 ${item.quote.nav_date}` : "";
+          parts.push(`单位净值 ${fmtCurrencyPrice(px, ccy, digits)}${navDate}`);
+        } else {
+          parts.push(`现价 ${fmtCurrencyPrice(px, ccy, digits)}`);
+        }
+      }
+      if (p30 !== null) parts.push(`30日 ${fmtPct(p30)}`);
       return `${item.quote?.name || item.symbol}（${item.symbol}${parts.length ? `，${parts.join("，")}` : ""}）`;
     }).join("、");
     const prompt = `请用 compare_stocks 横向对比这 ${picked.length} 只标的：${desc}。统一货币与统计口径，比较估值、成长、盈利能力与风险差异，给出各自适用场景。`;

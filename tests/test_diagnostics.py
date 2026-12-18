@@ -278,3 +278,16 @@ def test_setup_guide_summarizes_market_keys_without_dumping_all_env_vars(monkeyp
         item for item in res_after["setup_guide"][0]["recommended_optional"] if item["env"] == "SEC_USER_AGENT"
     )
     assert sec_item["configured"] is True
+
+
+def test_setup_guide_reflects_missing_keyless_provider(monkeypatch):
+    real_find_spec = diagnostics.importlib.util.find_spec
+
+    def no_yfinance(name, *args, **kwargs):
+        if name == "yfinance":
+            return None
+        return real_find_spec(name, *args, **kwargs)
+
+    monkeypatch.setattr(diagnostics.importlib.util, "find_spec", no_yfinance)
+    res = diagnostics.diagnose("JP")
+    assert res["setup_guide"][0]["ready_without_key"] == []

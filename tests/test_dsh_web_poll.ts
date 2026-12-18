@@ -457,7 +457,22 @@ for (const listener of byId("watch-compare").listeners.get("click") ?? []) {
   listener({ target: { closest: (sel: string) => (sel === "button[data-compare-copy]" ? copyCompareBtn : null) } });
 }
 await new Promise(resolve => setTimeout(resolve, 10));
-assert(copiedTexts.at(-1)?.includes("compare_stocks") && copiedTexts.at(-1)?.includes("018147") && copiedTexts.at(-1)?.includes("TIAA001001"), "compare bar copies compare_stocks prompt for selected items");
+assert(
+  copiedTexts.at(-1)?.includes("compare_stocks")
+  && copiedTexts.at(-1)?.includes("单位净值 ¥1.7160，净值日 2026-11-18")
+  && copiedTexts.at(-1)?.includes("TIAA001001"),
+  "compare bar labels fund NAV with date instead of current trading price",
+);
+
+// Stale quotes omit retained prices in compare_stocks prompt.
+Object.assign(fundAndAdvisor[0].quote!, { stale: true });
+copiedTexts.length = 0;
+for (const listener of byId("watch-compare").listeners.get("click") ?? []) {
+  listener({ target: { closest: (sel: string) => (sel === "button[data-compare-copy]" ? copyCompareBtn : null) } });
+}
+await new Promise(resolve => setTimeout(resolve, 10));
+assert(!copiedTexts.at(-1)?.includes("1.7160"), "stale quote omits retained price in compare prompt");
+Object.assign(fundAndAdvisor[0].quote!, { stale: false });
 
 const clearCompareBtn = { dataset: { compareClear: "1" } };
 for (const listener of byId("watch-compare").listeners.get("click") ?? []) {

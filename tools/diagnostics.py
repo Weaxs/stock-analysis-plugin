@@ -196,15 +196,6 @@ def _apply_probes(entries: list[dict]) -> None:
                 entry["probe_error"] = err
 
 
-_MARKET_READY_WITHOUT_KEY: dict[str, list[str]] = {
-    "A": ["实时行情", "K线与技术分析", "财报与巨潮公告", "资金流与大盘复盘"],
-    "HK": ["行情与K线", "HKEXnews公告", "基础财务与技术分析"],
-    "US": ["行情与K线（延迟）", "基础财务与技术分析", "行业ETF代理"],
-    "JP": ["行情与K线（延迟）", "基础技术分析"],
-    "KR": ["行情与K线（延迟）", "基础技术分析"],
-    "TW": ["行情与K线（延迟）", "基础技术分析"],
-}
-
 _MARKET_TOP_OPTIONAL: dict[str, list[tuple[str, str, str]]] = {
     # (env_var, provider_or_service_name, unlocks)
     "A": [("TUSHARE_TOKEN", "tushare", "A 股备用行情/K线与券商研报一致预期")],
@@ -214,6 +205,30 @@ _MARKET_TOP_OPTIONAL: dict[str, list[tuple[str, str, str]]] = {
     "KR": [],
     "TW": [],
 }
+
+
+def _ready_without_key(market: str, avail: dict[str, bool]) -> list[str]:
+    keyless_quote_ok = any(
+        market in markets and not env_vars and avail.get(name, False)
+        for name, (_pkg, env_vars, markets, _note) in PROVIDERS.items()
+    )
+    items: list[str] = []
+    if keyless_quote_ok:
+        items.append("实时行情" if market == "A" else ("行情与K线" if market == "HK" else "行情与K线（延迟）"))
+        items.append("K线与技术分析" if market == "A" else "基础技术分析")
+    if market == "A":
+        if avail.get("akshare") or avail.get("efinance"):
+            items.append("财报与资金流/大盘复盘")
+        if avail.get("cninfo"):
+            items.append("巨潮公告")
+    elif market == "HK":
+        if avail.get("yfinance"):
+            items.append("基础财务")
+        if avail.get("hkexnews"):
+            items.append("HKEXnews公告")
+    elif market == "US" and avail.get("yfinance"):
+        items.append("基础财务与行业ETF代理")
+    return items
 
 
 def _build_setup_guide(markets_to_report: list[str], all_providers: list[dict], all_services: list[dict]) -> list[dict]:
@@ -233,7 +248,7 @@ def _build_setup_guide(markets_to_report: list[str], all_providers: list[dict], 
         guide.append(
             {
                 "market": m,
-                "ready_without_key": _MARKET_READY_WITHOUT_KEY.get(m, []),
+                "ready_without_key": _ready_without_key(m, avail),
                 "recommended_optional": recs,
             }
         )
