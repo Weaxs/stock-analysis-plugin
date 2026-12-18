@@ -293,7 +293,7 @@ def test_setup_guide_reflects_missing_keyless_provider(monkeypatch):
     assert res["setup_guide"][0]["ready_without_key"] == []
 
 
-def test_setup_guide_separates_kline_only_baostock_and_tavily_status(monkeypatch):
+def test_setup_guide_separates_kline_only_baostock(monkeypatch):
     real_find_spec = diagnostics.importlib.util.find_spec
 
     def baostock_only(name, *args, **kwargs):
@@ -304,10 +304,21 @@ def test_setup_guide_separates_kline_only_baostock_and_tavily_status(monkeypatch
         return real_find_spec(name, *args, **kwargs)
 
     monkeypatch.setattr(diagnostics.importlib.util, "find_spec", baostock_only)
+    res = diagnostics.diagnose("A")
+    assert res["setup_guide"][0]["ready_without_key"] == ["K线与技术分析"]
+
+
+def test_setup_guide_reports_tavily_status_independently_of_brave(monkeypatch):
     monkeypatch.delenv("TAVILY_API_KEY", raising=False)
     monkeypatch.setenv("BRAVE_API_KEY", "fake-brave")
     res = diagnostics.diagnose("A")
-    ready = res["setup_guide"][0]["ready_without_key"]
-    assert ready == ["K线与技术分析"]
+    brave = next(s for s in res["services"] if s["name"] == "brave")
+    assert brave["available"] is True
     tavily_rec = next(item for item in res["setup_guide"][0]["recommended_optional"] if item["env"] == "TAVILY_API_KEY")
     assert tavily_rec["configured"] is False
+
+
+def test_setup_guide_excludes_probe_failed_providers(monkeypatch):
+    monkeypatch.setattr(diagnostics, "_probe_url", lambda name, timeout=4.0: (False, None, "connection refused"))
+    res = diagnostics.diagnose("JP", probe=True)
+    assert res["setup_guide"][0]["ready_without_key"] == []

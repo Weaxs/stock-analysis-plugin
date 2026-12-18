@@ -245,7 +245,7 @@ def _ready_without_key(market: str, avail: dict[str, bool]) -> list[str]:
 
 
 def _build_setup_guide(markets_to_report: list[str], all_providers: list[dict], all_services: list[dict]) -> list[dict]:
-    avail = {e["name"]: bool(e["available"]) for e in all_providers + all_services}
+    avail = {e["name"]: bool(e["available"]) and e.get("reachable") is not False for e in all_providers + all_services}
     guide = []
     for m in markets_to_report:
         recs = [
