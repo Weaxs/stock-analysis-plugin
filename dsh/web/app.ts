@@ -1325,7 +1325,7 @@ $("watch-compare").addEventListener("click", event => {
     const picked = snap.watchlist.filter(item => state.selected.has(item.symbol));
     if (picked.length < 2) return;
     const desc = picked.map(item => {
-      const fresh = !state.fromCache && !item.quoteError && !item.quote?.stale;
+      const fresh = !state.fromCache && !state.error && !item.quoteError && !item.quote?.stale;
       const px = fresh ? watchPrice(item) : null;
       const ccy = currencySymbol(item.region);
       const digits = priceDigits(item.symbol, item.region, px, false);

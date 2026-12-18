@@ -479,6 +479,35 @@ assert(
 assert(!copiedTexts[0].includes("1.7160"), "stale quote omits retained price in compare prompt");
 Object.assign(fundAndAdvisor[0].quote!, { stale: false });
 
+// Whole-snapshot refresh failure also omits retained prices and 30d change in compare prompt.
+const origTrend = fundAndAdvisor[0].trend;
+fundAndAdvisor[0].trend = [{ date: "2026-11-17", close: 1.6 }, { date: "2026-11-18", close: 1.716 }];
+for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
+await new Promise(resolve => setTimeout(resolve, 10));
+copiedTexts.length = 0;
+for (const listener of byId("watch-compare").listeners.get("click") ?? []) {
+  listener({ target: { closest: (sel: string) => (sel === "button[data-compare-copy]" ? copyCompareBtn : null) } });
+}
+await new Promise(resolve => setTimeout(resolve, 10));
+assert(copiedTexts[0]?.includes("1.7160") && copiedTexts[0]?.includes("30日"), "fresh snapshot includes price and 30d change");
+
+snapshotFailed = true;
+for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
+await new Promise(resolve => setTimeout(resolve, 10));
+copiedTexts.length = 0;
+for (const listener of byId("watch-compare").listeners.get("click") ?? []) {
+  listener({ target: { closest: (sel: string) => (sel === "button[data-compare-copy]" ? copyCompareBtn : null) } });
+}
+await new Promise(resolve => setTimeout(resolve, 10));
+assert.equal(copiedTexts.length, 1, "failed refresh still copies compare_stocks prompt");
+assert(
+  copiedTexts[0].includes("compare_stocks") && copiedTexts[0].includes("018147") && copiedTexts[0].includes("TIAA001001"),
+  "failed refresh compare prompt preserves both selected symbols",
+);
+assert(!copiedTexts[0].includes("1.7160") && !copiedTexts[0].includes("30日"), "failed refresh omits retained price and 30d change");
+snapshotFailed = false;
+fundAndAdvisor[0].trend = origTrend;
+
 const clearCompareBtn = { dataset: { compareClear: "1" } };
 for (const listener of byId("watch-compare").listeners.get("click") ?? []) {
   listener({ target: { closest: (sel: string) => (sel === "button[data-compare-clear]" ? clearCompareBtn : null) } });
