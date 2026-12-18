@@ -218,9 +218,11 @@ def _ready_without_key(market: str, avail: dict[str, bool]) -> list[str]:
         items.append("K线与技术分析" if market == "A" else "基础技术分析")
     if market == "A":
         if avail.get("akshare"):
-            items.append("财报与大盘复盘")
+            items.append("财报")
         if avail.get("akshare") or avail.get("efinance"):
             items.append("资金流")
+        if keyless_quote_ok:
+            items.append("大盘复盘")
         if avail.get("cninfo"):
             items.append("巨潮公告")
     elif market == "HK":
