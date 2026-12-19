@@ -19,6 +19,11 @@ try {
     items: [{ symbol: "AAPL", kind: "risk", summary: "回款放缓", source: "测试季报", asOf: "2025-01-01T00:00:00Z" }],
   }));
   execFileSync("dsh", ["plugin", "--profile", "web", "add", tarball], { cwd: home, env, stdio: "inherit" });
+  // Linux runners may lack xdg-user-dir or return HOME, both rejected by dsh.
+  // Keep the actual default workspace inside this disposable test profile on all platforms.
+  writeFileSync(join(home, "profiles/web/cordis.patch.yml"), JSON.stringify([
+    { id: "workspace-controller", config: { documentsDirectory: join(home, "Documents") } },
+  ]));
   const tools = join(home, "profiles/web/node_modules/@weaxs/dsh-stock-analysis/tools");
   for (const script of ["stock_data.py", "trading_calendar.py", "name_resolver.py"]) {
     const target = join(tools, script);

@@ -23,6 +23,7 @@ interface ThemeContext {
 
 interface ClientContext {
   get(name: "pluginNavigation"): { openBundle?(packageName: string): void } | undefined;
+  get(name: "workspaces"): { list: { getSnapshot(): { items: unknown[]; phase: string } } } | undefined;
   get(name: "uiWorkspace"): { startSession?(id: undefined, options: { prompt: string; whenDraftExists: "append" }): void } | undefined;
   inject(deps: ["uiWorkspace"], callback: () => void): void;
   inject(deps: ["theme"], callback: (ctx: ThemeContext) => void): void;
@@ -108,8 +109,12 @@ window.__ModuleLoader__.load({
           const ui = workspace();
           if (ui?.startSession) {
             try {
-              ui.startSession(undefined, { prompt: event.data.prompt, whenDraftExists: "append" });
-              return;
+              // startSession returns void and drops a prompt when no target workspace exists.
+              const snapshot = ctx.get("workspaces")?.list.getSnapshot();
+              if (snapshot?.phase === "ready" && snapshot.items.length) {
+                ui.startSession(undefined, { prompt: event.data.prompt, whenDraftExists: "append" });
+                return;
+              }
             } catch { /* Keep the request accessible if navigation is unavailable. */ }
           }
           (event.source as Window).postMessage({ type: "stock-analysis:copy", prompt: event.data.prompt }, location.origin);
