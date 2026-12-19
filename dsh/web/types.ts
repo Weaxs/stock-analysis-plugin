@@ -84,6 +84,7 @@ export interface Sector {
 }
 
 export interface WatchDigest {
+  expiresAt?: string;
   items: Array<{ symbol: string; kind: "invalidated" | "risk" | "event"; summary: string; source: string; asOf: string }>;
   warning?: string;
 }

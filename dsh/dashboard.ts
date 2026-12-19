@@ -290,7 +290,7 @@ function readDigest(file: string, symbols: string[]): import("./web/types.js").W
     if (!dated(expiresAt) || !Array.isArray(items)) throw new Error();
     if (Date.parse(expiresAt) <= Date.now()) return { items: [], warning: "跟踪摘要已过期，请重新复核" };
     const watched = new Map(symbols.map(s => [dashboardQuoteSymbol(s), s]));
-    return { items: items.flatMap(({ symbol, kind, summary, source, asOf }) => {
+    return { expiresAt, items: items.flatMap(({ symbol, kind, summary, source, asOf }) => {
       if (![symbol, summary, source].every(s => typeof s === "string" && s.trim()) ||
           !["invalidated", "risk", "event"].includes(kind) || !dated(asOf) || Date.parse(asOf) > Date.now()) throw new Error();
       const saved = watched.get(dashboardQuoteSymbol(normalizeSymbol(symbol)));

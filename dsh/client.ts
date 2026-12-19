@@ -23,6 +23,7 @@ interface ThemeContext {
 
 interface ClientContext {
   get(name: "pluginNavigation"): { openBundle?(packageName: string): void } | undefined;
+  get(name: "sessions"): { list: { getSnapshot(): { phase: string } } } | undefined;
   get(name: "workspaces"): { list: { getSnapshot(): { items: unknown[]; phase: string } } } | undefined;
   get(name: "uiWorkspace"): { startSession?(id: undefined, options: { prompt: string; whenDraftExists: "append" }): void } | undefined;
   inject(deps: ["uiWorkspace"], callback: () => void): void;
@@ -111,7 +112,7 @@ window.__ModuleLoader__.load({
             try {
               // startSession returns void and drops a prompt when no target workspace exists.
               const snapshot = ctx.get("workspaces")?.list.getSnapshot();
-              if (snapshot?.phase === "ready" && snapshot.items.length) {
+              if (snapshot?.phase === "ready" && snapshot.items.length && ctx.get("sessions")?.list.getSnapshot().phase === "ready") {
                 ui.startSession(undefined, { prompt: event.data.prompt, whenDraftExists: "append" });
                 return;
               }

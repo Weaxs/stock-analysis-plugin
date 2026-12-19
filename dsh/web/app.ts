@@ -112,6 +112,7 @@ const state = {
   prices: new Map<string, number | null>(),
   marketCache: new Map<Region, Snapshot["market"]>(),
   sectionSigs: { ribbon: "", pulse: "", filters: "", rows: "", market: "" },
+  digestTimer: undefined as ReturnType<typeof setTimeout> | undefined,
   pollTimer: undefined as ReturnType<typeof setTimeout> | undefined,
   undoTimer: undefined as ReturnType<typeof setTimeout> | undefined,
   toastTimer: undefined as ReturnType<typeof setTimeout> | undefined,
@@ -1068,6 +1069,20 @@ function render(flash = new Map<string, Direction>()) {
   clearDetachedSparkTip();
 }
 
+function checkDigestExpiry() {
+  clearTimeout(state.digestTimer);
+  const snap = state.snap;
+  if (!snap?.digest?.expiresAt) return;
+  const remaining = Date.parse(snap.digest.expiresAt) - Date.now();
+  if (remaining > 0) {
+    state.digestTimer = setTimeout(checkDigestExpiry, Math.min(remaining, 2_147_483_647));
+    return;
+  }
+  snap.digest = { items: [], warning: "跟踪摘要已过期，请重新复核" };
+  renderStatus();
+  renderRows(new Map());
+}
+
 function applySnapshot(snap: Snapshot, fromCache = false) {
   if (snap.market?.region) state.marketCache.set(snap.market.region, snap.market);
   const flash = new Map<string, Direction>();
@@ -1081,6 +1096,7 @@ function applySnapshot(snap: Snapshot, fromCache = false) {
   state.prices = new Map(snap.watchlist.map(item => [item.symbol, watchPrice(item)]));
   state.snap = snap;
   state.fromCache = fromCache;
+  checkDigestExpiry();
   render(flash);
 }
 
@@ -1116,6 +1132,7 @@ async function poll(): Promise<void> {
       const signature = JSON.stringify({ ...snap, fetchedAt: null, pending: null });
       if (signature === state.signature && !state.fromCache) {
         state.snap = snap;
+        checkDigestExpiry();
         renderStatus();
       } else {
         state.signature = signature;
@@ -1542,7 +1559,10 @@ $("update").addEventListener("click", event => {
 });
 
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") void poll();
+  if (document.visibilityState === "visible") {
+    checkDigestExpiry();
+    void poll();
+  }
   else clearTimeout(state.pollTimer);
 });
 

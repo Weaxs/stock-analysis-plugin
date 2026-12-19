@@ -359,6 +359,7 @@ try {
     assert.equal(out.headers()["cache-control"], "no-store");
     const snap = out.json();
     assert.deepEqual(snap.watchlist.map((item: { symbol: string; region: string }) => [item.symbol, item.region]), [["600519", "cn"], ["AAPL", "us"], ["00700.HK", "hk"]]);
+    assert.equal(snap.digest.expiresAt, "2099-01-02T00:00:00Z");
     assert.deepEqual(snap.digest.items, [event, { ...event, symbol: "600519" }, { ...event, symbol: "00700.HK" }]);
     writeFileSync(digestFile, JSON.stringify({ expiresAt: "2000-01-02T00:00:00Z", items: [event] }));
     const expired = (await call(handler, get("/stock-analysis/api/snapshot?region=hk"))).json();

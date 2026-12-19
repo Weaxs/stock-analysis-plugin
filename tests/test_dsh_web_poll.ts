@@ -153,7 +153,10 @@ async function fetch(path: string, options: { method?: string; body?: string } =
 
 const timers = new Map<number, unknown>();
 let nextTimer = 1;
+let fakeNow: number | undefined;
+let expiryTimer: (() => void) | undefined;
 const sandbox = {
+  Date: class extends Date { static now() { return fakeNow ?? Date.now(); } },
   document,
   window,
   navigator: navigatorMock,
@@ -167,7 +170,12 @@ const sandbox = {
   URLSearchParams,
   Intl,
   console,
-  setTimeout: (fn: unknown) => { const id = nextTimer++; timers.set(id, fn); return id; },
+  setTimeout: (fn: () => void, delay: number) => {
+    if (delay === 60000) expiryTimer = fn;
+    const id = nextTimer++;
+    timers.set(id, fn);
+    return id;
+  },
   clearTimeout: (id: number) => { timers.delete(id); },
 };
 const result = await build({
@@ -525,10 +533,19 @@ for (const listener of byId("watch-compare").listeners.get("click") ?? []) {
 }
 assert.equal(byId("watch-compare").hidden, true, "clearing selection hides compare bar");
 
-digest = { items: [{ symbol: "TIAA001001", kind: "invalidated", summary: "回款条件未达标", source: "季报", asOf: "2026-10-30T01:00:00Z" }] };
+fakeNow = Date.now();
+digest = { expiresAt: new Date(fakeNow + 60000).toISOString(), items: [{ symbol: "TIAA001001", kind: "invalidated", summary: "回款条件未达标", source: "季报", asOf: "2026-10-30T01:00:00Z" }] };
 await refresh();
 const focusText = JSON.stringify(byId("watch-focus").children);
 assert(focusText.includes("逻辑失效") && focusText.indexOf("回款条件未达标") < focusText.indexOf("触达"));
+fakeNow += 61000;
+assert(expiryTimer);
+expiryTimer();
+assert(!JSON.stringify(byId("watch-focus").children).includes("回款条件未达标"));
+assert.match(byId("digest-status").textContent, /过期/);
+await refresh();
+assert.match(byId("digest-status").textContent, /过期/, "late snapshot cannot revive an expired digest");
+fakeNow = undefined;
 for (const listener of windowListeners.get("message") ?? []) {
   listener({ origin: "http://dashboard.local", source: window, data: { type: "stock-analysis:theme", scheme: "dark", draft: true } });
 }

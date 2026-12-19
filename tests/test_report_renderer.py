@@ -366,7 +366,7 @@ def test_stock_summary_distinguishes_evidence_change_and_unknowns(template):
         [sys.executable, str(RENDERER_SCRIPT), "stock", "--template", template, "--final"],
         input=json.dumps(report),
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=False,
     )
     assert proc.returncode == 0, proc.stderr

@@ -51,7 +51,7 @@ allowBuilds:
 
 「今天看什么？」带入全部自选和本地价格阈值。各市场的盘前、盘中、复盘和休市入口只带入对应市场的标的。点击分析会通过宿主 `uiWorkspace.startSession` 打开会话，追加问题并保留已有草稿，不会自动发送。独立页面或缺少该能力的宿主回退到复制。
 
-默认首页按行情显示触价和异动。要在首页展示已核实的跟踪结果，可由宿主运行 [watchlist-digest](../skills/watchlist-digest/SKILL.md)，将公开摘要写入独立 JSON 文件，并在启动 dsh 时用 `STOCK_WATCHLIST_DIGEST_FILE` 指向它。摘要使用带时区的证据时间和失效时间，格式示例如下（虚构数据）。
+默认首页按行情显示触价和异动。要在首页展示已核实的跟踪结果，可由宿主运行 [watchlist-digest](../skills/watchlist-digest/SKILL.md)，将公开摘要写入独立 JSON 文件，并在启动 dsh 时用 `STOCK_WATCHLIST_DIGEST_FILE` 指向它。宿主发布时与基线提交共用锁，锁内校验版本并原子替换，避免较早的任务覆盖新摘要。摘要使用带时区的证据时间和失效时间，格式示例如下（虚构数据）。
 
 ```json
 {"expiresAt":"2026-12-19T18:00:00+08:00","items":[{"symbol":"600519","kind":"risk","summary":"回款放缓，需要复查应收账款","source":"三季度报告","asOf":"2026-10-30T18:00:00+08:00"}]}
