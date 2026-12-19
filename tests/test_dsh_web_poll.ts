@@ -405,11 +405,12 @@ assert(!copiedTexts.at(-1)?.includes("我目前空仓观察"), "copied prompt do
 assert.equal(byId("rhythm-action").hidden, true, "rhythm action stays hidden until a market phase is known");
 
 // Mixed closed + unknown watched regions must not fall back to global closed rhythm.
-fundAndAdvisor.push({
+const apple = {
   symbol: "AAPL", region: "us",
   quote: { name: "Apple", price: 200, change_pct: 0.5 },
   trend: null,
-} as unknown as (typeof fundAndAdvisor)[number]);
+} as unknown as (typeof fundAndAdvisor)[number];
+fundAndAdvisor.push(apple);
 currentPhases = { cn: { phase: "closed" } };
 for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
 await new Promise(resolve => setTimeout(resolve, 10));
@@ -442,4 +443,88 @@ assert.equal(byId("rhythm-action").textContent, "盘中异动速览", "CN lunch_
 const detailRow = byId("rows").children.find((node: unknown) => (node as { className?: string }).className === "detail-row") as { children?: Array<{ colSpan?: number }> } | undefined;
 assert.equal(detailRow?.children?.[0]?.colSpan, 7, "detail row colSpan matches 7 visible columns when turnover is hidden");
 
-console.log("dsh web: watchlist polling, fund NAV, advisor rows, search, groups, alerts, analyze, undo, UX polish and theme cleanup passed");
+// Multi-select compare bar appears when >= 2 rows are selected and copies a compare_stocks prompt.
+assert.equal(byId("watch-compare").hidden, true, "compare bar hidden before selection");
+for (const sym of ["018147", "TIAA001001"]) {
+  const selBtn = { dataset: { select: sym } };
+  for (const listener of byId("rows").listeners.get("click") ?? []) {
+    listener({ target: { closest: (sel: string) => (sel === "button[data-select]" ? selBtn : null) } });
+  }
+}
+assert.equal(byId("watch-compare").hidden, false, "compare bar visible when 2 items selected");
+copiedTexts.length = 0;
+const copyCompareBtn = { dataset: { compareCopy: "1" } };
+async function copyComparison() {
+  for (const listener of byId("watch-compare").listeners.get("click") ?? []) {
+    listener({ target: { closest: (sel: string) => (sel === "button[data-compare-copy]" ? copyCompareBtn : null) } });
+  }
+  await new Promise(resolve => setTimeout(resolve, 10));
+}
+await copyComparison();
+assert(
+  copiedTexts.at(-1)?.includes("compare_stocks")
+  && copiedTexts.at(-1)?.includes("单位净值 ¥1.7160，净值日 2026-11-18")
+  && copiedTexts.at(-1)?.includes("TIAA001001"),
+  "compare bar labels fund NAV with date instead of current trading price",
+);
+
+// Stale quotes omit retained prices in compare_stocks prompt.
+Object.assign(fundAndAdvisor[0].quote!, { stale: true });
+copiedTexts.length = 0;
+await copyComparison();
+assert.equal(copiedTexts.length, 1, "stale quote still copies compare_stocks prompt");
+assert(
+  copiedTexts[0].includes("compare_stocks") && copiedTexts[0].includes("018147") && copiedTexts[0].includes("TIAA001001"),
+  "stale compare prompt includes tool name and both selected symbols",
+);
+assert(!copiedTexts[0].includes("1.7160"), "stale quote omits retained price in compare prompt");
+Object.assign(fundAndAdvisor[0].quote!, { stale: false });
+
+// Whole-snapshot refresh failure also omits retained prices and change in compare prompt.
+const origTrend = fundAndAdvisor[0].trend;
+fundAndAdvisor[0].trend = [{ date: "2026-11-17", close: 1.6 }, { date: "2026-11-18", close: 1.716 }];
+for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
+await new Promise(resolve => setTimeout(resolve, 10));
+copiedTexts.length = 0;
+await copyComparison();
+assert(copiedTexts[0]?.includes("1.7160") && copiedTexts[0]?.includes("2026-11-17 至 2026-11-18 +7.25%"), "short history uses actual dates");
+
+snapshotFailed = true;
+for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
+await new Promise(resolve => setTimeout(resolve, 10));
+copiedTexts.length = 0;
+await copyComparison();
+assert.equal(copiedTexts.length, 1, "failed refresh still copies compare_stocks prompt");
+assert(
+  copiedTexts[0].includes("compare_stocks") && copiedTexts[0].includes("018147") && copiedTexts[0].includes("TIAA001001"),
+  "failed refresh compare prompt preserves both selected symbols",
+);
+assert(!copiedTexts[0].includes("1.7160") && !copiedTexts[0].includes("7.25%"), "failed refresh omits retained price and change");
+snapshotFailed = false;
+Object.assign(apple, { trend: fundAndAdvisor[0].trend, trendError: "refresh failed" });
+fundAndAdvisor[0].trend = origTrend;
+fundAndAdvisor.push(apple);
+for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
+await new Promise(resolve => setTimeout(resolve, 10));
+for (const listener of byId("rows").listeners.get("click") ?? []) {
+  listener({ target: { closest: (sel: string) => sel === "button[data-select]" ? { dataset: { select: "AAPL" } } : null } });
+}
+await copyComparison();
+assert(copiedTexts.at(-1)?.includes("200.00") && !copiedTexts.at(-1)?.includes("7.25%"), "failed trend omits old change but keeps fresh price");
+fundAndAdvisor.pop();
+
+const clearCompareBtn = { dataset: { compareClear: "1" } };
+for (const listener of byId("watch-compare").listeners.get("click") ?? []) {
+  listener({ target: { closest: (sel: string) => (sel === "button[data-compare-clear]" ? clearCompareBtn : null) } });
+}
+assert.equal(byId("watch-compare").hidden, true, "clearing selection hides compare bar");
+
+// Empty-state preset button adds preset symbols via /api/watchlist.
+const presetBtn = { dataset: { preset: "cn-core" } };
+for (const listener of byId("rows").listeners.get("click") ?? []) {
+  listener({ target: { closest: (sel: string) => (sel === "button[data-preset]" ? presetBtn : null) } });
+}
+await new Promise(resolve => setTimeout(resolve, 10));
+assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "510300"] }, "empty-state preset imports symbols");
+
+console.log("dsh web: watchlist polling, fund NAV, advisor rows, search, groups, alerts, analyze, undo, UX polish, compare and presets passed");

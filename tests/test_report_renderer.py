@@ -321,6 +321,7 @@ def test_stock_report_ux_collapses_evidence_and_omits_empty_battle_plan():
     assert "<details>" in full
     assert "查看本次引用的 1 条原始数据来源与时间" in full
     assert "1430.0" in full
+    assert "延伸追问" in full
 
     brief = report_renderer.render("stock", "brief", report)["content"]
     assert "评分 68" not in brief

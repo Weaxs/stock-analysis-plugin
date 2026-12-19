@@ -207,6 +207,7 @@ class TestDiagnose:
         )
         assert proc.returncode == 0, proc.stderr
         payload = json.loads(proc.stdout)
+        assert payload["setup_guide"][0]["market"] == "US"
         sec = next(s for s in payload["services"] if s["name"] == "sec_edgar")
         assert sec["available"] is False
         assert "requests" in (sec["reason"] or "")
@@ -251,3 +252,84 @@ def test_fiscal_service_shows_key_readiness_without_claiming_access(monkeypatch)
     assert service["available"] and service["reachable"] is None
     assert "subscription" in service["note"].lower()
     assert "private-fixture-key" not in str(service)
+
+
+def test_setup_guide_summarizes_market_keys_without_dumping_all_env_vars(monkeypatch):
+    for key in (
+        "TAVILY_API_KEY",
+        "BRAVE_API_KEY",
+        "SERPAPI_KEY",
+        "BOCHA_API_KEY",
+        "SEARXNG_BASE_URLS",
+        "SEC_USER_AGENT",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    res = diagnostics.diagnose("US")
+    guide = res["setup_guide"]
+    assert len(guide) == 1
+    assert guide[0]["market"] == "US"
+    assert guide[0]["keyless_providers_ready"]
+    envs = [item["env"] for item in guide[0]["recommended_optional"]]
+    assert envs == ["TAVILY_API_KEY", "SEC_USER_AGENT"]
+    assert all(item["configured"] is False for item in guide[0]["recommended_optional"])
+
+    monkeypatch.setenv("SEC_USER_AGENT", "stock-app user@example.com")
+    res_after = diagnostics.diagnose("US")
+    sec_item = next(
+        item for item in res_after["setup_guide"][0]["recommended_optional"] if item["env"] == "SEC_USER_AGENT"
+    )
+    assert sec_item["configured"] is True
+
+
+def test_setup_guide_reflects_missing_keyless_provider(monkeypatch):
+    real_find_spec = diagnostics.importlib.util.find_spec
+
+    def no_yfinance(name, *args, **kwargs):
+        if name == "yfinance":
+            return None
+        return real_find_spec(name, *args, **kwargs)
+
+    monkeypatch.setattr(diagnostics.importlib.util, "find_spec", no_yfinance)
+    res = diagnostics.diagnose("JP")
+    assert res["setup_guide"][0]["keyless_providers_ready"] == []
+
+
+def test_setup_guide_lists_only_available_keyless_providers(monkeypatch):
+    real_find_spec = diagnostics.importlib.util.find_spec
+
+    def baostock_only(name, *args, **kwargs):
+        if name in ("requests", "akshare", "efinance"):
+            return None
+        if name == "baostock":
+            return object()
+        return real_find_spec(name, *args, **kwargs)
+
+    monkeypatch.setattr(diagnostics.importlib.util, "find_spec", baostock_only)
+    res = diagnostics.diagnose("A")
+    assert res["setup_guide"][0]["keyless_providers_ready"] == ["baostock"]
+
+
+def test_setup_guide_reports_tavily_status_independently_of_brave(monkeypatch):
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.setenv("BRAVE_API_KEY", "fake-brave")
+    res = diagnostics.diagnose("A")
+    brave = next(s for s in res["services"] if s["name"] == "brave")
+    assert brave["available"] is True
+    tavily_rec = next(item for item in res["setup_guide"][0]["recommended_optional"] if item["env"] == "TAVILY_API_KEY")
+    assert tavily_rec["configured"] is False
+
+
+def test_setup_guide_excludes_probe_failed_providers(monkeypatch):
+    monkeypatch.setattr(diagnostics, "_probe_url", lambda name, timeout=4.0: (False, None, "connection refused"))
+    res = diagnostics.diagnose("JP", probe=True)
+    assert res["setup_guide"][0]["keyless_providers_ready"] == []
+
+
+def test_setup_guide_preserves_valid_configuration_on_probe_failure(monkeypatch):
+    monkeypatch.setenv("SEC_USER_AGENT", "stock-app user@example.com")
+    monkeypatch.setattr(diagnostics, "_probe_url", lambda name, timeout=4.0: (False, None, "connection refused"))
+    res = diagnostics.diagnose("US", probe=True)
+    sec = next(item for item in res["services"] if item["name"] == "sec_edgar")
+    assert sec["reachable"] is False
+    keys = res["setup_guide"][0]["recommended_optional"]
+    assert next(item for item in keys if item["env"] == "SEC_USER_AGENT")["configured"] is True

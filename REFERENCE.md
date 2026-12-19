@@ -31,10 +31,19 @@
 
 ## 可选配置
 
-不配置任何环境变量也能使用。按需配置下列变量，可以增加备用数据源，或启用搜索、舆情和 SEC 数据。
+不配置任何环境变量也能查基础行情、K 线、技术分析、A 股财报与巨潮/港交所公告。如果你不想看下面全部变量，按需只配最常用的 1–2 个即可：
+
+| 如果你想解锁 | 只需配这 1 个 | 说明 |
+| --- | --- | --- |
+| 新闻与综合情报搜索 | `TAVILY_API_KEY` | 有免费额度（也可用 `BRAVE_API_KEY` / `BOCHA_API_KEY` / 自建 `SEARXNG_BASE_URLS` 替代） |
+| 美股 13F 机构持仓 / Form 4 内部人 / SEC 财报 | `SEC_USER_AGENT` | 无需注册，按 `AppName email@example.com` 填真实联系邮箱即可 |
+| A 股备用行情/K线与券商研报预期 | `TUSHARE_TOKEN` | 券商一致预期需 `report_rc` 权限 |
+| A 股/港股历史估值水位与理杏仁财务 | `LIXINGER_TOKEN` | 仅用于理杏仁估值与财务补充，不提供一致预期 |
+
+随时可以让助手调用 `diagnose_data_sources` 查看你关注的市场当前已就绪能力与缺失项。
 
 <details>
-<summary>环境变量列表</summary>
+<summary>完整环境变量列表（全部可选）</summary>
 
 **数据源（可选，配置后自动加入 Failover 链）：**
 

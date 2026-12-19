@@ -196,6 +196,53 @@ def _apply_probes(entries: list[dict]) -> None:
                 entry["probe_error"] = err
 
 
+_MARKET_TOP_OPTIONAL: dict[str, list[tuple[str, str, str]]] = {
+    # (env_var, provider_or_service_name, unlocks)
+    "A": [("TUSHARE_TOKEN", "tushare", "A 股备用行情/K线；券商研报一致预期需 Tushare report_rc 权限")],
+    "HK": [("LIXINGER_TOKEN", "lixinger", "港股财务与历史估值水位补充")],
+    "US": [("SEC_USER_AGENT", "sec_edgar", "免费填联系邮箱即可解锁 SEC 13F 机构持仓、Form 4 内部人交易与美股财报/DCF")],
+    "JP": [],
+    "KR": [],
+    "TW": [],
+}
+
+
+_MARKET_KEYLESS_SERVICES: dict[str, tuple[str, ...]] = {
+    "A": ("cninfo",),
+    "HK": ("hkexnews",),
+}
+
+
+def _build_setup_guide(markets_to_report: list[str], all_providers: list[dict], all_services: list[dict]) -> list[dict]:
+    entries = all_providers + all_services
+    configured = {e["name"] for e in entries if e["available"]}
+    ready = {e["name"] for e in entries if e["available"] and e.get("reachable") is not False}
+    guide = []
+    for m in markets_to_report:
+        keyless_ready = [
+            name
+            for name, (_pkg, env_vars, markets, _note) in PROVIDERS.items()
+            if m in markets and not env_vars and name in ready
+        ] + [svc for svc in _MARKET_KEYLESS_SERVICES.get(m, ()) if svc in ready]
+        recs = [
+            {
+                "env": "TAVILY_API_KEY",
+                "configured": "tavily" in configured,
+                "unlocks": "新闻与综合情报搜索（也可用 BRAVE/SERPAPI/BOCHA/SEARXNG 任一替代）",
+            }
+        ]
+        for env, key_name, unlocks in _MARKET_TOP_OPTIONAL.get(m, []):
+            recs.append({"env": env, "configured": key_name in configured, "unlocks": unlocks})
+        guide.append(
+            {
+                "market": m,
+                "keyless_providers_ready": keyless_ready,
+                "recommended_optional": recs,
+            }
+        )
+    return guide
+
+
 def diagnose(market: str = "all", probe: bool = False) -> dict:
     market = (market or "all").upper()
     all_providers = [_check_provider(p) for p in PROVIDERS]
@@ -232,6 +279,7 @@ def diagnose(market: str = "all", probe: bool = False) -> dict:
             "sec_edgar_ready": any(s["name"] == "sec_edgar" and s["available"] for s in all_services),
             "sentiment_api_ready": any(s["name"] == "adanos_sentiment" and s["available"] for s in all_services),
         },
+        "setup_guide": _build_setup_guide(markets_to_report, all_providers, all_services),
     }
 
     for m in markets_to_report:
