@@ -4,6 +4,7 @@
 {% if core_conclusion and core_conclusion.one_sentence -%}
 > {{ core_conclusion.one_sentence }}
 {%- endif %}
+{% include "stock_analysis/_summary.md.j2" %}
 {% if risk_screening and risk_screening.veto_buy %}
 ⚠️ **一票否决** — 风险筛查触发，建议谨慎。
 {% endif %}
@@ -14,6 +15,13 @@
 - 🧭 **应对：** 空仓者：{{ core_conclusion.position_advice.no_position or '-' }} ｜ 持仓者：{{ core_conclusion.position_advice.has_position or '-' }}
 {% endif %}
 
+{% if data_perspective or battle_plan or intelligence or macro_liquidity or (risk_warning and risk_warning | length > 1) %}
+<details>
+<summary>查看分析依据与其他风险</summary>
+
+{% for w in (risk_warning or [])[1:] %}
+- {{ w }}
+{% endfor %}
 {% set dp = data_perspective or {} -%}
 {% set pp = dp.price_position or {} -%}
 {% set ts = dp.trend_status or {} -%}
@@ -46,4 +54,6 @@
 
 {% include "_macro_liquidity.md.j2" %}
 
+</details>
+{% endif %}
 {% include "stock_analysis/_evidence.md.j2" %}

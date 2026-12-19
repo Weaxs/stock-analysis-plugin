@@ -344,3 +344,43 @@ def test_stock_brief_position_advice_precedes_trend_and_omits_detail_only_battle
     brief = report_renderer.render("stock", "brief", report)["content"]
     assert brief.index("应对：") < brief.index("趋势：")
     assert "交易计划" not in brief
+
+
+@pytest.mark.parametrize("template", ["brief", "full"])
+def test_stock_summary_distinguishes_evidence_change_and_unknowns(template):
+    report = {
+        "stock_code": "600519",
+        "stock_name": "示例",
+        "decision_type": "hold",
+        "core_conclusion": {
+            "one_sentence": "暂不调整判断",
+            "key_fact": "经营现金流同比下降",
+            "change_since_last": "上次判断待复核",
+            "next_check": "下季核对回款",
+        },
+        "risk_warning": ["应收增速高于收入"],
+        "data_quality": {"flags": ["stale_quote", "partial_data"], "limitations": ["报价过期，无法判断当前估值"]},
+        "evidence": [{"label": "收盘价", "value": 100, "source": "样例", "as_of": "2026-10-10"}],
+    }
+    proc = subprocess.run(
+        [sys.executable, str(RENDERER_SCRIPT), "stock", "--template", template, "--final"],
+        input=json.dumps(report),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    text = json.loads(proc.stdout)["content"]
+    first = text.split("<details>")[0]
+    for value in (
+        "经营现金流同比下降",
+        "上次判断待复核",
+        "下季核对回款",
+        "应收增速高于收入",
+        "行情过期",
+        "数据缺失",
+        "报价过期，无法判断当前估值",
+    ):
+        assert value in first
+    assert "2026-10-10" in text and "样例" in text
+    assert text.count("应收增速高于收入") == 1

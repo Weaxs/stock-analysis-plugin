@@ -8,6 +8,7 @@
 {% if core_conclusion.signal_type %}> **信号类型：** {{ core_conclusion.signal_type }}{% if core_conclusion.time_sensitivity %}　|　**时效：** {{ core_conclusion.time_sensitivity }}{% endif %}{% endif %}
 {%- endif %}
 
+{% include "stock_analysis/_summary.md.j2" %}
 {% if risk_screening and risk_screening.veto_buy %}
 > ⚠️ **一票否决（veto_buy）：** 风险筛查触发否决条件，建议谨慎。
 {% endif %}
@@ -115,10 +116,10 @@
 {%- endif %}
 {% endif %}
 
-{% if risk_warning -%}
+{% if risk_warning and risk_warning | length > 1 -%}
 ## 风险提示
 
-{% for w in risk_warning %}- {{ w }}
+{% for w in risk_warning[1:] %}- {{ w }}
 {% endfor %}
 {%- endif %}
 

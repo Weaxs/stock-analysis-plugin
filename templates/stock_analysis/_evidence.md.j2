@@ -1,7 +1,8 @@
-{% if data_quality or evidence %}
+{% set remaining = ((data_quality or {}).limitations or [])[1:] %}
+{% if remaining or evidence %}
 
 ### 本次数据与限制
-{% for limitation in (data_quality or {}).limitations or [] %}
+{% for limitation in remaining %}
 - ⚠️ {{ limitation }}
 {% endfor %}
 {% if evidence %}
