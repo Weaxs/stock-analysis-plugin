@@ -323,7 +323,8 @@ try {
   const digestFile = join(temp, "digest.json");
   const event = { symbol: "AAPL", kind: "risk", summary: "新增应收风险", source: "季度报告", asOf: "2026-01-01T12:00:00Z" };
   writeFileSync(digestFile, JSON.stringify({ expiresAt: "2099-01-02T00:00:00Z", items: [
-    { ...event, privateNote: "hidden" }, { ...event, symbol: "NVDA" },
+    { ...event, symbol: "aapl", privateNote: "hidden" }, { ...event, symbol: "SH600519" },
+    { ...event, symbol: "700.hk" }, { ...event, symbol: "NVDA" },
   ] }));
   const handler = createDashboardHandler({ runPy: py.runPy, watchlistFile: file, webDir, digestFile });
   {
@@ -358,7 +359,7 @@ try {
     assert.equal(out.headers()["cache-control"], "no-store");
     const snap = out.json();
     assert.deepEqual(snap.watchlist.map((item: { symbol: string; region: string }) => [item.symbol, item.region]), [["600519", "cn"], ["AAPL", "us"], ["00700.HK", "hk"]]);
-    assert.deepEqual(snap.digest.items, [event]);
+    assert.deepEqual(snap.digest.items, [event, { ...event, symbol: "600519" }, { ...event, symbol: "00700.HK" }]);
     writeFileSync(digestFile, JSON.stringify({ expiresAt: "2000-01-02T00:00:00Z", items: [event] }));
     const expired = (await call(handler, get("/stock-analysis/api/snapshot?region=hk"))).json();
     assert.match(expired.digest.warning, /过期/);

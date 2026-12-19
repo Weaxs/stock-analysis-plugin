@@ -459,7 +459,7 @@ function watchPrice(item: WatchItem): number | null {
 
 function sortValue(item: WatchItem, key: Exclude<SortKey, "order">): number | null {
   if (key === "price") return watchPrice(item);
-  if (key === "trend") return periodChange(item.trend);
+  if (key === "trend") return item.trendError ? null : periodChange(item.trend);
   return num(item.quote?.[key]);
 }
 

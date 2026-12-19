@@ -1277,7 +1277,7 @@
   },
   {
     "name": "run_backtest",
-    "description": "策略回测（AlphaEvo）。读取YAML策略定义，在历史数据上模拟交易，输出收益率/回撤/胜率等指标。支持单标的择时策略，也支持逗号分隔多标的组合回测、多仓位（max_positions）、定期再平衡（portfolio.rebalance）与定期定投（dca.frequency/amount，输出时间加权收益 time_weighted_return 与期末持仓）。只想知道单个技术信号的历史胜率用更轻量的 evaluate_signal。period为实际数据期间，requested_period保留请求期间，warnings提示覆盖差异；年化按实际期间计算。默认前日收盘信号、次日开盘成交；YAML simulation.execution=same_close可复现旧假设。",
+    "description": "策略回测（AlphaEvo）。读取YAML策略定义，在历史数据上模拟交易，输出收益率/回撤/胜率等指标。metrics.total_trades 为本次回测的卖出笔数，winning_trades 为其中盈利笔数。win_rate（盈利笔数占比，无卖出时记 0）和 total_return（总收益率）均为小数比例，如 0.1 表示 10%。支持单标的择时策略，也支持逗号分隔多标的组合回测、多仓位（max_positions）、定期再平衡（portfolio.rebalance）与定期定投（dca.frequency/amount，输出时间加权收益 time_weighted_return 与期末持仓）。只想知道单个技术信号的历史胜率用更轻量的 evaluate_signal。period为实际数据期间，requested_period保留请求期间，warnings提示覆盖差异；年化按实际期间计算。默认前日收盘信号、次日开盘成交；YAML simulation.execution=same_close可复现旧假设。",
     "parameters": {
       "type": "object",
       "properties": {

@@ -12,7 +12,7 @@ description: 综合股票分析：联合技术、基本面、资金、消息和�
 - 初次了解公司时，先解释主营业务和利润来源，再列近期变化、市场预期、最大不确定性和下一次可验证的事项。预期区分已披露指引、机构一致预期和估值反推。需要持续跟踪时，提供一条可确认的观察条件。
 - 只问价格、财报指标或异动原因时，直接回答该问题，附来源、时间和关键缺口，跳过综合报告和交易计划。解释涨跌先核实行情及公告发布时间，再看同行、行业和资金。同步变化只是线索，缺乏直接证据时明确写「原因尚未证实」。用户指定 JSON 或报告时遵守所需格式。
 - 「今天看什么」按 [自选变化](../watchlist-digest/SKILL.md) 整合事件和已确认的跟踪规则。「我看好它因为…」「原来的判断还成立吗」按 [投资逻辑复核](../thesis-review/SKILL.md) 建立草案或复核，无需用户提供技术字段。跨市场分列当地交易日、时区、币种和财报期间。只有同口径且汇率时点明确才比较折算金额。
-- 综合报告将推断写入 core_conclusion.one_sentence，最关键的可验证事实写入 key_fact，明确哪些证据可能推翻判断并填 next_check。有同口径历史判断才填 change_since_last，注明比较日期。risk_warning 首项写最强反证或风险，data_quality.limitations 首项写最大缺口及它阻止了什么判断。各项简短，不重复枚举所有返回字段。
+- 综合报告将推断写入 core_conclusion.one_sentence，最关键的可验证事实写入 key_fact，明确哪些证据可能推翻判断并填 next_check。有同口径历史判断才填 change_since_last，注明比较日期。risk_warning 首项写最强反证或风险，data_quality.limitations 首项写最大缺口及它阻止了什么判断。直接写缺什么、因此无法判断什么，避免用“只返回了…”概括部分字段。保留标的、来源和数据时间。
 - 没有可验证的依据时省略 time_sensitivity 和数值仓位。区分新增资金和已有持仓，观望不能推导出目标仓位为零。评分须解释依据，不能把中性分当作真实信号。区分请求参数和实际结果，文件名不能作为数据来源，未执行的筛查不推断维度、标记或结果。
 
 批量研究、子任务分工、网页原文补证或报告文件交付时，必须读取[宿主研究与报告交付](references/host-workflows.md)。需要渲染报告时，最终回复用 renderer 的 `final=true`；仍需保存附件、发送或继续分析时保持默认 false。
@@ -117,7 +117,7 @@ python3 scripts/gather.py <symbol>
 3. 提交前逐项核对 `evidence.path`，以下字段只要本次工具已返回，就必须各有独立的 path/value 项：
    - 行情：`get_quote.price`、`get_quote.data_as_of`。
    - 财务：`get_financials.report_date`、`get_financials.roe`，以及历史 `periods` 中实际返回的 `report_date`、`roe`，路径含数字下标。
-   - 回测：`run_backtest.metrics.total_trades`、`run_backtest.metrics.win_rate`。
+   - 回测：`run_backtest.metrics.total_trades`、`run_backtest.metrics.win_rate`。区分回测次数和单次回测中的卖出笔数。胜率与总收益率按工具定义解释，证据保留原值。
    每项保留原始 value，并按第 2 项填写 source/as_of；正文中的数字及其他证据的 as_of 元数据不替代独立引用。漏项先补齐再提交。报价过期时保留原始价格与时间作为历史证据；结论与风险说明均以报价的 data_as_of 为行情覆盖截止点，明确该时点至分析日及之后的行情变动未知，等待新报价后再制定当前数值交易计划。
 4. 调用 `render_stock_report`：快速问答用 `brief`，完整研判用 `full`。
 5. 输出渲染后的 Markdown；只在用户要求机器可读数据时附加结构化 JSON。

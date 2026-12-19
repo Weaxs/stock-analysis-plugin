@@ -435,6 +435,8 @@ def test_reviewer_receives_only_relevant_method_descriptions_separate_from_evide
         context = json.loads(kwargs["messages"][-1]["content"])
         assert set(context["methods"]) == set(case["tools"])
         assert "前日收盘信号、次日开盘成交" in context["methods"]["run_backtest"]
+        method = context["methods"]["run_backtest"]
+        assert all(field in method for field in ("total_trades", "卖出笔数", "win_rate", "total_return", "小数比例"))
         assert context["source"] == case["tools"]
         return _review_response(ACCEPTED_REVIEW)
 

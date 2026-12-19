@@ -78,15 +78,19 @@ function assertApiAccess(req: IncomingMessage) {
   if (origin && origin.replace(/^https?:\/\//, "") !== req.headers.host) throw new HttpError(403, "只允许同源页面访问仪表盘 API");
 }
 
+function normalizeSymbol(value: unknown): string {
+  if (typeof value !== "string") throw new HttpError(400, "股票代码必须是字符串");
+  const upper = value.trim().toUpperCase();
+  if (!/^[A-Z0-9][A-Z0-9.-]{0,31}$/.test(upper)) throw new HttpError(400, "股票代码格式不正确");
+  return /^(?:SH|SZ|BJ)\d{6}$/.test(upper) ? upper.toLowerCase() : upper;
+}
+
 export function normalizeWatchlist(input: unknown): string[] {
   if (!Array.isArray(input)) throw new HttpError(400, "symbols 必须是股票代码数组");
   // Keyed by quote symbol: 600519 and sh600519 (also in older saved files) are one stock; the first spelling stays.
   const unique = new Map<string, string>();
   for (const value of input) {
-    if (typeof value !== "string") throw new HttpError(400, "股票代码必须是字符串");
-    const upper = value.trim().toUpperCase();
-    if (!/^[A-Z0-9][A-Z0-9.-]{0,31}$/.test(upper)) throw new HttpError(400, "股票代码格式不正确");
-    const symbol = /^(?:SH|SZ|BJ)\d{6}$/.test(upper) ? upper.toLowerCase() : upper;
+    const symbol = normalizeSymbol(value);
     const key = dashboardQuoteSymbol(symbol);
     if (!unique.has(key)) unique.set(key, symbol);
   }
@@ -289,7 +293,7 @@ function readDigest(file: string, symbols: string[]): import("./web/types.js").W
     return { items: items.flatMap(({ symbol, kind, summary, source, asOf }) => {
       if (![symbol, summary, source].every(s => typeof s === "string" && s.trim()) ||
           !["invalidated", "risk", "event"].includes(kind) || !dated(asOf) || Date.parse(asOf) > Date.now()) throw new Error();
-      const saved = watched.get(dashboardQuoteSymbol(symbol));
+      const saved = watched.get(dashboardQuoteSymbol(normalizeSymbol(symbol)));
       return saved ? [{ symbol: saved, kind, summary, source, asOf }] : [];
     }) };
   } catch {

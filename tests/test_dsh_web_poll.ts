@@ -54,7 +54,7 @@ const document = {
   createElement: element,
   createElementNS: element,
   createTextNode: (text: string) => ({ textContent: text }),
-  querySelector: () => element(),
+  querySelector: (selector: string) => selector === ".quotes thead" ? byId("thead") : element(),
   querySelectorAll: () => [],
   addEventListener() {},
 };
@@ -500,7 +500,7 @@ assert(
 assert(!copiedTexts[0].includes("1.7160") && !copiedTexts[0].includes("7.25%"), "failed refresh omits retained price and change");
 snapshotFailed = false;
 Object.assign(apple, { trend: fundAndAdvisor[0].trend, trendError: "refresh failed" });
-fundAndAdvisor[0].trend = origTrend;
+fundAndAdvisor[0].trend = [{ date: "2026-11-17", close: 1.7 }, { date: "2026-11-18", close: 1.716 }];
 fundAndAdvisor.push(apple);
 for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
 await new Promise(resolve => setTimeout(resolve, 10));
@@ -509,6 +509,14 @@ for (const listener of byId("rows").listeners.get("click") ?? []) {
 }
 await copyComparison();
 assert(copiedTexts.at(-1)?.includes("200.00") && !copiedTexts.at(-1)?.includes("7.25%"), "failed trend omits old change but keeps fresh price");
+for (const key of ["trend", "trend", "order"]) {
+  for (const listener of byId("thead").listeners.get("click") ?? []) {
+    listener({ target: { closest: () => ({ dataset: { sort: key } }) } });
+  }
+  const sorted = JSON.stringify(byId("rows").children);
+  assert(sorted.includes("018147") && sorted.indexOf("018147") < sorted.indexOf("AAPL"), "failed trend sorts after valid data");
+}
+fundAndAdvisor[0].trend = origTrend;
 fundAndAdvisor.pop();
 
 const clearCompareBtn = { dataset: { compareClear: "1" } };

@@ -391,3 +391,9 @@ def test_sparse_stock_report_does_not_invent_technical_sections():
     assert "技术与价格结构" not in text
     assert "相比上次" not in text
     assert "无显著风险标记" not in text
+
+
+def test_brief_omits_empty_analysis_details():
+    report = {"stock_code": "AAPL", "stock_name": "Test", "data_perspective": {"volume_analysis": {"volume_ratio": 2}}}
+    content = report_renderer.render("stock", "brief", report)["content"]
+    assert "查看分析依据" not in content
