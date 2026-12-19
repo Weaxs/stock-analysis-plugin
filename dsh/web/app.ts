@@ -738,6 +738,8 @@ function renderRows(flash: Map<string, Direction>) {
   state.sectionSigs.rows = sig;
   const body = $("rows");
   body.replaceChildren();
+  // Cached charts can be reattached below without receiving pointerleave.
+  clearDetachedSparkTip();
   if (!state.snap) {
     $("watch-focus").hidden = true;
     $("watch-compare").hidden = true;

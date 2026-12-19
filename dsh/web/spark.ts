@@ -3,7 +3,7 @@ import { dir, fixed, fmtPct, num, periodChange, shortDate } from "./format.js";
 import type { TrendRow } from "./types.js";
 
 let sparkSeq = 0;
-let activeSpark: SVGSVGElement | null = null;
+let activeSpark: { svg: SVGSVGElement; hide: () => void } | null = null;
 const sparkCache = new Map<string, { sig: string; svg: SVGSVGElement }>();
 
 export function spark(rows: TrendRow[] | null | undefined, width: number, height: number, digits = 2, isNav = false): SVGSVGElement | null {
@@ -42,7 +42,7 @@ export function spark(rows: TrendRow[] | null | undefined, width: number, height
   let dot: SVGCircleElement | null = null;
   const tip = $("tip");
   const hideTip = () => {
-    if (activeSpark === svg) {
+    if (activeSpark?.svg === svg) {
       tip.hidden = true;
       activeSpark = null;
     }
@@ -51,6 +51,7 @@ export function spark(rows: TrendRow[] | null | undefined, width: number, height
     guide = null;
     dot = null;
   };
+  const hover = { svg, hide: hideTip };
   svg.addEventListener("pointermove", event => {
     const box = svg.getBoundingClientRect();
     const x = (event.clientX - box.left) / box.width * width;
@@ -72,7 +73,7 @@ export function spark(rows: TrendRow[] | null | undefined, width: number, height
       document.createTextNode("  "),
       el("span", "", `较首日 ${fmtPct(change)}`),
     );
-    activeSpark = svg;
+    activeSpark = hover;
     tip.hidden = false;
     const left = Math.min(window.innerWidth - tip.offsetWidth - 8, Math.max(8, event.clientX - tip.offsetWidth / 2));
     const above = box.top - tip.offsetHeight - 8;
@@ -106,8 +107,7 @@ export function pruneSparkCache(prefix: string, keep?: ReadonlySet<string>): voi
 }
 
 export function clearDetachedSparkTip(): void {
-  if (activeSpark && !document.documentElement.contains?.(activeSpark)) {
-    $("tip").hidden = true;
-    activeSpark = null;
+  if (activeSpark && !document.documentElement.contains?.(activeSpark.svg)) {
+    activeSpark.hide();
   }
 }
