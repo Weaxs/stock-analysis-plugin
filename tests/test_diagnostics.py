@@ -207,6 +207,7 @@ class TestDiagnose:
         )
         assert proc.returncode == 0, proc.stderr
         payload = json.loads(proc.stdout)
+        assert payload["setup_guide"][0]["market"] == "US"
         sec = next(s for s in payload["services"] if s["name"] == "sec_edgar")
         assert sec["available"] is False
         assert "requests" in (sec["reason"] or "")
@@ -322,3 +323,13 @@ def test_setup_guide_excludes_probe_failed_providers(monkeypatch):
     monkeypatch.setattr(diagnostics, "_probe_url", lambda name, timeout=4.0: (False, None, "connection refused"))
     res = diagnostics.diagnose("JP", probe=True)
     assert res["setup_guide"][0]["keyless_providers_ready"] == []
+
+
+def test_setup_guide_preserves_valid_configuration_on_probe_failure(monkeypatch):
+    monkeypatch.setenv("SEC_USER_AGENT", "stock-app user@example.com")
+    monkeypatch.setattr(diagnostics, "_probe_url", lambda name, timeout=4.0: (False, None, "connection refused"))
+    res = diagnostics.diagnose("US", probe=True)
+    sec = next(item for item in res["services"] if item["name"] == "sec_edgar")
+    assert sec["reachable"] is False
+    keys = res["setup_guide"][0]["recommended_optional"]
+    assert next(item for item in keys if item["env"] == "SEC_USER_AGENT")["configured"] is True

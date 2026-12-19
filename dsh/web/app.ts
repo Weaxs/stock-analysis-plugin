@@ -1329,7 +1329,7 @@ $("watch-compare").addEventListener("click", event => {
       const px = fresh ? watchPrice(item) : null;
       const ccy = currencySymbol(item.region);
       const digits = priceDigits(item.symbol, item.region, px, false);
-      const p30 = fresh ? periodChange(item.trend) : null;
+      const trend = fresh && !item.trendError ? item.trend : null;
       const parts: string[] = [];
       if (px !== null) {
         if (item.region === "fund") {
@@ -1339,7 +1339,10 @@ $("watch-compare").addEventListener("click", event => {
           parts.push(`现价 ${fmtCurrencyPrice(px, ccy, digits)}`);
         }
       }
-      if (p30 !== null) parts.push(`30日 ${fmtPct(p30)}`);
+      const change = periodChange(trend);
+      const start = trend?.[0]?.date;
+      const end = trend?.[trend.length - 1]?.date;
+      if (change !== null && start && end) parts.push(`${start} 至 ${end} ${fmtPct(change)}`);
       return `${item.quote?.name || item.symbol}（${item.symbol}${parts.length ? `，${parts.join("，")}` : ""}）`;
     }).join("、");
     const prompt = `请用 compare_stocks 横向对比这 ${picked.length} 只标的：${desc}。统一货币与统计口径，比较估值、成长、盈利能力与风险差异，给出各自适用场景。`;

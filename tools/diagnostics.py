@@ -214,23 +214,25 @@ _MARKET_KEYLESS_SERVICES: dict[str, tuple[str, ...]] = {
 
 
 def _build_setup_guide(markets_to_report: list[str], all_providers: list[dict], all_services: list[dict]) -> list[dict]:
-    avail = {e["name"]: bool(e["available"]) and e.get("reachable") is not False for e in all_providers + all_services}
+    entries = all_providers + all_services
+    configured = {e["name"] for e in entries if e["available"]}
+    ready = {e["name"] for e in entries if e["available"] and e.get("reachable") is not False}
     guide = []
     for m in markets_to_report:
         keyless_ready = [
             name
             for name, (_pkg, env_vars, markets, _note) in PROVIDERS.items()
-            if m in markets and not env_vars and avail.get(name, False)
-        ] + [svc for svc in _MARKET_KEYLESS_SERVICES.get(m, ()) if avail.get(svc, False)]
+            if m in markets and not env_vars and name in ready
+        ] + [svc for svc in _MARKET_KEYLESS_SERVICES.get(m, ()) if svc in ready]
         recs = [
             {
                 "env": "TAVILY_API_KEY",
-                "configured": avail.get("tavily", False),
+                "configured": "tavily" in configured,
                 "unlocks": "新闻与综合情报搜索（也可用 BRAVE/SERPAPI/BOCHA/SEARXNG 任一替代）",
             }
         ]
         for env, key_name, unlocks in _MARKET_TOP_OPTIONAL.get(m, []):
-            recs.append({"env": env, "configured": avail.get(key_name, False), "unlocks": unlocks})
+            recs.append({"env": env, "configured": key_name in configured, "unlocks": unlocks})
         guide.append(
             {
                 "market": m,
