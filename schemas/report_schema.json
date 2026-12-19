@@ -84,7 +84,7 @@
     "core_conclusion": {
       "type": "object",
       "properties": {
-        "one_sentence": { "type": "string", "description": "一句话核心结论" },
+        "one_sentence": { "type": "string", "description": "一句话说明判断和首要原因。数据来源逐项写在 evidence，不能从某一项外推其他项的来源。" },
         "key_fact": { "type": "string", "description": "可从 evidence 核实的首要事实，保留期间和口径" },
         "change_since_last": { "type": "string", "description": "与已提供的同口径上次判断相比的变化，无基线时省略" },
         "next_check": { "type": "string", "description": "可能改变判断的可观察条件或待核实事项" },
@@ -208,7 +208,11 @@
         "action_checklist": { "type": "array", "items": { "type": "string" } }
       }
     },
-    "risk_warning": { "type": "array", "items": { "type": "string" } },
+    "risk_warning": {
+      "type": "array",
+      "description": "首项写影响判断的最大风险。来源按各项 evidence.source 分别核实。例如报价有来源而回测来源为 null，写回测来源未知，不能说全部证据同源或把报价来源赋给回测。",
+      "items": { "type": "string" }
+    },
     "data_quality": {
       "type": "object",
       "properties": {
