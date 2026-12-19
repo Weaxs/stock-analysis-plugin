@@ -84,7 +84,7 @@
     "core_conclusion": {
       "type": "object",
       "properties": {
-        "one_sentence": { "type": "string", "description": "一句话说明判断和首要原因，用“交易样本不足”等定性描述。笔数、胜率等数值留给 key_fact。数据来源逐项写在 evidence，不能从某一项外推其他项的来源。" },
+        "one_sentence": { "type": "string", "description": "只写判断和首要原因，例如“交易样本不足，暂时观望”。具体报价、时间、笔数和胜率放在 key_fact 或 evidence。" },
         "key_fact": { "type": "string", "description": "可从 evidence 核实的首要事实，保留期间和口径" },
         "change_since_last": { "type": "string", "description": "与已提供的同口径上次判断相比的变化，无基线时省略" },
         "next_check": { "type": "string", "description": "可能改变判断的可观察条件或待核实事项" },
