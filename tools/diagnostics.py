@@ -207,47 +207,21 @@ _MARKET_TOP_OPTIONAL: dict[str, list[tuple[str, str, str]]] = {
 }
 
 
-_KEYLESS_QUOTE_PROVIDERS = {"akshare", "efinance", "tencent", "sina", "yfinance"}
-_KEYLESS_KLINE_PROVIDERS = {"akshare", "efinance", "tencent", "baostock", "yfinance"}
-
-
-def _ready_without_key(market: str, avail: dict[str, bool]) -> list[str]:
-    keyless_quote_ok = any(
-        market in markets and not env_vars and name in _KEYLESS_QUOTE_PROVIDERS and avail.get(name, False)
-        for name, (_pkg, env_vars, markets, _note) in PROVIDERS.items()
-    )
-    keyless_kline_ok = any(
-        market in markets and not env_vars and name in _KEYLESS_KLINE_PROVIDERS and avail.get(name, False)
-        for name, (_pkg, env_vars, markets, _note) in PROVIDERS.items()
-    )
-    items: list[str] = []
-    if keyless_quote_ok:
-        items.append("实时行情" if market == "A" else ("行情" if market == "HK" else "行情（延迟）"))
-    if keyless_kline_ok:
-        items.append("K线与技术分析")
-    if market == "A":
-        if avail.get("akshare"):
-            items.append("财报")
-        if avail.get("akshare") or avail.get("efinance"):
-            items.append("资金流")
-        if keyless_quote_ok:
-            items.append("大盘复盘")
-        if avail.get("cninfo"):
-            items.append("巨潮公告")
-    elif market == "HK":
-        if avail.get("yfinance"):
-            items.append("基础财务")
-        if avail.get("hkexnews"):
-            items.append("HKEXnews公告")
-    elif market == "US" and avail.get("yfinance"):
-        items.append("基础财务与行业ETF代理")
-    return items
+_MARKET_KEYLESS_SERVICES: dict[str, tuple[str, ...]] = {
+    "A": ("cninfo",),
+    "HK": ("hkexnews",),
+}
 
 
 def _build_setup_guide(markets_to_report: list[str], all_providers: list[dict], all_services: list[dict]) -> list[dict]:
     avail = {e["name"]: bool(e["available"]) and e.get("reachable") is not False for e in all_providers + all_services}
     guide = []
     for m in markets_to_report:
+        keyless_ready = [
+            name
+            for name, (_pkg, env_vars, markets, _note) in PROVIDERS.items()
+            if m in markets and not env_vars and avail.get(name, False)
+        ] + [svc for svc in _MARKET_KEYLESS_SERVICES.get(m, ()) if avail.get(svc, False)]
         recs = [
             {
                 "env": "TAVILY_API_KEY",
@@ -260,7 +234,7 @@ def _build_setup_guide(markets_to_report: list[str], all_providers: list[dict], 
         guide.append(
             {
                 "market": m,
-                "ready_without_key": _ready_without_key(m, avail),
+                "keyless_providers_ready": keyless_ready,
                 "recommended_optional": recs,
             }
         )

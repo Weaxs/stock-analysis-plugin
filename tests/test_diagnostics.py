@@ -267,7 +267,7 @@ def test_setup_guide_summarizes_market_keys_without_dumping_all_env_vars(monkeyp
     guide = res["setup_guide"]
     assert len(guide) == 1
     assert guide[0]["market"] == "US"
-    assert guide[0]["ready_without_key"]
+    assert guide[0]["keyless_providers_ready"]
     envs = [item["env"] for item in guide[0]["recommended_optional"]]
     assert envs == ["TAVILY_API_KEY", "SEC_USER_AGENT"]
     assert all(item["configured"] is False for item in guide[0]["recommended_optional"])
@@ -290,10 +290,10 @@ def test_setup_guide_reflects_missing_keyless_provider(monkeypatch):
 
     monkeypatch.setattr(diagnostics.importlib.util, "find_spec", no_yfinance)
     res = diagnostics.diagnose("JP")
-    assert res["setup_guide"][0]["ready_without_key"] == []
+    assert res["setup_guide"][0]["keyless_providers_ready"] == []
 
 
-def test_setup_guide_separates_kline_only_baostock(monkeypatch):
+def test_setup_guide_lists_only_available_keyless_providers(monkeypatch):
     real_find_spec = diagnostics.importlib.util.find_spec
 
     def baostock_only(name, *args, **kwargs):
@@ -305,7 +305,7 @@ def test_setup_guide_separates_kline_only_baostock(monkeypatch):
 
     monkeypatch.setattr(diagnostics.importlib.util, "find_spec", baostock_only)
     res = diagnostics.diagnose("A")
-    assert res["setup_guide"][0]["ready_without_key"] == ["K线与技术分析"]
+    assert res["setup_guide"][0]["keyless_providers_ready"] == ["baostock"]
 
 
 def test_setup_guide_reports_tavily_status_independently_of_brave(monkeypatch):
@@ -321,4 +321,4 @@ def test_setup_guide_reports_tavily_status_independently_of_brave(monkeypatch):
 def test_setup_guide_excludes_probe_failed_providers(monkeypatch):
     monkeypatch.setattr(diagnostics, "_probe_url", lambda name, timeout=4.0: (False, None, "connection refused"))
     res = diagnostics.diagnose("JP", probe=True)
-    assert res["setup_guide"][0]["ready_without_key"] == []
+    assert res["setup_guide"][0]["keyless_providers_ready"] == []
