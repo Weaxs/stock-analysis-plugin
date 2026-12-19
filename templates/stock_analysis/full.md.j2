@@ -8,6 +8,7 @@
 {% if core_conclusion.signal_type %}> **信号类型：** {{ core_conclusion.signal_type }}{% if core_conclusion.time_sensitivity %}　|　**时效：** {{ core_conclusion.time_sensitivity }}{% endif %}{% endif %}
 {%- endif %}
 
+{% include "stock_analysis/_summary.md.j2" %}
 {% if risk_screening and risk_screening.veto_buy %}
 > ⚠️ **一票否决（veto_buy）：** 风险筛查触发否决条件，建议谨慎。
 {% endif %}
@@ -37,20 +38,29 @@
 - 数据缺失
 {%- endif %}
 
-## 技术与价格结构
-
 {% set dp = data_perspective or {} -%}
 {% set ts = dp.trend_status or {} -%}
 {% set pp = dp.price_position or {} -%}
 {% set vol = dp.volume_analysis or {} -%}
 {% set chip = dp.chip_structure or {} -%}
+{% if ts or pp or vol or chip %}
+## 技术与价格结构
+
+{% if ts %}
 - **趋势：** {{ ts.ma_alignment or '-' }}{% if ts.is_bullish is boolean %}（{{ '看多' if ts.is_bullish else '看空' }}）{% endif %}
+{{ "\n" }}
+{% endif %}
+{% if pp %}
 - **价格结构：** 现价 {{ m.fmt_num(pp.current_price) }}　|　偏离 MA5 {{ m.change_pct(pp.bias_ma5) }}　|　支撑 {{ m.fmt_num(pp.support_level) }}　|　压力 {{ m.fmt_num(pp.resistance_level) }}
+{% endif %}
+{% if vol %}
 - **量价：** 量比 {{ m.fmt_num(vol.volume_ratio) }}{% if vol.volume_status %}（{{ vol.volume_status }}）{% endif %}{% if vol.turnover_rate is not none %}　|　换手率 {{ m.change_pct(vol.turnover_rate) }}{% endif %}
+{% endif %}
 {% if chip and (chip.profit_ratio is not none or chip.avg_cost is not none) -%}
 - **筹码：** 获利盘 {{ m.change_pct(chip.profit_ratio) }}　|　平均成本 {{ m.fmt_num(chip.avg_cost) }}{% if chip.concentration is not none %}　|　集中度 {{ m.fmt_num(chip.concentration) }}{% endif %}
 {%- endif %}
 
+{% endif %}
 {% set ff = dp.fund_flow or {} -%}
 {# Render whenever a fund_flow object is supplied, so a missing-data status such as
    insufficient_sample stays visible and valid zero values are not hidden. #}
@@ -115,10 +125,10 @@
 {%- endif %}
 {% endif %}
 
-{% if risk_warning -%}
+{% if risk_warning and risk_warning | length > 1 -%}
 ## 风险提示
 
-{% for w in risk_warning %}- {{ w }}
+{% for w in risk_warning[1:] %}- {{ w }}
 {% endfor %}
 {%- endif %}
 
@@ -126,7 +136,7 @@
 
 {% include "stock_analysis/_evidence.md.j2" %}
 
-> **延伸追问：** 想进一步验证，可以继续问「用反向 DCF 反推现价隐含增速」「检查最新财报质量排雷」或「与同行业公司横向对比」。
+> **延伸追问：** 可以问「什么证据会推翻这个判断？」或「把这个理由整理成跟踪条件，等我确认」。
 
 ---
 *本报告由 stock-analysis-plugin 渲染，仅供参考，不构成投资建议。*

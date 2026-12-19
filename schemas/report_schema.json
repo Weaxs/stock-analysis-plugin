@@ -84,11 +84,15 @@
     "core_conclusion": {
       "type": "object",
       "properties": {
-        "one_sentence": { "type": "string", "description": "一句话核心结论" },
+        "one_sentence": { "type": "string", "description": "只写判断和首要原因，例如“交易样本不足，暂时观望”。具体报价、时间、笔数和胜率放在 key_fact 或 evidence。" },
+        "key_fact": { "type": "string", "description": "可从 evidence 核实的首要事实，保留期间和口径" },
+        "change_since_last": { "type": "string", "description": "与已提供的同口径上次判断相比的变化，无基线时省略" },
+        "next_check": { "type": "string", "description": "可能改变判断的可观察条件或待核实事项" },
         "signal_type": { "type": "string" },
         "time_sensitivity": { "type": "string", "description": "时效性(当日/本周/中期)" },
         "position_advice": {
           "type": "object",
+          "description": "分别给出下一步和触发条件。报价过期时说明等待更新，不重复旧价格或据此设置交易价位。",
           "properties": {
             "no_position": { "type": "string", "description": "空仓者建议" },
             "has_position": { "type": "string", "description": "持仓者建议" }
@@ -205,7 +209,11 @@
         "action_checklist": { "type": "array", "items": { "type": "string" } }
       }
     },
-    "risk_warning": { "type": "array", "items": { "type": "string" } },
+    "risk_warning": {
+      "type": "array",
+      "description": "首项写影响判断的最大风险。直接说明缺少的证据及后果，省略工具返回字段清单。来源按各项 evidence.source 分别核实。例如报价有来源而回测来源为 null，写回测来源未知，不能说全部证据同源或把报价来源赋给回测。",
+      "items": { "type": "string" }
+    },
     "data_quality": {
       "type": "object",
       "properties": {
@@ -223,6 +231,7 @@
         },
         "limitations": {
           "type": "array",
+          "description": "每项只写一个缺口和它阻止的判断，例如“回测期间未知，无法判断覆盖了哪些行情”。省略填表过程和对 evidence 内容的概述。来源缺失时用“未提供来源，无法交叉验证”收尾，不再比较来源或概括是否有冲突。只在同一指标有同期同口径对照时核实冲突。",
           "items": {
             "type": "string"
           }

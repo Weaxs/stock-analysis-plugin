@@ -1,0 +1,22 @@
+{% set core = core_conclusion or {} %}
+{% set quality = data_quality or {} %}
+{% set labels = {"stale_quote": "行情过期", "partial_data": "数据缺失", "conflicting_data": "口径冲突", "insufficient_sample": "样本不足"} %}
+
+{% if core.change_since_last %}
+- **相比上次**　{{ core.change_since_last }}
+{% endif %}
+{% if core.key_fact %}
+- **关键事实**　{{ core.key_fact }}
+{% endif %}
+{% if risk_warning %}
+- **主要风险**　{{ risk_warning[0] }}
+{% endif %}
+{% if core.next_check %}
+- **下次验证**　{{ core.next_check }}
+{% endif %}
+{% if quality.flags %}
+- **数据状态**　{% for flag in quality.flags %}{{ labels.get(flag, flag) }}{{ " · " if not loop.last else "\n" }}{% endfor %}
+{% endif %}
+{% if quality.limitations %}
+- **判断限制**　{{ quality.limitations[0] }}
+{% endif %}

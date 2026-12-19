@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright-core";
@@ -10,10 +10,20 @@ import { chromium } from "playwright-core";
 const tarball = resolve(process.argv[2]);
 const home = mkdtempSync(join(tmpdir(), "stock-web-"));
 const watchlist = join(home, "stock-analysis", "watchlist.json");
-const env = { ...process.env, DSH_HOME: home, STOCK_WATCHLIST_FILE: watchlist };
+const digest = join(home, "digest.json");
+const env = { ...process.env, DSH_HOME: home, STOCK_WATCHLIST_FILE: watchlist, STOCK_WATCHLIST_DIGEST_FILE: digest };
 let server, browser;
 try {
+  writeFileSync(digest, JSON.stringify({
+    expiresAt: "2099-01-01T00:00:00Z",
+    items: [{ symbol: "AAPL", kind: "risk", summary: "回款放缓", source: "测试季报", asOf: "2025-01-01T00:00:00Z" }],
+  }));
   execFileSync("dsh", ["plugin", "--profile", "web", "add", tarball], { cwd: home, env, stdio: "inherit" });
+  // Linux runners may lack xdg-user-dir or return HOME, both rejected by dsh.
+  // Keep the actual default workspace inside this disposable test profile on all platforms.
+  writeFileSync(join(home, "profiles/web/cordis.patch.yml"), JSON.stringify([
+    { id: "workspace-controller", config: { documentsDirectory: join(home, "Documents") } },
+  ]));
   const tools = join(home, "profiles/web/node_modules/@weaxs/dsh-stock-analysis/tools");
   for (const script of ["stock_data.py", "trading_calendar.py", "name_resolver.py"]) {
     const target = join(tools, script);
@@ -50,6 +60,9 @@ try {
     await page.addLocatorHandler(page.getByRole("dialog", { name }), dialog =>
       dialog.getByRole("button", { name: action }).click());
   }
+  // First launch creates the default workspace asynchronously. Let the host mount its composer first.
+  const editor = page.locator('[contenteditable="true"]').first();
+  await editor.waitFor();
   await page.evaluate(() => { document.documentElement.dataset.platform = "darwin"; });
   await panel.click();
   const dashboard = page.locator('iframe[title="股票仪表盘"]');
@@ -79,17 +92,33 @@ try {
     for (const key of Object.keys(localStorage)) if (key.endsWith(":snapshot") && key.startsWith("stock-dashboard:")) localStorage.removeItem(key);
   });
   await page.reload();
+  await editor.waitFor();
   await panel.click();
   await frame.locator('#market-tabs [data-region="us"][aria-selected="true"]').waitFor();
   await row.getByText("123.45", { exact: true }).waitFor();
-  await row.locator("[data-remove]").click();
+  await frame.getByRole("button", { name: /新增风险.*回款放缓/ }).click();
+  const detail = frame.locator('[data-detail="AAPL"]');
+  await detail.getByText(/测试季报/).waitFor();
+  await detail.locator("[data-settings]").click();
+  await frame.locator("#group-name").fill("核心");
+  await frame.locator("#price-above").fill("120");
+  await frame.getByRole("button", { name: "保存", exact: true }).click();
+  await row.getByText("#核心").waitFor();
+  await detail.locator("[data-remove]").click();
   await row.waitFor({ state: "detached" });
   assert.deepEqual(symbols(), []);
   await frame.locator("#watch-undo button").click();
   await row.getByText("123.45", { exact: true }).waitFor();
   assert.deepEqual(symbols(), ["AAPL"]);
+  await row.locator("[data-analyze]").click();
+  await page.locator('[contenteditable="true"]').filter({ hasText: "AAPL" }).first().waitFor();
+  await panel.click();
+  await frame.locator("#digest-action").click();
+  const draft = page.locator('[contenteditable="true"]').filter({ hasText: "watchlist-digest" }).first();
+  await draft.waitFor();
+  assert.match(await draft.innerText(), /stock-analysis.*AAPL/s, "preserves the previous unsent question");
   assert.deepEqual(errors, []);
-  console.log("PASS installed dsh web sidebar, market switch, validation, quote, reload, remove and undo");
+  console.log("PASS installed dsh web sidebar, market switch, validation, quote, reload, remove, undo, preferences and draft handoff");
 } finally {
   await browser?.close();
   if (server?.pid && server.exitCode === null && !server.signalCode) {

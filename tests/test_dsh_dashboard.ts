@@ -320,7 +320,13 @@ try {
   const file = join(temp, "api", "watchlist.json");
   writeWatchlist(file, ["600519", "AAPL", "00700.HK"]);
   const py = fakePython();
-  const handler = createDashboardHandler({ runPy: py.runPy, watchlistFile: file, webDir });
+  const digestFile = join(temp, "digest.json");
+  const event = { symbol: "AAPL", kind: "risk", summary: "新增应收风险", source: "季度报告", asOf: "2026-01-01T12:00:00Z" };
+  writeFileSync(digestFile, JSON.stringify({ expiresAt: "2099-01-02T00:00:00Z", items: [
+    { ...event, symbol: "aapl", privateNote: "hidden" }, { ...event, symbol: "SH600519" },
+    { ...event, symbol: "700.hk" }, { ...event, symbol: "NVDA" },
+  ] }));
+  const handler = createDashboardHandler({ runPy: py.runPy, watchlistFile: file, webDir, digestFile });
   {
     await handler.tick();
     await handler.settle();
@@ -353,6 +359,15 @@ try {
     assert.equal(out.headers()["cache-control"], "no-store");
     const snap = out.json();
     assert.deepEqual(snap.watchlist.map((item: { symbol: string; region: string }) => [item.symbol, item.region]), [["600519", "cn"], ["AAPL", "us"], ["00700.HK", "hk"]]);
+    assert.equal(snap.digest.expiresAt, "2099-01-02T00:00:00Z");
+    assert.deepEqual(snap.digest.items, [event, { ...event, symbol: "600519" }, { ...event, symbol: "00700.HK" }]);
+    writeFileSync(digestFile, JSON.stringify({ expiresAt: "2000-01-02T00:00:00Z", items: [event] }));
+    const expired = (await call(handler, get("/stock-analysis/api/snapshot?region=hk"))).json();
+    assert.match(expired.digest.warning, /过期/);
+    assert.deepEqual(expired.digest.items, []);
+    writeFileSync(digestFile, "{broken");
+    const broken = (await call(handler, get("/stock-analysis/api/snapshot?region=hk"))).json();
+    assert.match(broken.digest.warning, /无法读取/);
     assert.equal(snap.watchlist[0].quote.symbol, "600519", "quotes keep the saved watchlist code");
     assert.deepEqual(snap.watchlist[0].trend, [{ date: "2026-01-01", close: 10 }, { date: "2026-01-02", close: 11 }], "trends are compact and drop invalid rows");
     assert.equal(snap.market.region, "hk");
@@ -431,7 +446,7 @@ try {
     const failFile = join(temp, "fail", "watchlist.json");
     writeWatchlist(failFile, ["AAPL"]);
     let failing = false;
-    const flaky = fakePython({ fail: (_script, args) => failing && (args[0] === "quote" || args[0] === "kline") && args[1] === "AAPL" });
+    const flaky = fakePython({ fail: (_script, args) => failing && (args[0] === "phase" || ((args[0] === "quote" || args[0] === "kline") && args[1] === "AAPL")) });
     const failHandler = createDashboardHandler({ runPy: flaky.runPy, watchlistFile: failFile, webDir });
     await failHandler.tick();
     await failHandler.settle();
@@ -440,6 +455,7 @@ try {
     await failHandler.settle();
     const snap = (await call(failHandler, get("/stock-analysis/api/snapshot"))).json();
     const item = snap.watchlist[0];
+    assert.equal(snap.phases.us, null, "failed phase refresh must not drive market actions");
     assert.equal(item.quote.price, 100, "a failed refresh keeps the last good quote");
     assert.equal(item.quoteError, "报价暂不可用");
     assert.equal(item.trendError, "K线暂不可用", "a failed klines row fails only that trend");
