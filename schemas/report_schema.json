@@ -230,6 +230,7 @@
         },
         "limitations": {
           "type": "array",
+          "description": "按重要性分别写缺口和判断影响。某项 evidence.source 为 null 时，该项来源及来源数量未知。一个工具结果不代表单一来源。缺少同口径对照时写无法交叉验证。",
           "items": {
             "type": "string"
           }
