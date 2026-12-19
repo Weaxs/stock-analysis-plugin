@@ -24,6 +24,7 @@ interface ThemeContext {
 interface ClientContext {
   get(name: "pluginNavigation"): { openBundle?(packageName: string): void } | undefined;
   get(name: "uiWorkspace"): { startSession?(id: undefined, options: { prompt: string; whenDraftExists: "append" }): void } | undefined;
+  inject(deps: ["uiWorkspace"], callback: () => void): void;
   inject(deps: ["theme"], callback: (ctx: ThemeContext) => void): void;
   effect?(callback: () => void | (() => void)): void;
   slots: {
@@ -95,7 +96,7 @@ window.__ModuleLoader__.load({
         try { return ctx.get("uiWorkspace"); } catch { return undefined; }
       };
       const post = (frame: HTMLIFrameElement) => {
-        if (scheme && frame.contentWindow) {
+        if (frame.contentWindow) {
           frame.contentWindow.postMessage({ type: "stock-analysis:theme", scheme, palette: palette(), pluginPage: Boolean(pluginPage()), draft: typeof workspace()?.startSession === "function" }, location.origin);
         }
       };
@@ -122,6 +123,7 @@ window.__ModuleLoader__.load({
       } else {
         window.addEventListener("message", onMessage);
       }
+      ctx.inject(["uiWorkspace"], () => frames.forEach(post));
       ctx.inject(["theme"], c => {
         const push = (snapshot: ThemeSnapshot) => {
           scheme = snapshot.active.colorScheme;
@@ -138,7 +140,10 @@ window.__ModuleLoader__.load({
         const [bg] = React.useState(() => palette().bg || "transparent");
         React.useEffect(() => {
           const frame = ref.current;
-          if (frame) frames.add(frame);
+          if (frame) {
+            frames.add(frame);
+            post(frame);
+          }
           return () => {
             if (frame) frames.delete(frame);
           };

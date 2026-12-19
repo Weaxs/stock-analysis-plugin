@@ -444,7 +444,7 @@ try {
     const failFile = join(temp, "fail", "watchlist.json");
     writeWatchlist(failFile, ["AAPL"]);
     let failing = false;
-    const flaky = fakePython({ fail: (_script, args) => failing && (args[0] === "quote" || args[0] === "kline") && args[1] === "AAPL" });
+    const flaky = fakePython({ fail: (_script, args) => failing && (args[0] === "phase" || ((args[0] === "quote" || args[0] === "kline") && args[1] === "AAPL")) });
     const failHandler = createDashboardHandler({ runPy: flaky.runPy, watchlistFile: failFile, webDir });
     await failHandler.tick();
     await failHandler.settle();
@@ -453,6 +453,7 @@ try {
     await failHandler.settle();
     const snap = (await call(failHandler, get("/stock-analysis/api/snapshot"))).json();
     const item = snap.watchlist[0];
+    assert.equal(snap.phases.us, null, "failed phase refresh must not drive market actions");
     assert.equal(item.quote.price, 100, "a failed refresh keeps the last good quote");
     assert.equal(item.quoteError, "报价暂不可用");
     assert.equal(item.trendError, "K线暂不可用", "a failed klines row fails only that trend");

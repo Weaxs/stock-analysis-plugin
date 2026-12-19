@@ -166,8 +166,8 @@ function quoteContext(item: WatchItem): string[] {
   const px = watchPrice(item);
   if (px !== null) {
     const value = fmtCurrencyPrice(px, currencySymbol(item.region), priceDigits(item.symbol, item.region, px, false));
-    const meta = formatQuoteMeta(item);
-    parts.push([item.region === "fund" ? `单位净值 ${value}` : `参考价 ${value}`, meta.timeLabel, meta.source].filter(Boolean).join("，"));
+    const dataTime = item.region === "fund" ? formatQuoteMeta(item).timeLabel : item.quote?.data_as_of || item.quote?.as_of;
+    parts.push([item.region === "fund" ? `单位净值 ${value}` : `参考价 ${value}`, dataTime || "数据时间未知", item.quote?.source || "来源未知"].filter(Boolean).join("，"));
     if (num(item.quote?.change_pct) !== null) parts.push(`日涨跌 ${fmtPct(item.quote?.change_pct)}`);
   }
   const trend = item.trendError ? null : item.trend;
@@ -208,12 +208,11 @@ function rhythmFor(region: Region): RhythmId | undefined {
   if (phase === "closed") return "closed";
 }
 
-const marketOf = (item: WatchItem) => isRegion(item.region) ? item.region : "cn";
-
 function renderRhythm() {
   const bar = $("rhythm-action");
   const items = state.snap?.watchlist ?? [];
-  const regions = new Set(items.map(marketOf));
+  const regions = new Set(items.map(item => item.region).filter(isRegion));
+  const activeRegion = (document.activeElement as HTMLElement | null)?.dataset?.market;
   const actions = [...regions].map(region => {
     const id = rhythmFor(region);
     const btn = el("button", "detail-btn", REGION_NAMES[region] + " · " + (id ? RHYTHMS[id][0] : "时段未知"));
@@ -222,8 +221,9 @@ function renderRhythm() {
     btn.disabled = !id;
     return btn;
   });
-  bar.hidden = !items.length || state.fromCache || Boolean(state.error);
+  bar.hidden = !regions.size || state.fromCache || Boolean(state.error);
   bar.replaceChildren(...actions);
+  if (activeRegion) actions.find(btn => btn.dataset.market === activeRegion)?.focus();
   $("digest-action").hidden = !items.length;
   $("compare-mode").hidden = items.length < 2 && !state.comparing;
 }
@@ -590,13 +590,13 @@ function renderFocus(items: WatchItem[], alertsEnabled: boolean) {
     return;
   }
   const digest = state.snap?.digest;
-  const candidates: Array<{ item: WatchItem; score: number; reason: string; tone: Direction | "alert"; isAlert: boolean }> = [];
-  const priority = { invalidated: 3, risk: 2, event: 1 };
+  const candidates: Array<{ item: WatchItem; rank: number; score: number; reason: string; tone: Direction | "alert" }> = [];
+  const priority = { invalidated: 4, risk: 3, event: 2, threshold: 1, move: 0 };
   const labels = { invalidated: "逻辑失效", risk: "新增风险", event: "重要事件" };
   for (const item of items) {
     const news = digest?.items.filter(n => n.symbol === item.symbol).sort((a, b) => priority[b.kind] - priority[a.kind])[0];
     if (news) {
-      candidates.push({ item, score: 1000 + priority[news.kind], reason: labels[news.kind] + " · " + news.summary, tone: "alert", isAlert: news.kind !== "event" });
+      candidates.push({ item, rank: priority[news.kind], score: 0, reason: labels[news.kind] + " · " + news.summary, tone: news.kind === "event" ? "flat" : "alert" });
       continue;
     }
     const quote = item.quote;
@@ -604,19 +604,19 @@ function renderFocus(items: WatchItem[], alertsEnabled: boolean) {
     const price = watchPrice(item);
     const hit = alertHit(item.symbol, price);
     if (hit) {
-      candidates.push({ item, score: 1000, reason: hit, tone: "alert", isAlert: true });
+      candidates.push({ item, rank: priority.threshold, score: 0, reason: hit, tone: "alert" });
       continue;
     }
     const pct = num(quote.change_pct);
     const amp = amplitudePct(quote);
     if (pct !== null && Math.abs(pct) >= 3) {
-      candidates.push({ item, score: Math.min(999, Math.abs(pct)), reason: fmtPct(pct), tone: dir(pct), isAlert: false });
+      candidates.push({ item, rank: priority.move, score: Math.abs(pct), reason: fmtPct(pct), tone: dir(pct) });
     } else if (amp !== null && amp >= 5) {
-      candidates.push({ item, score: Math.min(999, amp * 0.5), reason: `振幅 ${fixed(amp, 1)}%`, tone: dir(pct), isAlert: false });
+      candidates.push({ item, rank: priority.move, score: amp * 0.5, reason: `振幅 ${fixed(amp, 1)}%`, tone: dir(pct) });
     }
   }
-  candidates.sort((a, b) => b.score - a.score);
-  const top = candidates.filter((entry, index) => index < 3 || (entry.isAlert && entry.score > 1000));
+  candidates.sort((a, b) => b.rank - a.rank || b.score - a.score);
+  const top = candidates.filter((entry, index) => index < 3 || entry.rank >= priority.risk);
   if (!top.length) {
     bar.hidden = true;
     bar.replaceChildren();
@@ -624,7 +624,7 @@ function renderFocus(items: WatchItem[], alertsEnabled: boolean) {
   }
   bar.replaceChildren(el("span", "focus-label", digest?.items.length ? "今日焦点" : "行情异动"));
   for (const entry of top) {
-    const pill = el("button", `focus-pill${entry.isAlert ? " is-alert" : ""}`);
+    const pill = el("button", `focus-pill${entry.tone === "alert" ? " is-alert" : ""}`);
     pill.type = "button";
     pill.dataset.focus = entry.item.symbol;
     pill.append(
@@ -1326,7 +1326,7 @@ $("rhythm-action").addEventListener("click", event => {
   const region = closest<HTMLButtonElement>(event, "button[data-market]")?.dataset.market;
   if (!isRegion(region) || state.fromCache || state.error) return;
   const id = rhythmFor(region);
-  const items = state.snap?.watchlist.filter(item => marketOf(item) === region);
+  const items = state.snap?.watchlist.filter(item => item.region === region);
   if (id && items?.length) ask(`请按${REGION_NAMES[region]}当地交易日做${RHYTHMS[id][0]}，仅分析 ${items.map(i => i.symbol).join("、")}。${RHYTHMS[id][1]}，标明数据来源与时间。`);
 });
 $("digest-action").addEventListener("click", () => {
@@ -1523,8 +1523,8 @@ window.addEventListener("message", (event: MessageEvent<{ type?: string; scheme?
     copyPrompt(message.prompt, "无法打开对话，问题已复制");
     return;
   }
-  if (!message || message.type !== "stock-analysis:theme" || (message.scheme !== "light" && message.scheme !== "dark")) return;
-  document.documentElement.dataset.theme = message.scheme;
+  if (message?.type !== "stock-analysis:theme") return;
+  if (message.scheme === "light" || message.scheme === "dark") document.documentElement.dataset.theme = message.scheme;
   state.draft = message.draft === true;
   state.pluginPage = message.pluginPage === true;
   renderVersion();

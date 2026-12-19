@@ -645,7 +645,10 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         };
       }),
       ribbon: RIBBON.map(([item, code]) => indexRow(item, code)),
-      phases: Object.fromEntries(REGIONS.map(item => [item, slotView(`phase:${item}`).value])),
+      phases: Object.fromEntries(REGIONS.map(item => {
+        const phase = slotView(`phase:${item}`);
+        return [item, phase.error ? null : phase.value];
+      })),
       market: { region, indices: INDEX_SYMBOLS[region].map(code => indexRow(region, code)) },
       // Breadth exists for A/HK/US and sectors for A only; other regions stay honest blanks.
       stats: Object.fromEntries(Object.keys(STATS_MARKETS).map(item => [item, slotView(`stats:${item}`)])),

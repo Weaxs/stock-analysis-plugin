@@ -411,7 +411,8 @@ const apple = {
   quote: { name: "Apple", price: 200, change_pct: 0.5 },
   trend: null,
 } as unknown as (typeof fundAndAdvisor)[number];
-fundAndAdvisor.push(apple);
+assert(byId("rhythm-action").hidden, "funds and advisory products have no exchange session action");
+fundAndAdvisor.push({ ...apple, symbol: "600519", region: "cn" }, apple);
 currentPhases = { cn: { phase: "closed" } };
 await refresh();
 assert.match(JSON.stringify(byId("rhythm-action").children), /美股 · 时段未知/);
@@ -427,6 +428,12 @@ currentPhases = { cn: { phase: "lunch_break" } };
 fundAndAdvisor.pop();
 await refresh();
 assert.match(JSON.stringify(byId("rhythm-action").children), /盘中异动速览/);
+for (const listener of byId("rhythm-action").listeners.get("click") ?? []) {
+  listener({ target: { closest: () => ({ dataset: { market: "cn" } }) } });
+}
+assert(copiedTexts.at(-1)?.includes("600519") && !copiedTexts.at(-1)?.includes("018147") && !copiedTexts.at(-1)?.includes("TIAA"));
+fundAndAdvisor.pop();
+await refresh();
 
 // Detail row uses colSpan=7 when turnover column is hidden (fund/advisor rows have no turnover).
 const detailRow = byId("rows").children.find((node: unknown) => (node as { className?: string }).className === "detail-row") as { children?: Array<{ colSpan?: number }> } | undefined;
