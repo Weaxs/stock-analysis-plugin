@@ -83,7 +83,13 @@ export interface Sector {
   leading_change_pct?: Numeric;
 }
 
+export interface WatchDigest {
+  items: Array<{ symbol: string; kind: "invalidated" | "risk" | "event"; summary: string; source: string; asOf: string }>;
+  warning?: string;
+}
+
 export interface Snapshot {
+  digest?: WatchDigest;
   watchlist: WatchItem[];
   ribbon: IndexRow[];
   phases: Partial<Record<Region, Phase | null>>;
@@ -107,5 +113,5 @@ export interface PriceAlert {
   below?: number;
 }
 
-export type PromptMode = "full" | "anomaly" | "action";
+export type PromptMode = "full" | "anomaly" | "action" | "thesis";
 export type RhythmId = "intraday" | "pre" | "post" | "closed";

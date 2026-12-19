@@ -48,7 +48,13 @@ const REGIONS = Object.keys(REGION_NAMES) as Region[];
 const WATCH_REGION_NAMES: Record<WatchRegion, string> = { ...REGION_NAMES, fund: "场外基金", advisor: "投顾组合" };
 const TRADING = new Set(["morning", "afternoon", "intraday"]);
 const INTRADAY_RHYTHM = new Set(["morning", "lunch_break", "afternoon", "intraday"]);
-const PROMPT_MODES = new Set<PromptMode>(["full", "anomaly", "action"]);
+const PROMPT_MODES = new Set<PromptMode>(["full", "anomaly", "action", "thesis"]);
+const STARTERS = [
+  ["看懂一家公司", "我想看懂一家公司。先问我公司名称，再用财报解释它靠什么赚钱、近期变化、市场预期和最大风险，最后给出可跟踪的条件。"],
+  ["检查持仓", "请先问我持有哪些标的以及各自权重，再检查集中度、重叠敞口和主要风险。不要把自选当作持仓。"],
+  ["筛选股票", "先问我目标市场和筛选偏好，再用 stock-screener 列出符合条件的公司，说明筛选口径和数据缺失。"],
+  ["复盘市场", "请用 market-review 复盘最近一个完成交易日的 A 股市场，指出影响判断的变化和后续验证条件。"],
+];
 const EMPTY_PRESETS: ReadonlyArray<{ id: string; label: string; symbols: string[] }> = [
   { id: "cn-core", label: "一键体验：A股核心", symbols: ["600519", "300750", "510300"] },
   { id: "hk-us-tech", label: "港美科技", symbols: ["00700.HK", "AAPL", "NVDA"] },
@@ -122,6 +128,8 @@ const state = {
   signature: "",
   // Set by the dsh shell when its plugin manager can open this bundle's page (with its Update button).
   pluginPage: false,
+  draft: false,
+  comparing: false,
 };
 
 // ---------- storage ----------
@@ -136,6 +144,11 @@ function savePrefs() {
   });
 }
 
+function ask(prompt: string, successMessage = "已复制问题，请粘贴到对话") {
+  if (state.draft) window.parent.postMessage({ type: "stock-analysis:ask-agent", prompt }, location.origin);
+  else copyPrompt(prompt, successMessage);
+}
+
 function copyPrompt(prompt: string, successMessage: string) {
   if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
     void navigator.clipboard.writeText(prompt).then(
@@ -147,22 +160,32 @@ function copyPrompt(prompt: string, successMessage: string) {
   }
 }
 
-function buildAnalyzePrompt(item: WatchItem | undefined, symbol: string, label: string, mode: PromptMode = "full"): string {
-  const px = item ? watchPrice(item) : null;
-  const pct = item?.quote?.change_pct;
-  const ccy = item ? currencySymbol(item.region) : "";
-  const digits = item ? priceDigits(symbol, item.region, px, false) : 2;
+function quoteContext(item: WatchItem): string[] {
+  if (state.fromCache || state.error || item.quoteError || item.quote?.stale) return [];
   const parts: string[] = [];
+  const px = watchPrice(item);
   if (px !== null) {
-    parts.push(`当前参考价 ${fmtCurrencyPrice(px, ccy, digits)}${num(pct) !== null ? `（日涨跌 ${fmtPct(pct)}）` : ""}`);
+    const value = fmtCurrencyPrice(px, currencySymbol(item.region), priceDigits(item.symbol, item.region, px, false));
+    const meta = formatQuoteMeta(item);
+    parts.push([item.region === "fund" ? `单位净值 ${value}` : `参考价 ${value}`, meta.timeLabel, meta.source].filter(Boolean).join("，"));
+    if (num(item.quote?.change_pct) !== null) parts.push(`日涨跌 ${fmtPct(item.quote?.change_pct)}`);
   }
-  const p30 = periodChange(item?.trend);
-  if (p30 !== null) parts.push(`近30日 ${fmtPct(p30)}`);
+  const trend = item.trendError ? null : item.trend;
+  const change = periodChange(trend);
+  const start = trend?.[0]?.date;
+  const end = trend?.[trend.length - 1]?.date;
+  if (change !== null && start && end) parts.push(`${start} 至 ${end} ${fmtPct(change)}`);
+  return parts;
+}
+
+function buildAnalyzePrompt(item: WatchItem | undefined, symbol: string, label: string, mode: PromptMode = "full"): string {
+  const parts = item ? quoteContext(item) : [];
   const levels = formatAlertLevels(state.alerts[symbol], "prompt");
   if (levels) parts.push(`关注价位：${levels}`);
   const ctx = parts.length ? `（${parts.join("；")}）` : "";
+  if (mode === "thesis") return `请用 thesis-review 复核我关注 ${label}（${symbol}）的理由${ctx}。若没有已确认的规则，先问我关注的原因，拟定验证和失效条件，等我确认再保存。`;
   if (mode === "anomaly") {
-    return `请分析 ${label}（${symbol}）${ctx} 近期价格与量价异动的原因，结合新闻、公告与资金面给出判断。`;
+    return `请分析 ${label}（${symbol}）${ctx} 近期价格与量价异动的原因，核实公告时间和行业表现，区分事实和推断，证据不足就说明原因尚未证实。`;
   }
   if (mode === "action") {
     return `请评估 ${label}（${symbol}）${ctx} 当前的关键支撑位、压力位与观察条件，分别给出空仓观察与已持仓的应对思路。`;
@@ -170,41 +193,39 @@ function buildAnalyzePrompt(item: WatchItem | undefined, symbol: string, label: 
   return `请用 stock-analysis 全面分析 ${label}（${symbol}）${ctx}。`;
 }
 
-function detectRhythm(snap: Snapshot): { id: RhythmId; label: string; title: string } | null {
-  const watchedRegions = new Set<Region>();
-  for (const item of snap.watchlist) {
-    watchedRegions.add(isRegion(item.region) ? item.region : "cn");
-  }
-  const regions = watchedRegions.size ? [...watchedRegions] : [state.region];
-  const phases = regions.map(r => snap.phases?.[r]?.phase ?? "").filter(Boolean);
-  if (!phases.length) return null;
-  if (phases.some(p => INTRADAY_RHYTHM.has(p))) {
-    return { id: "intraday", label: "盘中异动速览", title: "复制盘中自选股异动排查提示词" };
-  }
-  if (phases.some(p => p === "post_market")) {
-    return { id: "post", label: "今日复盘", title: "复制盘后自选股与大盘复盘提示词" };
-  }
-  if (phases.some(p => p === "pre_market")) {
-    return { id: "pre", label: "盘前要点", title: "复制盘前自选股与事件催化提示词" };
-  }
-  if (phases.length === regions.length && phases.every(p => p === "closed")) {
-    return { id: "closed", label: "休市深研", title: "复制休市期间自选股深度体检提示词" };
-  }
-  return null;
+const RHYTHMS: Record<RhythmId, [string, string]> = {
+  intraday: ["盘中异动速览", "核实量价异动及触发的观察条件"],
+  pre: ["盘前要点", "核对隔夜公告及今天的重要事件"],
+  post: ["今日复盘", "对比大盘，解释收盘后值得复核的变化"],
+  closed: ["休市深研", "复核财报质量、估值和风险"],
+};
+
+function rhythmFor(region: Region): RhythmId | undefined {
+  const phase = state.snap?.phases?.[region]?.phase;
+  if (phase && INTRADAY_RHYTHM.has(phase)) return "intraday";
+  if (phase === "post_market") return "post";
+  if (phase === "pre_market") return "pre";
+  if (phase === "closed") return "closed";
 }
 
+const marketOf = (item: WatchItem) => isRegion(item.region) ? item.region : "cn";
+
 function renderRhythm() {
-  const btn = $("rhythm-action");
-  const snap = state.snap;
-  const rhythm = snap && snap.watchlist.length ? detectRhythm(snap) : null;
-  if (!rhythm) {
-    btn.hidden = true;
-    return;
-  }
-  btn.textContent = rhythm.label;
-  btn.title = rhythm.title;
-  btn.dataset.rhythm = rhythm.id;
-  btn.hidden = false;
+  const bar = $("rhythm-action");
+  const items = state.snap?.watchlist ?? [];
+  const regions = new Set(items.map(marketOf));
+  const actions = [...regions].map(region => {
+    const id = rhythmFor(region);
+    const btn = el("button", "detail-btn", REGION_NAMES[region] + " · " + (id ? RHYTHMS[id][0] : "时段未知"));
+    btn.type = "button";
+    btn.dataset.market = region;
+    btn.disabled = !id;
+    return btn;
+  });
+  bar.hidden = !items.length || state.fromCache || Boolean(state.error);
+  bar.replaceChildren(...actions);
+  $("digest-action").hidden = !items.length;
+  $("compare-mode").hidden = items.length < 2 && !state.comparing;
 }
 
 // ---------- rendering ----------
@@ -212,6 +233,11 @@ function renderRhythm() {
 const isTrading = (phase: Phase | null | undefined) => TRADING.has(phase?.phase ?? "");
 
 function renderStatus() {
+  renderRhythm();
+  const status = $("digest-status");
+  status.textContent = state.error || state.fromCache ? "" : state.snap?.digest?.warning ??
+    (state.snap?.watchlist.length && !state.snap.digest ? "当前仅展示行情异动。选择「今天看什么？」核实公告、风险和跟踪条件。" : "");
+  status.hidden = !status.textContent;
   const node = $("status");
   node.replaceChildren();
   const snap = state.snap;
@@ -228,7 +254,6 @@ function renderStatus() {
     node.append(el("span", "live"), document.createTextNode(`${open.map(region => REGION_NAMES[region]).join("、")}交易中 · `));
   }
   node.append(document.createTextNode(state.fromCache ? "显示上次数据，正在更新…" : `${clock(state.lastOk, true)} 已同步`));
-  renderRhythm();
   if (!state.fromCache && [...(snap.ribbon || []), ...snap.market.indices].some(isStale)) {
     node.append(document.createTextNode(" · "), el("span", "warn", "部分指数更新失败"));
   }
@@ -495,7 +520,14 @@ function emptyRow(): HTMLTableRowElement {
   const button = el("button", "btn primary", "添加自选");
   button.type = "button";
   button.dataset.action = "open-add";
-  cell.append(button);
+  const starters = el("div", "empty-presets");
+  STARTERS.forEach(([label], index) => {
+    const btn = el("button", "detail-btn", label);
+    btn.type = "button";
+    btn.dataset.starter = String(index);
+    starters.append(btn);
+  });
+  cell.append(button, starters);
   const presets = el("div", "empty-presets");
   for (const preset of EMPTY_PRESETS) {
     const btn = el("button", "detail-btn", preset.label);
@@ -557,8 +589,16 @@ function renderFocus(items: WatchItem[], alertsEnabled: boolean) {
     bar.replaceChildren();
     return;
   }
+  const digest = state.snap?.digest;
   const candidates: Array<{ item: WatchItem; score: number; reason: string; tone: Direction | "alert"; isAlert: boolean }> = [];
+  const priority = { invalidated: 3, risk: 2, event: 1 };
+  const labels = { invalidated: "逻辑失效", risk: "新增风险", event: "重要事件" };
   for (const item of items) {
+    const news = digest?.items.filter(n => n.symbol === item.symbol).sort((a, b) => priority[b.kind] - priority[a.kind])[0];
+    if (news) {
+      candidates.push({ item, score: 1000 + priority[news.kind], reason: labels[news.kind] + " · " + news.summary, tone: "alert", isAlert: news.kind !== "event" });
+      continue;
+    }
     const quote = item.quote;
     if (!quote || item.quoteError || quote.stale) continue;
     const price = watchPrice(item);
@@ -570,19 +610,19 @@ function renderFocus(items: WatchItem[], alertsEnabled: boolean) {
     const pct = num(quote.change_pct);
     const amp = amplitudePct(quote);
     if (pct !== null && Math.abs(pct) >= 3) {
-      candidates.push({ item, score: Math.abs(pct), reason: fmtPct(pct), tone: dir(pct), isAlert: false });
+      candidates.push({ item, score: Math.min(999, Math.abs(pct)), reason: fmtPct(pct), tone: dir(pct), isAlert: false });
     } else if (amp !== null && amp >= 5) {
-      candidates.push({ item, score: amp * 0.5, reason: `振幅 ${fixed(amp, 1)}%`, tone: dir(pct), isAlert: false });
+      candidates.push({ item, score: Math.min(999, amp * 0.5), reason: `振幅 ${fixed(amp, 1)}%`, tone: dir(pct), isAlert: false });
     }
   }
   candidates.sort((a, b) => b.score - a.score);
-  const top = candidates.slice(0, 3);
+  const top = candidates.filter((entry, index) => index < 3 || (entry.isAlert && entry.score > 1000));
   if (!top.length) {
     bar.hidden = true;
     bar.replaceChildren();
     return;
   }
-  bar.replaceChildren(el("span", "focus-label", "今日焦点"));
+  bar.replaceChildren(el("span", "focus-label", digest?.items.length ? "今日焦点" : "行情异动"));
   for (const entry of top) {
     const pill = el("button", `focus-pill${entry.isAlert ? " is-alert" : ""}`);
     pill.type = "button";
@@ -621,10 +661,16 @@ function renderDetailRow(item: WatchItem, digits: number, hitAlert: string | nul
     addMetric("最低", fmtCurrencyPrice(q?.low, ccy, digits));
     addMetric("昨收", fmtCurrencyPrice(q?.prev_close, ccy, digits));
   }
-  const p30 = periodChange(item.trend);
-  if (p30 !== null) addMetric("30日", fmtPct(p30));
+  const history = item.trendError ? null : item.trend;
+  const change = periodChange(history);
+  if (change !== null && history) addMetric(history[0].date + " 至 " + history[history.length - 1].date, fmtPct(change));
   left.append(metrics);
 
+  if (!state.fromCache && !state.error) {
+    for (const note of state.snap?.digest?.items ?? []) {
+      if (note.symbol === item.symbol) left.append(el("div", "detail-sub", `${note.summary} · ${note.source} · ${note.asOf}`));
+    }
+  }
   const subParts: string[] = [];
   const levels = formatAlertLevels(state.alerts[item.symbol], "badge");
   if (levels) subParts.push(`提醒：${levels}${hitAlert ? `（${hitAlert}）` : ""}`);
@@ -644,12 +690,13 @@ function renderDetailRow(item: WatchItem, digits: number, hitAlert: string | nul
     if (mode) btn.dataset.mode = mode;
     return btn;
   };
-  const rule = state.alerts[item.symbol];
   actions.append(
     makeBtn("全面体检", "analyze", item.symbol, true, "full"),
     makeBtn("异动归因", "analyze", item.symbol, false, "anomaly"),
     makeBtn("关键位评估", "analyze", item.symbol, false, "action"),
-    makeBtn(rule?.above || rule?.below ? "改价格提醒" : "设价格提醒", "alert", item.symbol),
+    makeBtn("跟踪投资逻辑", "analyze", item.symbol, false, "thesis"),
+    makeBtn("分组与提醒", "settings", item.symbol),
+    makeBtn("移出自选", "remove", item.symbol),
   );
 
   panelNode.append(left, actions);
@@ -665,6 +712,12 @@ function renderRows(flash: Map<string, Direction>) {
       if (!valid.has(sym)) state.selected.delete(sym);
     }
   }
+  if ((state.snap?.watchlist.length ?? 0) < 2) {
+    $("compare-mode").hidden = true;
+    state.comparing = false;
+    state.selected.clear();
+  }
+  $("compare-mode").textContent = state.comparing ? "退出对比" : "对比";
   const items = state.snap ? visibleItems() : null;
   const alertsEnabled = !state.fromCache && !state.error;
   const sig = items === null ? "__loading__" : JSON.stringify({
@@ -673,6 +726,8 @@ function renderRows(flash: Map<string, Direction>) {
     filter: state.filter,
     groups: state.groups,
     alerts: state.alerts,
+    comparing: state.comparing,
+    digest: state.snap?.digest,
     selected: [...state.selected],
     expanded: state.expanded,
     alertsEnabled,
@@ -761,7 +816,7 @@ function renderRows(flash: Map<string, Direction>) {
     const flashed = flash.get(item.symbol);
     if (!loadingQuote && flashed) priceNode.classList.add(`flash-${flashed}`);
     const trendCell = el("div", "trend-cell");
-    const chart = sparkCached(`watch:${item.symbol}`, item.trend, 108, 30, digits, item.region === "fund");
+    const chart = !item.trendError && sparkCached(`watch:${item.symbol}`, item.trend, 108, 30, digits, item.region === "fund");
     if (chart) {
       const period = periodChange(item.trend);
       trendCell.append(chart, el("span", `trend-pct ${dir(period)}`, fmtPct(period)));
@@ -776,8 +831,8 @@ function renderRows(flash: Map<string, Direction>) {
     analyze.type = "button";
     analyze.dataset.analyze = item.symbol;
     analyze.dataset.label = fullName;
-    analyze.title = "复制带上下文的分析提示词";
-    analyze.setAttribute("aria-label", `复制 ${fullName} 分析提示词`);
+    analyze.title = "分析这只标的";
+    analyze.setAttribute("aria-label", `分析 ${fullName}`);
     analyze.append(icon(["M4 15l4-4 3 3 5-7", "M13 7h3v3"], 13));
 
     const isSelected = state.selected.has(item.symbol);
@@ -797,31 +852,8 @@ function renderRows(flash: Map<string, Direction>) {
     expandBtn.title = isExpanded ? "收起详情" : "展开详情与快捷提问";
     expandBtn.append(icon([isExpanded ? "M6 12l4-4 4 4" : "M6 8l4 4 4-4"], 13));
 
-    const hasAlert = Boolean(state.alerts[item.symbol]?.above || state.alerts[item.symbol]?.below);
-    const alertBtn = el("button", `row-btn${hasAlert ? " is-set" : ""}`);
-    alertBtn.type = "button";
-    alertBtn.dataset.alert = item.symbol;
-    alertBtn.dataset.label = fullName;
-    alertBtn.title = hasAlert ? "修改或清除价格提醒" : "设置价格阈值提醒";
-    alertBtn.setAttribute("aria-label", `设置 ${fullName} 价格提醒`);
-    alertBtn.append(icon(["M10 3a4.5 4.5 0 0 1 4.5 4.5V12l1.5 2H4l1.5-2V7.5A4.5 4.5 0 0 1 10 3z", "M8.5 16a1.5 1.5 0 0 0 3 0"], 13));
-
-    const groupBtn = el("button", `row-btn${grp ? " is-set" : ""}`);
-    groupBtn.type = "button";
-    groupBtn.dataset.group = item.symbol;
-    groupBtn.dataset.label = fullName;
-    groupBtn.title = grp ? `分组：#${grp}（点击修改）` : "设置自选分组标签";
-    groupBtn.setAttribute("aria-label", `设置 ${fullName} 分组`);
-    groupBtn.append(icon(["M4 6h12", "M4 10h8", "M4 14h6"], 13));
-
-    const remove = el("button", "remove");
-    remove.type = "button";
-    remove.dataset.remove = item.symbol;
-    remove.dataset.label = fullName;
-    remove.setAttribute("aria-label", `从自选中删除 ${fullName}`);
-    remove.title = "删除";
-    remove.append(icon(["M5.5 5.5l9 9", "M14.5 5.5l-9 9"]));
-    actions.append(selectBtn, expandBtn, analyze, alertBtn, groupBtn, remove);
+    if (state.comparing) actions.append(selectBtn);
+    actions.append(analyze, expandBtn);
 
     row.append(
       nameCell,
@@ -1088,7 +1120,7 @@ async function poll(): Promise<void> {
       } else {
         state.signature = signature;
         applySnapshot(snap);
-        writeJson(CACHE_KEY, { savedAt: Date.now(), snap });
+        writeJson(CACHE_KEY, { savedAt: Date.now(), snap: { ...snap, digest: undefined } });
       }
     }
   } catch (error) {
@@ -1290,19 +1322,21 @@ $("refresh").addEventListener("click", async () => {
     button.disabled = false;
   }
 });
-$("rhythm-action").addEventListener("click", () => {
-  const snap = state.snap;
-  if (!snap || !snap.watchlist.length) return;
-  const rhythm = detectRhythm(snap);
-  if (!rhythm) return;
-  const syms = snap.watchlist.map(w => `${w.quote?.name || w.symbol}(${w.symbol})`).join("、");
-  const prompts: Record<RhythmId, string> = {
-    intraday: `现在是盘中交易时段，请帮我快速排查我的自选股（${syms}）中是否有显著放量、异动或触及关键价位的标的，重点说明原因。`,
-    pre: `现在是盘前时段，请帮我梳理我的自选股（${syms}）今日需要关注的隔夜动态、公告或事件催化。`,
-    post: `请结合今日行情做盘后复盘：对比大盘强弱，指出我的自选股（${syms}）里今天变化最显著的标的与原因。`,
-    closed: `现在是休市时段，请帮我对我的自选股（${syms}）做一次财报质量、估值水位与风险排雷体检，挑出最值得重点跟踪的 2-3 只。`,
-  };
-  copyPrompt(prompts[rhythm.id], `已复制「${rhythm.label}」提示词`);
+$("rhythm-action").addEventListener("click", event => {
+  const region = closest<HTMLButtonElement>(event, "button[data-market]")?.dataset.market;
+  if (!isRegion(region) || state.fromCache || state.error) return;
+  const id = rhythmFor(region);
+  const items = state.snap?.watchlist.filter(item => marketOf(item) === region);
+  if (id && items?.length) ask(`请按${REGION_NAMES[region]}当地交易日做${RHYTHMS[id][0]}，仅分析 ${items.map(i => i.symbol).join("、")}。${RHYTHMS[id][1]}，标明数据来源与时间。`);
+});
+$("digest-action").addEventListener("click", () => {
+  const list = state.snap?.watchlist.map(i => [i.symbol, formatAlertLevels(state.alerts[i.symbol], "prompt")].filter(Boolean).join(" "));
+  if (list?.length) ask(`今天有什么值得关注？请用 watchlist-digest 检查 ${list.join("、")}，结合已确认的投资逻辑、最新公告和近期事件，按市场分别说明变化、证据和下一步验证。缺失数据单列。`);
+});
+$("compare-mode").addEventListener("click", () => {
+  state.comparing = !state.comparing;
+  state.selected.clear();
+  renderRows(new Map());
 });
 $("watch-focus").addEventListener("click", event => {
   const pill = closest<HTMLButtonElement>(event, "button[data-focus]");
@@ -1325,31 +1359,20 @@ $("watch-compare").addEventListener("click", event => {
     const picked = snap.watchlist.filter(item => state.selected.has(item.symbol));
     if (picked.length < 2) return;
     const desc = picked.map(item => {
-      const fresh = !state.fromCache && !state.error && !item.quoteError && !item.quote?.stale;
-      const px = fresh ? watchPrice(item) : null;
-      const ccy = currencySymbol(item.region);
-      const digits = priceDigits(item.symbol, item.region, px, false);
-      const trend = fresh && !item.trendError ? item.trend : null;
-      const parts: string[] = [];
-      if (px !== null) {
-        if (item.region === "fund") {
-          const navDate = item.quote?.nav_date ? `，净值日 ${item.quote.nav_date}` : "";
-          parts.push(`单位净值 ${fmtCurrencyPrice(px, ccy, digits)}${navDate}`);
-        } else {
-          parts.push(`现价 ${fmtCurrencyPrice(px, ccy, digits)}`);
-        }
-      }
-      const change = periodChange(trend);
-      const start = trend?.[0]?.date;
-      const end = trend?.[trend.length - 1]?.date;
-      if (change !== null && start && end) parts.push(`${start} 至 ${end} ${fmtPct(change)}`);
+      const parts = quoteContext(item);
       return `${item.quote?.name || item.symbol}（${item.symbol}${parts.length ? `，${parts.join("，")}` : ""}）`;
     }).join("、");
-    const prompt = `请用 compare_stocks 横向对比这 ${picked.length} 只标的：${desc}。统一货币与统计口径，比较估值、成长、盈利能力与风险差异，给出各自适用场景。`;
-    copyPrompt(prompt, `已复制 ${picked.length} 只标的的横向对比提示词`);
+    const prompt = `请用 compare_stocks 横向对比这 ${picked.length} 只标的：${desc}。先取数，注明各市场交易日、币种和财务期间。仅对同口径指标排名，基金与股票分别比较，数据不足时明确说明。`;
+    ask(prompt, `已复制 ${picked.length} 只标的的横向对比提示词`);
   }
 });
 $("rows").addEventListener("click", event => {
+  const starter = closest<HTMLButtonElement>(event, "button[data-starter]");
+  if (starter) {
+    const prompt = STARTERS[Number(starter.dataset.starter)]?.[1];
+    if (prompt) ask(prompt);
+    return;
+  }
   const presetBtn = closest<HTMLButtonElement>(event, "button[data-preset]");
   if (presetBtn?.dataset.preset) {
     const preset = EMPTY_PRESETS.find(p => p.id === presetBtn.dataset.preset);
@@ -1357,7 +1380,7 @@ $("rows").addEventListener("click", event => {
     return;
   }
   const selectBtn = closest<HTMLButtonElement>(event, "button[data-select]");
-  if (selectBtn?.dataset.select) {
+  if (state.comparing && selectBtn?.dataset.select) {
     const sym = selectBtn.dataset.select;
     if (state.selected.has(sym)) state.selected.delete(sym);
     else state.selected.add(sym);
@@ -1380,63 +1403,20 @@ $("rows").addEventListener("click", event => {
     const mode: PromptMode = rawMode && PROMPT_MODES.has(rawMode) ? rawMode : "full";
     const prompt = buildAnalyzePrompt(item, sym, label, mode);
     const modeLabel = mode === "anomaly" ? "异动归因" : mode === "action" ? "关键位评估" : "分析";
-    copyPrompt(prompt, `已复制 ${label} ${modeLabel}提示词`);
+    ask(prompt, `已复制 ${label} ${modeLabel}提示词`);
     return;
   }
-  const alertBtn = closest<HTMLButtonElement>(event, "button[data-alert]");
-  if (alertBtn?.dataset.alert && typeof window.prompt === "function") {
-    const sym = alertBtn.dataset.alert;
-    const cur = state.alerts[sym] || {};
-    const curStr = [cur.above !== undefined ? `>=${cur.above}` : "", cur.below !== undefined ? `<=${cur.below}` : ""].filter(Boolean).join(", ");
-    const input = window.prompt(`设置 ${alertBtn.dataset.label || sym} 价格提醒（格式：>=1800 或 <=1500，可逗号同填，留空清除）`, curStr);
-    if (input !== null) {
-      const trimmed = input.trim();
-      if (!trimmed) {
-        delete state.alerts[sym];
-        savePrefs();
-        renderRows(new Map());
-      } else {
-        const next: PriceAlert = {};
-        let invalid = false;
-        const parts = trimmed.split(/[,，;；]+/).map(s => s.trim()).filter(Boolean);
-        for (const part of parts) {
-          const up = /^>=?\s*(\d+(?:\.\d+)?)$/.exec(part);
-          const dn = /^<=?\s*(\d+(?:\.\d+)?)$/.exec(part);
-          if (up) {
-            const val = Number(up[1]);
-            if (!Number.isFinite(val) || val <= 0) invalid = true;
-            else next.above = val;
-          } else if (dn) {
-            const val = Number(dn[1]);
-            if (!Number.isFinite(val) || val <= 0) invalid = true;
-            else next.below = val;
-          } else {
-            invalid = true;
-          }
-        }
-        if (invalid || (next.above === undefined && next.below === undefined)) {
-          showToast("提醒格式无效，示例：>= 1800, <= 1500（已保留原设置）");
-        } else {
-          state.alerts[sym] = next;
-          savePrefs();
-          renderRows(new Map());
-        }
-      }
-    }
-    return;
-  }
-  const groupBtn = closest<HTMLButtonElement>(event, "button[data-group]");
-  if (groupBtn?.dataset.group && typeof window.prompt === "function") {
-    const sym = groupBtn.dataset.group;
-    const input = window.prompt(`设置 ${groupBtn.dataset.label || sym} 自选分组（如 持仓 / 观察 / 核心，留空清除）`, state.groups[sym] || "");
-    if (input !== null) {
-      const trimmed = input.trim().slice(0, 16);
-      if (trimmed) state.groups[sym] = trimmed;
-      else delete state.groups[sym];
-      savePrefs();
-      renderFilters();
-      renderRows(new Map());
-    }
+  const settings = closest<HTMLButtonElement>(event, "button[data-settings]");
+  if (settings?.dataset.settings) {
+    const sym = settings.dataset.settings;
+    const dialog = $<HTMLDialogElement>("preferences");
+    dialog.dataset.symbol = sym;
+    $("preferences-title").textContent = settings.dataset.label || sym;
+    $("preferences-error").textContent = "";
+    $<HTMLInputElement>("group-name").value = state.groups[sym] || "";
+    $<HTMLInputElement>("price-above").value = String(state.alerts[sym]?.above ?? "");
+    $<HTMLInputElement>("price-below").value = String(state.alerts[sym]?.below ?? "");
+    dialog.showModal();
     return;
   }
   const remove = closest<HTMLButtonElement>(event, "button[data-remove]");
@@ -1450,6 +1430,39 @@ $("rows").addEventListener("click", event => {
   }
   const watchRow = closest<HTMLTableRowElement>(event, "tr.watch-row");
   if (watchRow?.dataset.symbol) toggleExpanded(watchRow.dataset.symbol);
+});
+$("preferences-cancel").addEventListener("click", () => $<HTMLDialogElement>("preferences").close());
+$("preferences-form").addEventListener("submit", event => {
+  event.preventDefault();
+  const dialog = $<HTMLDialogElement>("preferences");
+  const sym = dialog.dataset.symbol;
+  if (!sym || !state.snap?.watchlist.some(item => item.symbol === sym)) {
+    $("preferences-error").textContent = "该标的已移出自选";
+    return;
+  }
+  const levels: PriceAlert = {};
+  for (const key of ["above", "below"] as const) {
+    const value = $<HTMLInputElement>("price-" + key).value.trim();
+    if (!value) continue;
+    if (!Number.isFinite(Number(value)) || Number(value) <= 0) {
+      $("preferences-error").textContent = "提醒价格必须大于零";
+      return;
+    }
+    levels[key] = Number(value);
+  }
+  if (levels.above && levels.below && levels.above <= levels.below) {
+    $("preferences-error").textContent = "涨至价格应高于跌至价格";
+    return;
+  }
+  const group = $<HTMLInputElement>("group-name").value.trim();
+  if (group) state.groups[sym] = group;
+  else delete state.groups[sym];
+  if (levels.above || levels.below) state.alerts[sym] = levels;
+  else delete state.alerts[sym];
+  savePrefs();
+  dialog.close();
+  renderFilters();
+  renderRows(new Map());
 });
 $("watch-undo").addEventListener("click", event => {
   const button = closest<HTMLButtonElement>(event, "button[data-undo]");
@@ -1503,11 +1516,16 @@ $("market-tabs").addEventListener("keydown", event => {
 // Host theme: the parent dsh shell posts its scheme and palette tokens.
 const initialTheme = new URLSearchParams(location.search).get("theme");
 if (initialTheme === "light" || initialTheme === "dark") document.documentElement.dataset.theme = initialTheme;
-window.addEventListener("message", (event: MessageEvent<{ type?: string; scheme?: string; palette?: Record<string, unknown>; pluginPage?: unknown }>) => {
+window.addEventListener("message", (event: MessageEvent<{ type?: string; scheme?: string; palette?: Record<string, unknown>; pluginPage?: unknown; draft?: boolean; prompt?: string }>) => {
   if (event.origin !== location.origin || event.source !== window.parent) return;
   const message = event.data;
+  if (message?.type === "stock-analysis:copy" && typeof message.prompt === "string") {
+    copyPrompt(message.prompt, "无法打开对话，问题已复制");
+    return;
+  }
   if (!message || message.type !== "stock-analysis:theme" || (message.scheme !== "light" && message.scheme !== "dark")) return;
   document.documentElement.dataset.theme = message.scheme;
+  state.draft = message.draft === true;
   state.pluginPage = message.pluginPage === true;
   renderVersion();
   for (const key of ["bg", "surface", "surfaceSubtle", "text", "muted", "border", "accent", "onAccent"]) {

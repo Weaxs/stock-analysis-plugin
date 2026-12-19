@@ -21,7 +21,6 @@
           <span class="update-label">新版本</span>
           <span id="update-version" class="update-version"></span>
         </a>
-        <button id="rhythm-action" class="btn ghost rhythm-btn" type="button" hidden></button>
         <button id="refresh" class="btn ghost" type="button" title="立即刷新全部行情">
           <svg class="refresh-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6v5h-5"/><path d="M18.4 15a7 7 0 1 1-.8-7.8L20 9"/></svg>
           <span>刷新</span>
@@ -47,6 +46,13 @@
       <p id="add-message" class="add-message" role="status" aria-live="polite"></p>
     </form>
 
+    <section class="research" aria-label="自选研究">
+      <button id="digest-action" class="btn primary" type="button" hidden>今天看什么？</button>
+      <div id="rhythm-action" class="rhythms" hidden></div>
+    </section>
+    <div id="digest-status" class="detail-sub" role="status" hidden></div>
+    <div id="watch-focus" class="focus-bar" aria-label="今日焦点" hidden></div>
+
     <section id="ribbon-wrap" class="ribbon" aria-label="主要指数与市场宽度">
       <div class="ribbon-stage">
         <div id="ribbon" class="ribbon-track"></div>
@@ -65,10 +71,10 @@
         <div class="watch-title">
           <h2 id="watch-heading">自选</h2>
           <span id="watch-count" class="count">0</span>
+          <button id="compare-mode" class="detail-btn" type="button" hidden>对比</button>
         </div>
         <div id="filters" class="filters" role="toolbar" aria-label="按市场或产品类型筛选" hidden></div>
       </div>
-      <div id="watch-focus" class="focus-bar" aria-label="今日焦点" hidden></div>
       <div id="watch-compare" class="compare-bar" aria-label="自选股横向对比" hidden></div>
       <div id="watch-error" class="notice" role="alert" hidden></div>
       <div id="watch-undo" class="undo-bar" role="status" aria-live="polite" hidden></div>
@@ -102,6 +108,20 @@
 
     <footer class="foot">报价可能延迟，悬停名称可查看来源与数据时间。交易时段内有页面打开时约每 30 秒更新一次，后台每 5 分钟预热。走势显示最近 30 个有效收盘价或单位净值。<span id="version"></span></footer>
   </div>
+  <dialog id="preferences" aria-labelledby="preferences-title">
+    <form id="preferences-form">
+      <h2 id="preferences-title"></h2>
+      <label>分组<input id="group-name" maxlength="16" placeholder="持仓、观察、核心…"></label>
+      <label>涨至<input id="price-above" type="number" min="0" step="any" placeholder="不限"></label>
+      <label>跌至<input id="price-below" type="number" min="0" step="any" placeholder="不限"></label>
+      <p class="detail-sub">按报价原币或单位净值填写，留空清除。仅在本浏览器打开仪表盘时高亮，不发送通知。</p>
+      <p id="preferences-error" role="alert"></p>
+      <div class="detail-actions">
+        <button type="button" id="preferences-cancel" class="btn ghost">取消</button>
+        <button type="submit" class="btn primary">保存</button>
+      </div>
+    </form>
+  </dialog>
   <div id="tip" class="tip" role="tooltip" hidden></div>
 </body>
 </html>

@@ -82,14 +82,28 @@ try {
   await panel.click();
   await frame.locator('#market-tabs [data-region="us"][aria-selected="true"]').waitFor();
   await row.getByText("123.45", { exact: true }).waitFor();
-  await row.locator("[data-remove]").click();
+  await row.locator("[data-expand]").click();
+  const detail = frame.locator('[data-detail="AAPL"]');
+  await detail.locator("[data-settings]").click();
+  await frame.locator("#group-name").fill("核心");
+  await frame.locator("#price-above").fill("120");
+  await frame.getByRole("button", { name: "保存", exact: true }).click();
+  await row.getByText("#核心").waitFor();
+  await detail.locator("[data-remove]").click();
   await row.waitFor({ state: "detached" });
   assert.deepEqual(symbols(), []);
   await frame.locator("#watch-undo button").click();
   await row.getByText("123.45", { exact: true }).waitFor();
   assert.deepEqual(symbols(), ["AAPL"]);
+  await row.locator("[data-analyze]").click();
+  await page.locator('[contenteditable="true"]').filter({ hasText: "AAPL" }).first().waitFor({timeout: 12000});
+  await panel.click();
+  await frame.locator("#digest-action").click();
+  const draft = page.locator('[contenteditable="true"]').filter({ hasText: "watchlist-digest" }).first();
+  await draft.waitFor({timeout: 12000});
+  assert.match(await draft.innerText(), /stock-analysis.*AAPL/s, "preserves the previous unsent question");
   assert.deepEqual(errors, []);
-  console.log("PASS installed dsh web sidebar, market switch, validation, quote, reload, remove and undo");
+  console.log("PASS installed dsh web sidebar, market switch, validation, quote, reload, remove, undo, preferences and draft handoff");
 } finally {
   await browser?.close();
   if (server?.pid && server.exitCode === null && !server.signalCode) {

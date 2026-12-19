@@ -15,3 +15,7 @@ description: 自选股每日变化追踪。对比上次有效快照，报告新�
 2. 以规范代码为键，提取收盘价、趋势信号、资金方向和风险项，固定单位，风险项按标识排序。缺失或过期字段设 null，保留上次有效值及日期另存于 last_good。采集时间和来源单独放 evidence。首次运行只建基线。
 3. 用 compare_analysis_snapshots(previous=state.snapshot,current=本期快照)。只对确实退出名单的标的报告移除。区分 unavailable 和 recovered，与上次有效数据比较时注明跨度。优先报风险新增、方向反转、用户阈值跨越，普通价格变化汇总。全量失败不推进基线。
 4. 返回 JSON `{run_id,as_of,status,changes:[{symbol,field,before,after,status}],evidence,warnings,next_state:{as_of,snapshot,last_good}}`。status 为 ok、partial 或 blocked。禁止把失效解释为信号解除。blocked 时 next_state 为原状态。宿主核对上一版状态后按 run_id 原子保存成功结果并去重通知，版本冲突时重新读取。
+
+## 可选的仪表盘摘要
+
+仅当宿主指定 STOCK_WATCHLIST_DIGEST_FILE 并授权发布时，交给宿主从成功复核的结果生成独立摘要，原子替换该文件。格式为 `{"expiresAt":"2026-12-19T18:00:00+08:00","items":[{"symbol":"600519","kind":"risk","summary":"应收增速超过收入增速，需核对回款","source":"三季度报告","asOf":"2026-10-30T18:00:00+08:00"}]}`（虚构示例）。由宿主按复核计划指定失效时间，asOf 用已核实的证据发布时间，均带时区。kind 只用 invalidated（已触发失效条件）、risk（新增风险）或 event（重要事件）。不得把缺数据写成失效，不包含持仓金额、私密笔记或原始状态。无法核实时保留原有效文件并报告缺口。

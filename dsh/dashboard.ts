@@ -278,7 +278,27 @@ function trendRows(value: unknown): Array<{ date: string; close: number }> {
     .filter(row => Number.isFinite(row.close) && row.close > 0);
 }
 
+// Only the host writes research state. Expose the dated, public summary of watched symbols.
+function readDigest(file: string, symbols: string[]): import("./web/types.js").WatchDigest {
+  try {
+    const { expiresAt, items } = JSON.parse(readFileSync(file, "utf8"));
+    const dated = (value: unknown) => typeof value === "string" && /(?:Z|[+-]\d\d:\d\d)$/.test(value) && Number.isFinite(Date.parse(value));
+    if (!dated(expiresAt) || !Array.isArray(items)) throw new Error();
+    if (Date.parse(expiresAt) <= Date.now()) return { items: [], warning: "跟踪摘要已过期，请重新复核" };
+    const watched = new Map(symbols.map(s => [dashboardQuoteSymbol(s), s]));
+    return { items: items.flatMap(({ symbol, kind, summary, source, asOf }) => {
+      if (![symbol, summary, source].every(s => typeof s === "string" && s.trim()) ||
+          !["invalidated", "risk", "event"].includes(kind) || !dated(asOf) || Date.parse(asOf) > Date.now()) throw new Error();
+      const saved = watched.get(dashboardQuoteSymbol(symbol));
+      return saved ? [{ symbol: saved, kind, summary, source, asOf }] : [];
+    }) };
+  } catch {
+    return { items: [], warning: "无法读取跟踪摘要，请检查宿主输出" };
+  }
+}
+
 export interface DashboardOptions {
+  digestFile?: string;
   runPy: RunPy;
   watchlistFile: string;
   webDir: string;
@@ -607,6 +627,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
     kick();
     void checkLatest();
     return {
+      digest: options.digestFile ? readDigest(options.digestFile, symbols) : undefined,
       watchlist: symbols.map(symbol => {
         const quote = slotView(`quote:${symbol}`);
         const trend = slotView(`trend:${symbol}`);
@@ -824,7 +845,7 @@ export function registerDashboard(
     c.effect(() => {
       // Fresh worker pool per webServer activation so Cordis service restarts do not reuse a disposed pool.
       const runner = createRunner?.();
-      const handler = createDashboardHandler({ runPy: runner?.runPy ?? runPy, watchlistFile, webDir, warm: true, plugin });
+      const handler = createDashboardHandler({ runPy: runner?.runPy ?? runPy, watchlistFile, webDir, digestFile: process.env.STOCK_WATCHLIST_DIGEST_FILE, warm: true, plugin });
       const disposeRoute = c.webServer.register({ kind: "prefix", path: DASHBOARD_BASE, handler });
       return () => {
         handler.dispose();

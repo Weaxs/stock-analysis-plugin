@@ -13,7 +13,7 @@ description: 综合股票分析：联合技术、基本面、资金、消息和�
 - 综合报告将推断写入 core_conclusion.one_sentence，最关键的可验证事实写入 key_fact，明确哪些证据可能推翻判断并填 next_check。有同口径历史判断才填 change_since_last，注明比较日期。risk_warning 首项写最强反证或风险，data_quality.limitations 首项写最大缺口及它阻止了什么判断。各项简短，不重复枚举所有返回字段。
 - 没有可验证的依据时省略 time_sensitivity 和数值仓位。区分新增资金和已有持仓，观望不能推导出目标仓位为零。评分须解释依据，不能把中性分当作真实信号。区分请求参数和实际结果，文件名不能作为数据来源，未执行的筛查不推断维度、标记或结果。
 
-批量研究、子任务分工、网页原文补证或报告文件交付时，必须读取[宿主研究与报告交付](references/host-workflows.md)。最终回复用 renderer 的 `final=true`；仍需保存附件、发送或继续分析时保持默认 false。
+批量研究、子任务分工、网页原文补证或报告文件交付时，必须读取[宿主研究与报告交付](references/host-workflows.md)。需要渲染报告时，最终回复用 renderer 的 `final=true`；仍需保存附件、发送或继续分析时保持默认 false。
 
 在启用原生工具发现的 Pi 中，所需工具尚未暴露时，先用 `tool_search` 搜索确切工具名或英文关键词，再按本文流程调用；其搜索器目前不对中文分词。旧 Pi 或其他宿主按当前实际提供的工具直接执行。
 
@@ -101,7 +101,7 @@ python3 scripts/gather.py <symbol>
 - 可能影响股价的事件
 
 **风险筛查**：
-- 7维度风险标记（估值极端/技术预警/解禁到期/内部人减持/业绩预警/监管处罚/行业政策）
+- 只列本次 screen_risk 实际返回的风险项；未运行时省略整个风险筛查对象，不能声称检查过任何维度。
 - 风险评级（low/medium/high/unknown）和一票否决（veto_buy）；查看 data_complete、warnings，unknown 或 null 表示缺少数据，不能据此判定低风险或已通过检查
 - 如果 veto_buy=true，必须在报告中醒目提示
 

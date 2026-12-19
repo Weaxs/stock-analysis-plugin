@@ -31,6 +31,7 @@ function element() {
     append(...nodes: unknown[]) { this.children.push(...nodes); },
     appendChild(node: unknown) { this.children.push(node); },
     replaceChildren(...nodes: unknown[]) { this.children.length = 0; this.children.push(...nodes); },
+    showModal() { this.hidden = false; }, close() { this.hidden = true; },
     remove() {},
     setAttribute() {}, focus() {}, scrollBy() {}, scrollIntoView() {},
     querySelector() { return element(); },
@@ -62,7 +63,6 @@ const postedMessages: unknown[] = [];
 const window = {
   innerWidth: 1024,
   parent: null as unknown,
-  prompt: undefined as ((msg?: string, def?: string) => string | null) | undefined,
   postMessage(msg: unknown) { postedMessages.push(msg); },
   addEventListener(type: string, fn: (event: unknown) => void) {
     windowListeners.set(type, [...(windowListeners.get(type) ?? []), fn]);
@@ -102,9 +102,10 @@ const fundAndAdvisor = [
   },
 ];
 let currentPhases: Record<string, { phase?: string }> = {};
+let digest: unknown;
 function payload(tradeDate: string | null = null) {
   return {
-    watchlist: fundAndAdvisor, ribbon: [], phases: currentPhases,
+    digest, watchlist: fundAndAdvisor, ribbon: [], phases: currentPhases,
     market: { region: "cn", indices: [] },
     stats: {
       cn: {
@@ -270,28 +271,28 @@ await new Promise(resolve => setTimeout(resolve, 10));
 assert(JSON.stringify(byId("watch-toast").children).includes("剪贴板不可用"));
 clipboardShouldReject = false;
 
-// Group & price alert thresholds: whitespace like '>= 1.5' parses cleanly, invalid non-empty input preserves existing alert.
-window.prompt = () => "核心";
-const groupBtn = { dataset: { group: "018147", label: "建信新兴市场混合(QDII)C" } };
-for (const listener of byId("rows").listeners.get("click") ?? []) {
-  listener({ target: { closest: (sel: string) => (sel === "button[data-group]" ? groupBtn : null) } });
+function clickRow(selector: string, dataset: Record<string, string>) {
+  for (const listener of byId("rows").listeners.get("click") ?? []) {
+    listener({ target: { closest: (sel: string) => sel === selector ? { dataset } : null } });
+  }
 }
-window.prompt = () => ">= 1.5";
-const alertBtn = { dataset: { alert: "018147", label: "建信新兴市场混合(QDII)C" } };
-for (const listener of byId("rows").listeners.get("click") ?? []) {
-  listener({ target: { closest: (sel: string) => (sel === "button[data-alert]" ? alertBtn : null) } });
+function saveSettings() {
+  for (const listener of byId("preferences-form").listeners.get("submit") ?? []) listener({ preventDefault() {} });
 }
+clickRow("button[data-settings]", { settings: "018147" });
+byId("group-name").value = "核心";
+byId("price-above").value = "1.5";
+saveSettings();
 const updatedRows = JSON.stringify(byId("rows").children);
-assert(updatedRows.includes("#核心"), "custom group badge rendered");
-assert(updatedRows.includes("触达 ≥ 1.5"), "triggered price alert badge rendered with whitespace in input");
-
-window.prompt = () => "not-a-valid-alert";
-for (const listener of byId("rows").listeners.get("click") ?? []) {
-  listener({ target: { closest: (sel: string) => (sel === "button[data-alert]" ? alertBtn : null) } });
-}
-assert(JSON.stringify(byId("watch-toast").children).includes("提醒格式无效"), "invalid alert format notifies user in toast");
-assert(JSON.stringify(byId("watch-undo").children).includes("撤销"), "invalid alert toast preserves undo bar");
-assert(JSON.stringify(byId("rows").children).includes("触达 ≥ 1.5"), "existing alert preserved after invalid input");
+assert(updatedRows.includes("#核心") && updatedRows.includes("触达 ≥ 1.5"));
+clickRow("button[data-settings]", { settings: "018147" });
+assert.equal(byId("price-above").value, "1.5");
+byId("price-below").value = "2";
+saveSettings();
+assert.match(byId("preferences-error").textContent, /应高于/);
+assert(JSON.stringify(byId("watch-undo").children).includes("撤销"));
+assert(JSON.stringify(byId("rows").children).includes("触达 ≥ 1.5"));
+for (const listener of byId("preferences-cancel").listeners.get("click") ?? []) listener({});
 
 // A retained price is still visible, but only a fresh quote can trigger an alert.
 async function checkAlert(expected: boolean) {
@@ -401,10 +402,10 @@ await new Promise(resolve => setTimeout(resolve, 10));
 assert(copiedTexts.at(-1)?.includes("关注价位：上方 1.5"), "copied prompt carries configured alert level");
 assert(!copiedTexts.at(-1)?.includes("我目前空仓观察"), "copied prompt does not fabricate holding status");
 
-// Unknown market phases keep rhythm action hidden; explicit phases drive button label and prompt.
-assert.equal(byId("rhythm-action").hidden, true, "rhythm action stays hidden until a market phase is known");
-
-// Mixed closed + unknown watched regions must not fall back to global closed rhythm.
+async function refresh() {
+  for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
+  await new Promise(resolve => setTimeout(resolve, 10));
+}
 const apple = {
   symbol: "AAPL", region: "us",
   quote: { name: "Apple", price: 200, change_pct: 0.5 },
@@ -412,32 +413,20 @@ const apple = {
 } as unknown as (typeof fundAndAdvisor)[number];
 fundAndAdvisor.push(apple);
 currentPhases = { cn: { phase: "closed" } };
-for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
-await new Promise(resolve => setTimeout(resolve, 10));
-assert.equal(byId("rhythm-action").hidden, true, "closed CN + unknown US keeps rhythm action hidden");
-fundAndAdvisor.pop();
-
-currentPhases = { cn: { phase: "closed" } };
-for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
-await new Promise(resolve => setTimeout(resolve, 10));
-assert.equal(byId("rhythm-action").hidden, false, "explicit closed phase shows rhythm action");
-assert.equal(byId("rhythm-action").textContent, "休市深研");
-copiedTexts.length = 0;
-for (const listener of byId("rhythm-action").listeners.get("click") ?? []) {
-  listener({});
-}
-await new Promise(resolve => setTimeout(resolve, 10));
-assert(copiedTexts.length === 1 && copiedTexts[0].includes("018147"), "rhythm action copies session-aware watchlist prompt");
-
+await refresh();
+assert.match(JSON.stringify(byId("rhythm-action").children), /美股 · 时段未知/);
 currentPhases = { cn: { phase: "post_market" }, us: { phase: "pre_market" } };
-for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
-await new Promise(resolve => setTimeout(resolve, 10));
-assert.equal(byId("rhythm-action").textContent, "今日复盘", "CN post_market shows 今日复盘 even when US is pre_market");
-
-currentPhases = { cn: { phase: "lunch_break" }, us: { phase: "closed" } };
-for (const listener of byId("refresh").listeners.get("click") ?? []) await listener({});
-await new Promise(resolve => setTimeout(resolve, 10));
-assert.equal(byId("rhythm-action").textContent, "盘中异动速览", "CN lunch_break stays in intraday rhythm");
+await refresh();
+const markets = JSON.stringify(byId("rhythm-action").children);
+assert(markets.includes("今日复盘") && markets.includes("盘前要点"));
+for (const listener of byId("rhythm-action").listeners.get("click") ?? []) {
+  listener({ target: { closest: () => ({ dataset: { market: "us" } }) } });
+}
+assert(copiedTexts.at(-1)?.includes("AAPL") && !copiedTexts.at(-1)?.includes("018147"));
+currentPhases = { cn: { phase: "lunch_break" } };
+fundAndAdvisor.pop();
+await refresh();
+assert.match(JSON.stringify(byId("rhythm-action").children), /盘中异动速览/);
 
 // Detail row uses colSpan=7 when turnover column is hidden (fund/advisor rows have no turnover).
 const detailRow = byId("rows").children.find((node: unknown) => (node as { className?: string }).className === "detail-row") as { children?: Array<{ colSpan?: number }> } | undefined;
@@ -445,6 +434,8 @@ assert.equal(detailRow?.children?.[0]?.colSpan, 7, "detail row colSpan matches 7
 
 // Multi-select compare bar appears when >= 2 rows are selected and copies a compare_stocks prompt.
 assert.equal(byId("watch-compare").hidden, true, "compare bar hidden before selection");
+assert(!JSON.stringify(byId("rows").children).includes('"select":"018147"'));
+for (const listener of byId("compare-mode").listeners.get("click") ?? []) listener({});
 for (const sym of ["018147", "TIAA001001"]) {
   const selBtn = { dataset: { select: sym } };
   for (const listener of byId("rows").listeners.get("click") ?? []) {
@@ -518,6 +509,16 @@ for (const listener of byId("watch-compare").listeners.get("click") ?? []) {
   listener({ target: { closest: (sel: string) => (sel === "button[data-compare-clear]" ? clearCompareBtn : null) } });
 }
 assert.equal(byId("watch-compare").hidden, true, "clearing selection hides compare bar");
+
+digest = { items: [{ symbol: "TIAA001001", kind: "invalidated", summary: "回款条件未达标", source: "季报", asOf: "2026-10-30T01:00:00Z" }] };
+await refresh();
+const focusText = JSON.stringify(byId("watch-focus").children);
+assert(focusText.includes("逻辑失效") && focusText.indexOf("回款条件未达标") < focusText.indexOf("触达"));
+for (const listener of windowListeners.get("message") ?? []) {
+  listener({ origin: "http://dashboard.local", source: window, data: { type: "stock-analysis:theme", scheme: "dark", draft: true } });
+}
+clickRow("button[data-analyze]", { analyze: "018147", mode: "thesis" });
+assert.match(JSON.stringify(postedMessages.at(-1)), /thesis-review/);
 
 // Empty-state preset button adds preset symbols via /api/watchlist.
 const presetBtn = { dataset: { preset: "cn-core" } };

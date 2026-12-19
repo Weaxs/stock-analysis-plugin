@@ -384,3 +384,10 @@ def test_stock_summary_distinguishes_evidence_change_and_unknowns(template):
         assert value in first
     assert "2026-10-10" in text and "样例" in text
     assert text.count("应收增速高于收入") == 1
+
+
+def test_sparse_stock_report_does_not_invent_technical_sections():
+    text = report_renderer.render("stock", "full", {"stock_name": "示例", "stock_code": "600519"})["content"]
+    assert "技术与价格结构" not in text
+    assert "相比上次" not in text
+    assert "无显著风险标记" not in text
