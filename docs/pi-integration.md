@@ -125,7 +125,6 @@ git pull && npm install
 
 ```
 stock-analysis-plugin/
-├── pi/roam/              # Pi Roam 看板，仅源码安装
 ├── pi/index.ts           # Pi Extension 入口，注册 83 个工具和 26 个 Skill
 ├── tools/                # 共享 Python CLI
 ├── skills/               # SKILL.md
