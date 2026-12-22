@@ -1,4 +1,6 @@
 # 股票分析插件 · stock-analysis-plugin
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-weaxs-stock-analysis-plugin-421b2972/badge.svg)](https://www.tensorblock.co/mcp/servers/github-weaxs-stock-analysis-plugin-421b2972)
+
 
 [![npm](https://img.shields.io/npm/v/stock-analysis-plugin?label=npm&logo=npm)](https://www.npmjs.com/package/stock-analysis-plugin)
 [![PyPI](https://img.shields.io/pypi/v/stock-analysis-plugin?label=pypi&logo=pypi&logoColor=white)](https://pypi.org/project/stock-analysis-plugin/)
