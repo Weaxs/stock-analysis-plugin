@@ -586,13 +586,18 @@ try {
         child.on("exit", code => code === 0 ? resolve() : reject(new Error(stderr || `writer exited ${code}`)));
       });
     }
-    // Kill a real writer after acquisition, while it reads the protected file.
+    // Windows reports a numeric status for self-termination. Use a distinct exit
+    // code there so an unrelated child error cannot satisfy the crash check.
+    const crashStatus = 86;
     const crash = `
       import fs from "node:fs";
       import { syncBuiltinESMExports } from "node:module";
       const read = fs.readFileSync;
       fs.readFileSync = (path, ...args) => {
-        if (path === process.env.WATCHLIST_TEST_FILE) process.kill(process.pid, "SIGKILL");
+        if (path === process.env.WATCHLIST_TEST_FILE) {
+          if (process.platform === "win32") process.exit(${crashStatus});
+          process.kill(process.pid, "SIGKILL");
+        }
         return read(path, ...args);
       };
       syncBuiltinESMExports();
@@ -601,7 +606,7 @@ try {
     `;
     assert.throws(() => execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", crash], {
       env: { ...process.env, WATCHLIST_TEST_FILE: crossFile },
-    }), { signal: "SIGKILL" });
+    }), process.platform === "win32" ? { status: crashStatus, signal: null } : { signal: "SIGKILL" });
     assert(statSync(crossFile + ".lock").isDirectory());
     await Promise.all([writer("A"), writer("B")]);
     assert.equal(readWatchlist(crossFile).length, 20, "two processes cannot erase each other's additions");
