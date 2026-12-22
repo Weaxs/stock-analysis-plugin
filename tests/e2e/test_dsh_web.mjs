@@ -68,6 +68,18 @@ try {
   const dashboard = page.locator('iframe[title="股票仪表盘"]');
   const drag = dashboard.locator('..').locator(':scope > [data-window-drag]');
   await frame.locator("#refresh").waitFor();
+  await frame.locator("#ribbon .breadth-bar").nth(2).waitFor();
+  const ribbon = frame.locator("#ribbon");
+  assert.equal(await ribbon.locator(".tile").count(), 11);
+  assert.equal(await ribbon.locator(".spark").count(), 0);
+  for (const width of [1062, 364]) {
+    await ribbon.evaluate((node, width) => { node.parentElement.style.width = width + "px"; }, width);
+    assert(await ribbon.evaluate(node => [node, ...node.querySelectorAll(".tile, .rgroup-head")]
+      .every(el => el.scrollWidth <= el.clientWidth)), "all indices fit without horizontal scrolling");
+    assert.deepEqual(await ribbon.locator(".rgroup:has(.breadth-bar)").evaluateAll(groups =>
+      groups.map(group => group.querySelector(".tile").dataset.region)), ["cn", "hk", "us"]);
+  }
+  await ribbon.evaluate(node => node.parentElement.style.removeProperty("width"));
   assert.equal(await drag.count(), 1, "dsh needs a drag region outside the iframe");
   await drag.waitFor();
   assert.equal(await drag.evaluate(el => getComputedStyle(el).webkitAppRegion), "drag");

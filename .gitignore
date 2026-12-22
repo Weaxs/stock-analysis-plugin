@@ -74,3 +74,7 @@ dsh/*.tgz
 
 # Local price snapshots and downloaded source evidence
 outputs/trend-relative-selection-2026-10-16/
+
+# Local Pi Roam bundle
+!roam/plugin.json
+roam/dist/

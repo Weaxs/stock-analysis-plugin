@@ -1,0 +1,29 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { defineFacet, untilAborted } from "@earendil-works/pi-roam/v1";
+import { admitOwner } from "@earendil-works/pi-roam/v1/server";
+import { createDashboardHandler } from "../dsh/dashboard.ts";
+import { resolvePython } from "../scripts/venv-python.mjs";
+import { executePython } from "../dsh/executor.ts";
+import { Market } from "./plugin.ts";
+
+declare const ROOT: string;
+
+export default defineFacet(host => {
+  host.serve(Market, (_params, _principal, _admitted, self) => {
+    const dashboard = createDashboardHandler({
+      webDir: ROOT,
+      watchlistFile: process.env.STOCK_WATCHLIST_FILE || join(homedir(), ".pi", "stock-analysis", "watchlist.json"),
+      runPy: (script, args, timeoutMs, signal) =>
+        executePython(resolvePython(ROOT), [join(ROOT, "tools", script), ...args], timeoutMs, signal),
+    });
+    self.onLive(ctx => untilAborted(ctx).finally(dashboard.dispose));
+    return {
+      async request({ path, method, body }) {
+        const url = new URL(path, "https://dashboard.local/");
+        const result = await dashboard.api(url.pathname, method, url.searchParams, async () => JSON.parse(body));
+        return JSON.stringify(result);
+      },
+    };
+  }, { admit: admitOwner, untraced: true });
+});

@@ -311,7 +311,13 @@ export interface DashboardOptions {
   plugin?: PluginVersion;
 }
 
+type DashboardApi = (
+  rest: string, method: string | undefined, query: URLSearchParams,
+  readBody: () => Promise<{ op?: string; symbols?: unknown } | null>,
+) => Promise<{ status: number; value: unknown }>;
+
 type DashboardHandler = ((req: IncomingMessage, res: ServerResponse) => Promise<void>) & {
+  api: DashboardApi;
   tick: () => Promise<void>;
   settle: () => Promise<void>;
   dispose: () => void;
@@ -680,40 +686,36 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
     timer.unref();
   }
 
-  const handler = (async (req: IncomingMessage, res: ServerResponse) => {
+  const api: DashboardApi = async (rest, method, query, readBody) => {
+    const reply = (status: number, value: unknown) => ({ status, value });
     try {
-      const url = new URL(req.url ?? "/", "http://dashboard.local");
-      if (url.pathname !== DASHBOARD_BASE && !url.pathname.startsWith(`${DASHBOARD_BASE}/`)) return sendJson(res, 404, { error: "Not found" });
-      const rest = url.pathname.slice(DASHBOARD_BASE.length) || "/";
-      if (rest.startsWith("/api/")) assertApiAccess(req);
-
       if (rest === "/api/snapshot") {
-        if (req.method !== "GET") return sendJson(res, 405, { error: "Method not allowed" });
-        return sendJson(res, 200, snapshot(parseRegion(url.searchParams.get("region"))));
+        if (method !== "GET") return reply(405, { error: "Method not allowed" });
+        return reply(200, snapshot(parseRegion(query.get("region"))));
       }
       if (rest === "/api/refresh") {
-        if (req.method !== "POST") return sendJson(res, 405, { error: "Method not allowed" });
+        if (method !== "POST") return reply(405, { error: "Method not allowed" });
         for (const entry of slots.values()) if (!entry.running) entry.force = true;
         kick();
         void checkLatest(true);
-        return sendJson(res, 202, { ok: true, pending: limiter.queued });
+        return reply(202, { ok: true, pending: limiter.queued });
       }
       if (rest === "/api/watchlist") {
-        if (req.method === "GET") return sendJson(res, 200, { symbols: cachedWatchlist() });
-        if (req.method === "POST") {
-          const body = await readJson(req);
+        if (method === "GET") return reply(200, { symbols: cachedWatchlist() });
+        if (method === "POST") {
+          const body = await readBody();
           if (!body?.op) throw new HttpError(400, "必须指定 add 或 remove 操作");
           const saved = await updateWatchlist(watchlistFile, body.op, body.symbols);
           watchlistCache = null;
           kick();
-          return sendJson(res, 200, { symbols: saved });
+          return reply(200, { symbols: saved });
         }
-        return sendJson(res, 405, { error: "Method not allowed" });
+        return reply(405, { error: "Method not allowed" });
       }
       if (rest === "/api/search") {
-        if (req.method !== "GET") return sendJson(res, 405, { error: "Method not allowed" });
-        const q = (url.searchParams.get("q") ?? "").trim();
-        if (!q) return sendJson(res, 200, { query: "", results: [] });
+        if (method !== "GET") return reply(405, { error: "Method not allowed" });
+        const q = (query.get("q") ?? "").trim();
+        if (!q) return reply(200, { query: "", results: [] });
         if (q.length > 64) throw new HttpError(400, "搜索关键词过长");
         const raw = await limiter.run(0, () => runPy("name_resolver.py", ["resolve", q, "--top", "8"], 15_000, abort.signal));
         const parsed = parseJson(raw);
@@ -729,9 +731,25 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
             region: symbolRegion(item.code),
             score: typeof item.score === "number" ? item.score : null,
           }));
-        return sendJson(res, 200, { query: q, results });
+        return reply(200, { query: q, results });
       }
-      if (rest.startsWith("/api/")) return sendJson(res, 404, { error: "Not found" });
+      return reply(404, { error: "Not found" });
+    } catch (error) {
+      if (error instanceof HttpError) return reply(error.status, { error: error.message });
+      throw error;
+    }
+  };
+
+  const handler = (async (req: IncomingMessage, res: ServerResponse) => {
+    try {
+      const url = new URL(req.url ?? "/", "http://dashboard.local");
+      if (url.pathname !== DASHBOARD_BASE && !url.pathname.startsWith(`${DASHBOARD_BASE}/`)) return sendJson(res, 404, { error: "Not found" });
+      const rest = url.pathname.slice(DASHBOARD_BASE.length) || "/";
+      if (rest.startsWith("/api/")) {
+        assertApiAccess(req);
+        const { status, value } = await api(rest, req.method, url.searchParams, () => readJson(req));
+        return sendJson(res, status, value);
+      }
       if (req.method !== "GET" && req.method !== "HEAD") return sendJson(res, 404, { error: "Not found" });
 
       const asset = STATIC_FILES.get(rest as "/" | "/app.js" | "/style.css");
@@ -778,6 +796,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
       return sendJson(res, 500, { error: message });
     }
   }) as DashboardHandler;
+  handler.api = api;
   handler.tick = tick;
   handler.settle = settle;
   handler.dispose = () => {

@@ -1,0 +1,44 @@
+import { build } from "esbuild";
+import { writeFile, copyFile, mkdir, readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+process.chdir(root);
+const out = process.argv[2] ?? "roam/dist";
+await mkdir(out, { recursive: true });
+for (const file of ["plugin.json", "plugin.ts", "web.tsx", "README.md"]) {
+  await copyFile("roam/" + file, out + "/" + file);
+}
+// Scope the shared page to its own document and timers. Roam supplies fetch over its authenticated RPC.
+const app = await build({ entryPoints: ["dsh/web/app.ts"], bundle: true, write: false, target: "es2020" });
+await build({
+  entryPoints: ["roam/server.ts"], bundle: true, platform: "node", format: "esm",
+  external: ["@earendil-works/*", "./plugin.ts"], outfile: out + "/server.ts",
+  define: { ROOT: JSON.stringify(root) },
+});
+
+const css = await readFile("dsh/web/style.css", "utf8");
+const html = (await readFile("dsh/web/index.html", "utf8"))
+  .replace('<link rel="stylesheet" href="./style.css">', "")
+  .replace('<script src="./app.js" defer></script>', "")
+  .replace("DeepSeek Harness", "Pi Roam");
+await writeFile(out + "/dashboard.js", `
+export const html = ${JSON.stringify(html)};
+export function mount(window, fetch) {
+  const { document, location, navigator, localStorage } = window;
+  const sheet = new window.CSSStyleSheet();
+  sheet.replaceSync(${JSON.stringify(css)});
+  document.adoptedStyleSheets = [sheet];
+  const setTimeout = window.setTimeout.bind(window);
+  const clearTimeout = window.clearTimeout.bind(window);
+  ${app.outputFiles[0].text}
+}
+`);
+await writeFile(out + "/tsconfig.json", JSON.stringify({
+  extends: "@earendil-works/pi-roam/tsconfig.plugin.json", include: ["*.ts", "*.tsx"],
+}));
+await writeFile(out + "/package.json", JSON.stringify({
+  name: "weaxs-stock-roam", version: "0.1.0", private: true, type: "module",
+  devDependencies: { "@earendil-works/pi-roam": "1.10.0" },
+  peerDependencies: { "@earendil-works/pi-roam": "^1.10.0" },
+}));

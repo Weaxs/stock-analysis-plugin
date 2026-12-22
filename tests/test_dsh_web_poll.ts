@@ -105,7 +105,11 @@ let currentPhases: Record<string, { phase?: string }> = {};
 let digest: unknown;
 function payload(tradeDate: string | null = null) {
   return {
-    digest, watchlist: fundAndAdvisor, ribbon: [], phases: currentPhases,
+    digest, watchlist: fundAndAdvisor, phases: currentPhases,
+    ribbon: ["cn", "hk", "us", "jp", "kr", "tw"].map(region => ({
+      region, code: region, quote: { price: 12345.67, change_pct: 1.23 },
+      trend: [{ close: 12000 }, { close: 12345.67 }],
+    })),
     market: { region: "cn", indices: [] },
     stats: {
       cn: {
@@ -189,6 +193,15 @@ const result = await build({
 storage.set("stock-dashboard:v2:prefs", JSON.stringify({ alerts: { "018147": { above: 1.6 } } }));
 storage.set("stock-dashboard:v3:snapshot", JSON.stringify({ savedAt: Date.now(), snap: payload() }));
 vm.runInNewContext(result.outputFiles[0].text, sandbox, { filename: "app.js" });
+
+const ribbon = JSON.stringify(byId("ribbon").children);
+assert.equal(byId("ribbon").children.length, 6);
+const [cnGroup, hkGroup] = byId("ribbon").children;
+assert(JSON.stringify(cnGroup).includes("上涨 190 家"));
+assert(JSON.stringify(cnGroup).includes("breadth-bar"));
+assert(!JSON.stringify(hkGroup).includes("上涨 190 家"));
+assert(ribbon.includes("12,345.67") && ribbon.includes("+1.23%"));
+assert(!ribbon.includes("spark"), "market overview stays numeric even when trends are available");
 
 const cachedRows = JSON.stringify(byId("rows").children);
 assert(cachedRows.includes("1.7160") && !cachedRows.includes("触达"), "cached data cannot trigger alerts");

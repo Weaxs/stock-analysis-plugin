@@ -303,6 +303,13 @@ try {
     const dashboard = createDashboardHandler({ runPy: py.runPy, watchlistFile: file, webDir });
     await dashboard.tick();
     const [fund, advisor] = (await call(dashboard, get("/stock-analysis/api/snapshot"))).json().watchlist;
+    // Roam invokes the same operations after host admission, without a Node HTTP request.
+    const read = (path: string) => dashboard.api(path, "GET", new URLSearchParams(), async () => null);
+    const snapshot = await read("/api/snapshot");
+    assert.equal(snapshot.status, 200);
+    assert.deepEqual(JSON.parse(JSON.stringify(snapshot.value)).watchlist, [fund, advisor]);
+    assert.equal((await read("/api/refresh")).status, 405);
+    assert.equal((await read("/app.js")).status, 404);
     assert.equal(advisor.region, "advisor");
     assert.equal(advisor.quote.name, "长钱账户");
     assert.equal(advisor.trend, null);
