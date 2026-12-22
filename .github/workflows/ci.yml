@@ -160,6 +160,9 @@ jobs:
       - name: dsh dashboard and watchlist regressions
         run: npx tsx tests/test_dsh_dashboard.ts
 
+      - name: Roam bundle and dashboard RPC
+        run: node tests/test_roam.mjs
+
       - name: dsh browser poll regression
         run: npx tsx tests/test_dsh_web_poll.ts
 

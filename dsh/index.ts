@@ -1,7 +1,6 @@
 import { callTool, TOOL_SCHEMAS } from "../scripts/tool-calls.mjs";
-import { cliJson, failureMessage, withoutNulls } from "../scripts/cli-json.mjs";
-import { commandTimeout } from "../scripts/cli-timeout.mjs";
-import { execFileTree } from "../scripts/exec-process.mjs";
+import { withoutNulls } from "../scripts/cli-json.mjs";
+import { executePython } from "./executor.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -16,19 +15,8 @@ import { registerDashboard } from "./dashboard.js";
 import { PythonWorkerPool } from "./worker-pool.js";
 
 // Indirected so tests can replace the executor without touching node:child_process.
-type Executor = (bin: string, argv: string[], timeoutMs?: number, signal?: AbortSignal) => Promise<string>;
-
-export const __defaultExecutor: Executor = async (bin, argv, timeoutMs, signal) => {
-  try {
-    const stdout = await execFileTree(bin, argv, { timeoutMs: timeoutMs ?? commandTimeout(argv[0], argv.slice(1)), signal });
-    return cliJson(stdout);
-  } catch (error) {
-    // stderr and command arguments are never surfaced.
-    const failed = error as { stdout?: string; code?: unknown; killed?: boolean };
-    return cliJson(failed.stdout ?? "", failureMessage(failed));
-  }
-};
-
+export const __defaultExecutor = executePython;
+type Executor = typeof executePython;
 let executor: Executor = __defaultExecutor;
 export function __setExecutor(fn: Executor) {
   executor = fn;

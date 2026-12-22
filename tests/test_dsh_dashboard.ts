@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { utimesSync, statSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -168,6 +169,23 @@ try {
     assert.equal(snap.status(), 500, "a corrupt watchlist is reported, never treated as empty");
   }
 
+  {
+    const file = join(temp, "locked.json");
+    writeWatchlist(file, ["AAPL"]);
+    const lock = file + ".lock";
+    mkdirSync(join(lock, `${process.pid}-${randomUUID()}`), { recursive: true });
+    utimesSync(lock, 1, 1);
+    const handler = createDashboardHandler({ runPy: async () => "{}", watchlistFile: file, webDir });
+    const pending = handler.api("/api/watchlist", "POST", new URLSearchParams(),
+      async () => JSON.stringify({ op: "remove", symbols: ["AAPL"] }));
+    await new Promise(resolve => setTimeout(resolve, 5));
+    handler.dispose();
+    assert(statSync(lock).isDirectory(), "age alone never permits stealing another writer's lock");
+    rmSync(lock, { recursive: true });
+    assert.equal((await pending).status, 499);
+    assert.deepEqual(readWatchlist(file), ["AAPL"], "a disposed dashboard cannot commit a waiting edit");
+  }
+
   // ---------- snapshot is served from memory and never waits for Python ----------
   {
     const file = join(temp, "never", "watchlist.json");
@@ -303,6 +321,13 @@ try {
     const dashboard = createDashboardHandler({ runPy: py.runPy, watchlistFile: file, webDir });
     await dashboard.tick();
     const [fund, advisor] = (await call(dashboard, get("/stock-analysis/api/snapshot"))).json().watchlist;
+    // Roam invokes the same operations after host admission, without a Node HTTP request.
+    const read = (path: string) => dashboard.api(path, "GET", new URLSearchParams(), async () => "");
+    const snapshot = await read("/api/snapshot");
+    assert.equal(snapshot.status, 200);
+    assert.deepEqual(JSON.parse(JSON.stringify(snapshot.value)).watchlist, [fund, advisor]);
+    assert.equal((await read("/api/refresh")).status, 405);
+    assert.equal((await read("/app.js")).status, 404);
     assert.equal(advisor.region, "advisor");
     assert.equal(advisor.quote.name, "长钱账户");
     assert.equal(advisor.trend, null);
@@ -561,6 +586,28 @@ try {
         child.on("exit", code => code === 0 ? resolve() : reject(new Error(stderr || `writer exited ${code}`)));
       });
     }
+    // Windows reports a numeric status for self-termination. Use a distinct exit
+    // code there so an unrelated child error cannot satisfy the crash check.
+    const crashStatus = 86;
+    const crash = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      const read = fs.readFileSync;
+      fs.readFileSync = (path, ...args) => {
+        if (path === process.env.WATCHLIST_TEST_FILE) {
+          if (process.platform === "win32") process.exit(${crashStatus});
+          process.kill(process.pid, "SIGKILL");
+        }
+        return read(path, ...args);
+      };
+      syncBuiltinESMExports();
+      const { updateWatchlist } = await import(${JSON.stringify(moduleUrl)});
+      await updateWatchlist(process.env.WATCHLIST_TEST_FILE, "add", ["LOST"]);
+    `;
+    assert.throws(() => execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", crash], {
+      env: { ...process.env, WATCHLIST_TEST_FILE: crossFile },
+    }), process.platform === "win32" ? { status: crashStatus, signal: null } : { signal: "SIGKILL" });
+    assert(statSync(crossFile + ".lock").isDirectory());
     await Promise.all([writer("A"), writer("B")]);
     assert.equal(readWatchlist(crossFile).length, 20, "two processes cannot erase each other's additions");
   }

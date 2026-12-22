@@ -111,7 +111,7 @@ const state = {
   expanded: null as string | null,
   prices: new Map<string, number | null>(),
   marketCache: new Map<Region, Snapshot["market"]>(),
-  sectionSigs: { ribbon: "", pulse: "", filters: "", rows: "", market: "" },
+  sectionSigs: { ribbon: "", filters: "", rows: "", market: "" },
   digestTimer: undefined as ReturnType<typeof setTimeout> | undefined,
   pollTimer: undefined as ReturnType<typeof setTimeout> | undefined,
   undoTimer: undefined as ReturnType<typeof setTimeout> | undefined,
@@ -294,7 +294,7 @@ function groupByRegion(list: IndexRow[]): Map<Region, IndexRow[]> {
 
 function renderRibbon() {
   const snap = state.snap;
-  const sig = snap ? JSON.stringify({ ribbon: snap.ribbon, phases: snap.phases }) : "__loading__";
+  const sig = snap ? JSON.stringify({ ribbon: snap.ribbon, phases: snap.phases, stats: snap.stats }) : "__loading__";
   if (sig === state.sectionSigs.ribbon) return;
   state.sectionSigs.ribbon = sig;
   const track = $("ribbon");
@@ -309,9 +309,25 @@ function renderRibbon() {
   }
   for (const [region, rows] of groupByRegion(snap.ribbon || [])) {
     const group = el("div", "rgroup");
+    group.style.setProperty("--indices", String(rows.length));
     const phase = snap.phases?.[region];
     const head = el("div", "rgroup-head");
     head.append(el("span", `dot${isTrading(phase) ? " on" : ""}`), el("span", "", REGION_NAMES[region]), el("span", "phase", phase?.phase_label || ""));
+    const slot = snap.stats?.[region];
+    if (slot) {
+      const counts = el("span", "rgroup-counts");
+      if (slot.value) {
+        const [up, flat, down] = statsCounts(slot.value);
+        counts.title = `上涨 ${up} 家，平盘 ${flat} 家，下跌 ${down} 家`;
+        counts.append(el("span", "up", up), breadthBar(up, flat, down), el("span", "down", down));
+      } else {
+        counts.title = slot.error && !slot.loading ? "统计暂不可用" : "统计中";
+        counts.textContent = slot.loading ? "…" : "—";
+      }
+      counts.setAttribute("role", "img");
+      counts.setAttribute("aria-label", counts.title);
+      head.append(counts);
+    }
     const tiles = el("div", "rgroup-tiles");
     for (const row of rows) {
       const tile = el("button", "tile");
@@ -334,25 +350,11 @@ function renderRibbon() {
         tile.append(el("span", "tile-price flat", "—"));
         tile.title = row.error || "该指数暂时没有报价";
       }
-      const chart = sparkCached(`ribbon:${row.code}`, row.trend, 114, 22);
-      if (chart) tile.append(chart);
       tiles.append(tile);
     }
     group.append(head, tiles);
     track.append(group);
   }
-  updateRibbonNav();
-}
-
-function updateRibbonNav() {
-  const track = $("ribbon");
-  const wrap = $("ribbon-wrap");
-  const left = track.scrollLeft > 4;
-  const right = track.scrollLeft + track.clientWidth < track.scrollWidth - 4;
-  wrap.classList.toggle("more-left", left);
-  wrap.classList.toggle("more-right", right);
-  wrap.querySelector<HTMLButtonElement>(".prev")!.hidden = !left;
-  wrap.querySelector<HTMLButtonElement>(".next")!.hidden = !right;
 }
 
 function breadthBar(up: number, flat: number, down: number): HTMLSpanElement {
@@ -373,31 +375,6 @@ function statsCounts(stats: Stats): [number, number, number] {
 }
 
 const BREADTH_REGIONS = ["cn", "hk", "us"] as const;
-
-function renderPulse() {
-  const sig = JSON.stringify(BREADTH_REGIONS.map(region => state.snap?.stats?.[region] ?? null));
-  if (sig === state.sectionSigs.pulse) return;
-  state.sectionSigs.pulse = sig;
-  const node = $("pulse");
-  node.replaceChildren();
-  for (const region of BREADTH_REGIONS) {
-    const slot = state.snap?.stats?.[region];
-    const stats = slot?.value;
-    const group = el("span", "breadth");
-    group.append(el("span", "label", REGION_NAMES[region]));
-    if (!stats) {
-      group.append(el("span", "", slot?.error && !slot.loading ? "暂不可用" : "统计中…"));
-    } else {
-      const [up, flat, down] = statsCounts(stats);
-      const upText = el("span", "up", "涨 ");
-      upText.append(el("strong", "up", up));
-      const downText = el("span", "down", "跌 ");
-      downText.append(el("strong", "down", down));
-      group.append(upText, breadthBar(up, flat, down), downText);
-    }
-    node.append(group);
-  }
-}
 
 function alertHit(symbol: string, price: number | null): string | null {
   if (price === null) return null;
@@ -1063,7 +1040,6 @@ function render(flash = new Map<string, Direction>()) {
   renderStatus();
   renderVersion();
   renderRibbon();
-  renderPulse();
   renderFilters();
   renderRows(flash);
   renderMarket();
@@ -1507,12 +1483,6 @@ document.querySelector(".quotes thead")?.addEventListener("click", event => {
   else state.sort = { key, dir: 1 };
   savePrefs();
   renderRows(new Map());
-});
-$("ribbon").addEventListener("scroll", updateRibbonNav, { passive: true });
-window.addEventListener("resize", updateRibbonNav);
-$("ribbon-wrap").addEventListener("click", event => {
-  const nav = closest<HTMLButtonElement>(event, ".ribbon-nav");
-  if (nav) $("ribbon").scrollBy({ left: Number(nav.dataset.step) * $("ribbon").clientWidth * 0.8, behavior: "smooth" });
 });
 $("ribbon").addEventListener("click", event => {
   const region = closest<HTMLButtonElement>(event, ".tile[data-region]")?.dataset.region;

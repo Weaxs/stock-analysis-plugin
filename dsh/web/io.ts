@@ -22,7 +22,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     try {
       response = await fetch(path, { ...options, signal: controller.signal });
     } catch (error) {
-      throw new Error((error as Error).name === "AbortError" ? "行情服务响应超时" : "无法连接行情服务，请确认 dsh 正在运行");
+      throw new Error((error as Error).name === "AbortError" ? "行情服务响应超时" : "无法连接行情服务，请检查连接后重试");
     }
     let value: unknown;
     try {
