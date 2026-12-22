@@ -266,8 +266,8 @@ table { width: 100%; border-collapse: collapse; }
 .idx .ipct { text-align: right; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .idx .ispark { width: 110px; }
 .side { display: grid; gap: 14px; }
-.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 8px; margin: 10px 14px 14px; }
-.stats div { min-width: 0; padding: 8px 10px; border-radius: 8px; background: var(--surface-subtle); }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(max(116px, 30%), 1fr)); gap: 8px; margin: 10px 14px 14px; }
+.stats div { min-width: 0; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--text) 5%, var(--surface)); }
 .stats dt { color: var(--muted); font-size: 11px; }
 .stats dd { margin: 2px 0 0; font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .breadth-wide { padding: 6px 14px 0; }

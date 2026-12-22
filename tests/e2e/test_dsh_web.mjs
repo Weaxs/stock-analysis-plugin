@@ -80,6 +80,21 @@ try {
       groups.map(group => group.querySelector(".tile").dataset.region)), ["cn", "hk", "us"]);
   }
   await ribbon.evaluate(node => node.parentElement.style.removeProperty("width"));
+  // At the desktop sidebar width, dsh can give both surface layers the same color.
+  const statsLayout = await frame.locator(".stats").evaluate(grid => {
+    const panel = grid.closest(".panel");
+    const copy = panel.cloneNode(true);
+    copy.style.cssText = "width:415px;--surface:white;--surface-subtle:white;--text:black";
+    document.body.append(copy);
+    const cards = [...copy.querySelectorAll(".stats div")];
+    const result = {
+      columns: cards.filter(card => card.offsetTop === cards[0].offsetTop).length,
+      distinct: getComputedStyle(cards[0]).backgroundColor !== getComputedStyle(copy).backgroundColor,
+    };
+    copy.remove();
+    return result;
+  });
+  assert.deepEqual(statsLayout, { columns: 3, distinct: true });
   assert.equal(await drag.count(), 1, "dsh needs a drag region outside the iframe");
   await drag.waitFor();
   assert.equal(await drag.evaluate(el => getComputedStyle(el).webkitAppRegion), "drag");
