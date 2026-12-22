@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { utimesSync, statSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -172,7 +173,7 @@ try {
     const file = join(temp, "locked.json");
     writeWatchlist(file, ["AAPL"]);
     const lock = file + ".lock";
-    mkdirSync(lock);
+    mkdirSync(join(lock, `${process.pid}-${randomUUID()}`), { recursive: true });
     utimesSync(lock, 1, 1);
     const handler = createDashboardHandler({ runPy: async () => "{}", watchlistFile: file, webDir });
     const pending = handler.api("/api/watchlist", "POST", new URLSearchParams(),
@@ -585,6 +586,23 @@ try {
         child.on("exit", code => code === 0 ? resolve() : reject(new Error(stderr || `writer exited ${code}`)));
       });
     }
+    // Kill a real writer after acquisition, while it reads the protected file.
+    const crash = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      const read = fs.readFileSync;
+      fs.readFileSync = (path, ...args) => {
+        if (path === process.env.WATCHLIST_TEST_FILE) process.kill(process.pid, "SIGKILL");
+        return read(path, ...args);
+      };
+      syncBuiltinESMExports();
+      const { updateWatchlist } = await import(${JSON.stringify(moduleUrl)});
+      await updateWatchlist(process.env.WATCHLIST_TEST_FILE, "add", ["LOST"]);
+    `;
+    assert.throws(() => execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", crash], {
+      env: { ...process.env, WATCHLIST_TEST_FILE: crossFile },
+    }), { signal: "SIGKILL" });
+    assert(statSync(crossFile + ".lock").isDirectory());
     await Promise.all([writer("A"), writer("B")]);
     assert.equal(readWatchlist(crossFile).length, 20, "two processes cannot erase each other's additions");
   }

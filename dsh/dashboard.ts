@@ -1,4 +1,4 @@
-import { accessSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -130,25 +130,58 @@ export function writeWatchlist(file: string, input: unknown): string[] {
   return symbols;
 }
 
-async function withWatchlistLock<T>(file: string, signal: AbortSignal | undefined, work: () => T): Promise<T> {
-  mkdirSync(dirname(file), { recursive: true });
-  const lock = file + ".lock";
-  for (let attempt = 0; ; attempt++) {
-    signal?.throwIfAborted();
+// Only reclaim a known dead local process. An empty legacy lock, a reused PID or
+// an inaccessible process cannot establish that the previous writer has stopped.
+function recoverWatchlistLock(lock: string): boolean {
+  try {
+    const entries = readdirSync(lock);
+    const owner = entries.length === 1 && /^([1-9]\d*)-[a-f0-9-]{36}$/.exec(entries[0]);
+    if (!owner) return false;
     try {
-      mkdirSync(lock);  // Atomic on local filesystems on both POSIX and Windows.
-      break;
+      process.kill(Number(owner[1]), 0);
+      return false;
     } catch (error) {
-      if ((error as { code?: string }).code !== "EEXIST") throw error;
-      // Age alone cannot distinguish a crashed writer from a paused one or its successor.
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") return false;
+    }
+    // Only one contender can remove this exact marker. Never recursively delete
+    // the shared path: another writer may already have published a new token.
+    rmdirSync(join(lock, entries[0]));
+    rmdirSync(lock);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+async function withWatchlistLock<T>(file: string, signal: AbortSignal | undefined, work: () => T): Promise<T> {
+  const lock = file + ".lock";
+  const owner = `${process.pid}-${randomUUID()}`;
+  const staging = `${lock}.${owner}`;
+  // Publish a nonempty directory atomically, so a crash cannot leave an anonymous acquisition.
+  mkdirSync(join(staging, owner), { recursive: true });
+  try {
+    for (let attempt = 0; ; attempt++) {
+      signal?.throwIfAborted();
+      if (!existsSync(lock) || recoverWatchlistLock(lock)) {
+        try {
+          renameSync(staging, lock);
+          break;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code !== "ENOTEMPTY" && code !== "EEXIST" && !(code === "EPERM" && existsSync(lock))) throw error;
+        }
+      }
       if (attempt >= 200) throw new HttpError(503, "自选股文件已锁定，请稍后重试。若持续失败，请停止所有写入进程后检查 .lock 目录");
       await new Promise(resolve => setTimeout(resolve, 25));
     }
-  }
-  try {
-    return work();
+    try {
+      return work();
+    } finally {
+      renameSync(lock, staging);
+    }
   } finally {
-    rmSync(lock, { recursive: true, force: true });
+    rmSync(staging, { recursive: true, force: true });
   }
 }
 
