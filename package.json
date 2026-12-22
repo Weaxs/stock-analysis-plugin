@@ -39,6 +39,7 @@
   },
   "files": [
     "pi/",
+    "!pi/roam/**",
     "mcp_host/",
     "hermes/",
     "!hermes/**/__pycache__/**",

@@ -47,7 +47,7 @@ async function facet(entry) {
 }
 
 try {
-  execFileSync(process.execPath, ["roam/build.mjs", dir]);
+  execFileSync(process.execPath, ["pi/roam/build.mjs", dir]);
   writeFileSync(file, JSON.stringify({ version: 1, symbols: ["AAPL"] }));
   const server = await facet("server.ts");
   server({ serve(contract, implement, options) {
