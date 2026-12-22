@@ -1,6 +1,6 @@
 # Pi Agent 接入指南
 
-把 `stock-analysis-plugin` 作为 [Pi Agent](https://pi.dev) Extension 使用。
+把 `stock-analysis-plugin` 作为 [Pi Agent](https://pi.dev) Extension 使用。Pi Roam 的本地股票看板请参阅 [Roam 接入指南](../pi/roam/README.md)。
 
 ## 前置条件
 

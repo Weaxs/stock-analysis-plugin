@@ -18,7 +18,7 @@
 | Pi Agent | `pi install npm:stock-analysis-plugin` | [Pi 接入指南](docs/pi-integration.md) |
 | Hermes Agent | `python -m pip install stock-analysis-plugin` | [Hermes 接入指南](docs/hermes-integration.md) |
 | OpenClaw | `openclaw plugins install npm:openclaw-stock-analysis` | [OpenClaw 接入指南](docs/openclaw-integration.md) |
-| Pi Roam（本地看板） | 在源码目录运行 `node roam/build.mjs`，用 Roam 安装 `roam/dist` | [Roam 接入指南](roam/README.md) |
+| Pi Roam（本地看板） | 在源码目录运行 `node pi/roam/build.mjs`，用 Roam 安装 `pi/roam/dist` | [Roam 接入指南](pi/roam/README.md) |
 | DeepSeek Harness (dsh) | `dsh plugin --profile <profile> add dsh-stock-analysis` | [dsh 插件说明](dsh/README.md) |
 | Claude Desktop / Cursor / WorkBuddy（MCP） | `python -m pip install stock-analysis-plugin`，运行 `stock-analysis-mcp` | [MCP 接入指南](docs/mcp.md) |
 

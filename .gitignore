@@ -76,5 +76,5 @@ dsh/*.tgz
 outputs/trend-relative-selection-2026-10-16/
 
 # Local Pi Roam bundle
-!roam/plugin.json
-roam/dist/
+!pi/roam/plugin.json
+pi/roam/dist/

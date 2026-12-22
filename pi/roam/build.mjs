@@ -2,17 +2,17 @@ import { build } from "esbuild";
 import { writeFile, copyFile, mkdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
-const root = fileURLToPath(new URL("../", import.meta.url));
+const root = fileURLToPath(new URL("../../", import.meta.url));
 process.chdir(root);
-const out = process.argv[2] ?? "roam/dist";
+const out = process.argv[2] ?? "pi/roam/dist";
 await mkdir(out, { recursive: true });
 for (const file of ["plugin.json", "plugin.ts", "web.tsx", "README.md"]) {
-  await copyFile("roam/" + file, out + "/" + file);
+  await copyFile("pi/roam/" + file, out + "/" + file);
 }
 // Scope the shared page to its own document and timers. Roam supplies fetch over its authenticated RPC.
 const app = await build({ entryPoints: ["dsh/web/app.ts"], bundle: true, write: false, target: "es2020" });
 await build({
-  entryPoints: ["roam/server.ts"], bundle: true, platform: "node", format: "esm",
+  entryPoints: ["pi/roam/server.ts"], bundle: true, platform: "node", format: "esm",
   external: ["@earendil-works/*", "./plugin.ts"], outfile: out + "/server.ts",
   define: { ROOT: JSON.stringify(root) },
 });

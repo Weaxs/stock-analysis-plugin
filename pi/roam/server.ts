@@ -2,9 +2,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { defineFacet, untilAborted } from "@earendil-works/pi-roam/v1";
 import { admitOwner } from "@earendil-works/pi-roam/v1/server";
-import { createDashboardHandler } from "../dsh/dashboard.ts";
-import { resolvePython } from "../scripts/venv-python.mjs";
-import { executePython } from "../dsh/executor.ts";
+import { createDashboardHandler } from "../../dsh/dashboard.ts";
+import { resolvePython } from "../../scripts/venv-python.mjs";
+import { executePython } from "../../dsh/executor.ts";
 import { Market } from "./plugin.ts";
 
 declare const ROOT: string;
