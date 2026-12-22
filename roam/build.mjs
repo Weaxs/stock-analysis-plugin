@@ -25,7 +25,13 @@ const html = (await readFile("dsh/web/index.html", "utf8"))
 await writeFile(out + "/dashboard.js", `
 export const html = ${JSON.stringify(html)};
 export function mount(window, fetch) {
-  const { document, location, navigator, localStorage } = window;
+  const { document, location, navigator } = window;
+  // A Roam origin can serve different owners. Keep this mount's state in the page only.
+  // Drop legacy copies of the two dashboard keys, without touching the host's other data.
+  const localStorage = {
+    getItem(key) { window.localStorage.removeItem(key); return null; },
+    setItem() {},
+  };
   const sheet = new window.CSSStyleSheet();
   sheet.replaceSync(${JSON.stringify(css)});
   document.adoptedStyleSheets = [sheet];

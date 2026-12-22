@@ -19,9 +19,9 @@ export default defineFacet(host => {
     });
     self.onLive(ctx => untilAborted(ctx).finally(dashboard.dispose));
     return {
-      async request({ path, method, body }) {
+      async request({ path, method, body }, ctx) {
         const url = new URL(path, "https://dashboard.local/");
-        const result = await dashboard.api(url.pathname, method, url.searchParams, async () => JSON.parse(body));
+        const result = await dashboard.api(url.pathname, method, url.searchParams, async () => body, ctx.abortSignal);
         return JSON.stringify(result);
       },
     };

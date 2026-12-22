@@ -105,14 +105,14 @@ export function readWatchlist(file: string): string[] {
     raw = readFileSync(file, "utf8");
   } catch (error) {
     if ((error as { code?: string }).code === "ENOENT") return [];
-    throw new Error("无法读取自选股文件");
+    throw new HttpError(500, "无法读取自选股文件");
   }
   try {
     const value = JSON.parse(raw) as { symbols?: unknown };
     return normalizeWatchlist(value.symbols);
   } catch (error) {
-    if (error instanceof HttpError) throw new Error(error.message);
-    throw new Error("自选股文件已损坏，请先修复或移走该文件");
+    if (error instanceof HttpError) throw new HttpError(500, error.message);
+    throw new HttpError(500, "自选股文件已损坏，请先修复或移走该文件");
   }
 }
 
@@ -130,19 +130,18 @@ export function writeWatchlist(file: string, input: unknown): string[] {
   return symbols;
 }
 
-async function withWatchlistLock<T>(file: string, work: () => T): Promise<T> {
+async function withWatchlistLock<T>(file: string, signal: AbortSignal | undefined, work: () => T): Promise<T> {
   mkdirSync(dirname(file), { recursive: true });
   const lock = file + ".lock";
   for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
     try {
       mkdirSync(lock);  // Atomic on local filesystems on both POSIX and Windows.
       break;
     } catch (error) {
       if ((error as { code?: string }).code !== "EEXIST") throw error;
-      try {
-        if (Date.now() - statSync(lock).mtimeMs > 30_000) rmSync(lock, { recursive: true, force: true });
-      } catch { /* the owner may have released it between attempts */ }
-      if (attempt >= 200) throw new HttpError(503, "自选股正被其他进程更新，请稍后重试");
+      // Age alone cannot distinguish a crashed writer from a paused one or its successor.
+      if (attempt >= 200) throw new HttpError(503, "自选股文件已锁定，请稍后重试。若持续失败，请停止所有写入进程后检查 .lock 目录");
       await new Promise(resolve => setTimeout(resolve, 25));
     }
   }
@@ -153,9 +152,9 @@ async function withWatchlistLock<T>(file: string, work: () => T): Promise<T> {
   }
 }
 
-export async function updateWatchlist(file: string, op: string, input: unknown): Promise<string[]> {
+export async function updateWatchlist(file: string, op: string, input: unknown, signal?: AbortSignal): Promise<string[]> {
   const symbols = normalizeWatchlist(input);
-  return withWatchlistLock(file, () => {
+  return withWatchlistLock(file, signal, () => {
     const current = readWatchlist(file);
     if (op === "add") return writeWatchlist(file, [...current, ...symbols]);
     if (op === "remove") {
@@ -171,7 +170,7 @@ function sendJson(res: ServerResponse, status: number, value: unknown) {
   res.end(JSON.stringify(value));
 }
 
-async function readJson(req: IncomingMessage, max = 16 * 1024): Promise<any> {
+async function readBodyText(req: IncomingMessage, max = 16 * 1024): Promise<string> {
   if (!/^application\/json\b/.test(req.headers["content-type"] ?? "")) throw new HttpError(415, "请使用 JSON 请求");
   return new Promise((resolve, reject) => {
     let size = 0;
@@ -184,11 +183,7 @@ async function readJson(req: IncomingMessage, max = 16 * 1024): Promise<any> {
     });
     req.on("end", () => {
       if (tooLarge) return reject(new HttpError(413, "请求内容过大"));
-      try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"));
-      } catch {
-        reject(new HttpError(400, "JSON 请求格式不正确"));
-      }
+      resolve(Buffer.concat(chunks).toString("utf8"));
     });
     req.on("error", reject);
   });
@@ -250,13 +245,24 @@ function createPriorityLimiter(limit: number) {
     }
   };
   return {
-    run<T>(priority: number, fn: () => Promise<T>): Promise<T> {
+    run<T>(priority: number, fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
       return new Promise<T>((resolve, reject) => {
-        waiting.push({
+        signal?.throwIfAborted();
+        const cancel = () => {
+          const index = waiting.indexOf(job);
+          if (index >= 0) waiting.splice(index, 1);
+          reject(new Error("仪表盘请求已停止"));
+        };
+        const job = {
           priority,
-          start: () => fn().then(resolve, reject).finally(() => { active--; next(); }),
-          cancel: () => reject(new Error("仪表盘已停止")),
-        });
+          start: () => {
+            signal?.removeEventListener("abort", cancel);
+            fn().then(resolve, reject).finally(() => { active--; next(); });
+          },
+          cancel,
+        };
+        waiting.push(job);
+        signal?.addEventListener("abort", cancel, { once: true });
         next();
       });
     },
@@ -313,7 +319,7 @@ export interface DashboardOptions {
 
 type DashboardApi = (
   rest: string, method: string | undefined, query: URLSearchParams,
-  readBody: () => Promise<{ op?: string; symbols?: unknown } | null>,
+  readBody: () => Promise<string>, requestSignal?: AbortSignal,
 ) => Promise<{ status: number; value: unknown }>;
 
 type DashboardHandler = ((req: IncomingMessage, res: ServerResponse) => Promise<void>) & {
@@ -536,7 +542,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
     } catch (error) {
       watchlistCache = null;
       if ((error as { code?: string }).code === "ENOENT") return [];
-      throw new Error("无法读取自选股文件");
+      throw new HttpError(500, "无法读取自选股文件");
     }
     if (
       watchlistCache &&
@@ -686,7 +692,8 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
     timer.unref();
   }
 
-  const api: DashboardApi = async (rest, method, query, readBody) => {
+  const api: DashboardApi = async (rest, method, query, readBody, requestSignal) => {
+    const signal = requestSignal ? AbortSignal.any([abort.signal, requestSignal]) : abort.signal;
     const reply = (status: number, value: unknown) => ({ status, value });
     try {
       if (rest === "/api/snapshot") {
@@ -703,9 +710,12 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
       if (rest === "/api/watchlist") {
         if (method === "GET") return reply(200, { symbols: cachedWatchlist() });
         if (method === "POST") {
-          const body = await readBody();
+          const text = await readBody();
+          let body: { op?: string; symbols?: unknown } | null;
+          try { body = JSON.parse(text || "{}"); }
+          catch { throw new HttpError(400, "JSON 请求格式不正确"); }
           if (!body?.op) throw new HttpError(400, "必须指定 add 或 remove 操作");
-          const saved = await updateWatchlist(watchlistFile, body.op, body.symbols);
+          const saved = await updateWatchlist(watchlistFile, body.op, body.symbols, signal);
           watchlistCache = null;
           kick();
           return reply(200, { symbols: saved });
@@ -717,7 +727,8 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         const q = (query.get("q") ?? "").trim();
         if (!q) return reply(200, { query: "", results: [] });
         if (q.length > 64) throw new HttpError(400, "搜索关键词过长");
-        const raw = await limiter.run(0, () => runPy("name_resolver.py", ["resolve", q, "--top", "8"], 15_000, abort.signal));
+        const raw = await limiter.run(0, () => runPy("name_resolver.py", ["resolve", q, "--top", "8"], 15_000, signal), signal);
+        signal.throwIfAborted();
         const parsed = parseJson(raw);
         if (!Array.isArray(parsed)) {
           const err = (parsed as { error?: unknown } | null)?.error;
@@ -735,8 +746,9 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
       }
       return reply(404, { error: "Not found" });
     } catch (error) {
+      if (signal.aborted) return reply(499, { error: "请求已取消" });
       if (error instanceof HttpError) return reply(error.status, { error: error.message });
-      throw error;
+      return reply(500, { error: "仪表盘服务暂时不可用" });
     }
   };
 
@@ -747,7 +759,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
       const rest = url.pathname.slice(DASHBOARD_BASE.length) || "/";
       if (rest.startsWith("/api/")) {
         assertApiAccess(req);
-        const { status, value } = await api(rest, req.method, url.searchParams, () => readJson(req));
+        const { status, value } = await api(rest, req.method, url.searchParams, () => readBodyText(req));
         return sendJson(res, status, value);
       }
       if (req.method !== "GET" && req.method !== "HEAD") return sendJson(res, 404, { error: "Not found" });
