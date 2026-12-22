@@ -6,7 +6,10 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 process.chdir(root);
 const out = process.argv[2] ?? "pi/roam/dist";
 await mkdir(out, { recursive: true });
-for (const file of ["plugin.json", "plugin.ts", "web.tsx", "README.md"]) {
+const { version } = JSON.parse(await readFile("package.json", "utf8"));
+const manifest = JSON.parse(await readFile("pi/roam/plugin.json", "utf8"));
+await writeFile(out + "/plugin.json", JSON.stringify({ ...manifest, version }));
+for (const file of ["plugin.ts", "web.tsx", "README.md"]) {
   await copyFile("pi/roam/" + file, out + "/" + file);
 }
 // Scope the shared page to its own document and timers. Roam supplies fetch over its authenticated RPC.
@@ -14,7 +17,6 @@ const app = await build({ entryPoints: ["dsh/web/app.ts"], bundle: true, write: 
 await build({
   entryPoints: ["pi/roam/server.ts"], bundle: true, platform: "node", format: "esm",
   external: ["@earendil-works/*", "./plugin.ts"], outfile: out + "/server.ts",
-  define: { ROOT: JSON.stringify(root) },
 });
 
 const css = await readFile("dsh/web/style.css", "utf8");
@@ -44,7 +46,7 @@ await writeFile(out + "/tsconfig.json", JSON.stringify({
   extends: "@earendil-works/pi-roam/tsconfig.plugin.json", include: ["*.ts", "*.tsx"],
 }));
 await writeFile(out + "/package.json", JSON.stringify({
-  name: "weaxs-stock-roam", version: "0.1.0", private: true, type: "module",
+  name: "weaxs-stock-roam", version, private: true, type: "module",
   devDependencies: { "@earendil-works/pi-roam": "1.10.0" },
   peerDependencies: { "@earendil-works/pi-roam": "^1.10.0" },
 }));

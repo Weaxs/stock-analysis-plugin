@@ -1,6 +1,6 @@
 # Pi Agent 接入指南
 
-把 `stock-analysis-plugin` 作为 [Pi Agent](https://pi.dev) Extension 使用。Pi Roam 的本地股票看板请参阅 [Roam 接入指南](../pi/roam/README.md)。
+把 `stock-analysis-plugin` 作为 [Pi Agent](https://pi.dev) Extension 使用。同一个 npm 包也包含 Pi Roam 股票看板，启用方式见 [Roam 接入指南](../pi/roam/README.md)。
 
 ## 前置条件
 
@@ -125,6 +125,7 @@ git pull && npm install
 
 ```
 stock-analysis-plugin/
+├── pi/roam/dist/         # 打包时生成的 Roam 看板
 ├── pi/index.ts           # Pi Extension 入口，注册 83 个工具和 26 个 Skill
 ├── tools/                # 共享 Python CLI
 ├── skills/               # SKILL.md

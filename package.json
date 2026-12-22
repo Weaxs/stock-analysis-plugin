@@ -37,9 +37,12 @@
       "./skills/market-review/SKILL.md"
     ]
   },
+  "chord": {
+    "plugins": ["pi/roam/dist"]
+  },
   "files": [
-    "pi/",
-    "!pi/roam/**",
+    "pi/index.ts",
+    "pi/roam/dist/",
     "mcp_host/",
     "hermes/",
     "!hermes/**/__pycache__/**",
@@ -60,6 +63,7 @@
     "!scripts/sync-version.sh"
   ],
   "scripts": {
+    "prepack": "node pi/roam/build.mjs",
     "postinstall": "node scripts/setup-python.mjs",
     "build:openclaw": "esbuild openclaw/index.ts --bundle --format=esm --platform=node --external:openclaw/* --outfile=openclaw/dist/index.js",
     "build:dsh": "esbuild dsh/index.ts dsh/research-role.ts --bundle --format=esm --platform=node --external:@deepseek-ai/* --outdir=dsh/dist && esbuild dsh/client.ts dsh/web/app.ts dsh/web/index.html dsh/web/style.css --bundle --format=iife --platform=browser --target=es2020 --outbase=dsh --outdir=dsh/dist --loader:.html=copy --loader:.css=copy"

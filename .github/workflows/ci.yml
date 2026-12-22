@@ -411,8 +411,11 @@ jobs:
       - name: Verify pack contents
         run: npm pack --dry-run
 
-      - name: Build package
-        run: npm pack
+      - name: Check Pi CLI and Roam in the same package
+        run: |
+          archive=$(npm pack --silent)
+          tar -tzf "$archive" package/pi/index.ts package/tools/requirements.txt \
+            package/pi/roam/dist/{plugin.json,plugin.ts,server.ts,web.tsx,dashboard.js}
 
       - uses: actions/setup-python@v7
         with:
