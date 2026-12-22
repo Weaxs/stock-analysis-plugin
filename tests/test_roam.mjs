@@ -4,12 +4,13 @@ import { build } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 
 const dir = mkdtempSync(join(tmpdir(), "roam-dashboard-"));
+const dist = join(dir, "pi/roam/dist");
 const require = createRequire(import.meta.url);
 const file = join(dir, "watchlist.json");
 const market = {};
@@ -22,12 +23,14 @@ const sdk = {
 const children = [];
 const modules = {
   "node:child_process": {
-    spawn() {
+    spawn(_python, args) {
+      assert.ok(args[0].startsWith(join(realpathSync(dir), "tools", "/")));
       const child = Object.assign(new EventEmitter(), { pid: children.length + 1, stdout: new EventEmitter() });
       children.push(child);
       return child;
     },
   },
+  "@earendil-works/chord/plugins": { pluginFile: name => join(dist, name) },
   "@earendil-works/pi-roam/v1": sdk, "@earendil-works/pi-roam/v1/web": sdk,
   "@earendil-works/pi-roam/v1/server": sdk,
   "./plugin.ts": { Market: market, stock: { messages: () => ({ message() {} }), app() {} } },
@@ -35,7 +38,7 @@ const modules = {
 };
 let plain, request, component;
 async function facet(entry) {
-  const result = await build({ entryPoints: [join(dir, entry)], tsconfigRaw: {}, format: "cjs", write: false });
+  const result = await build({ entryPoints: [join(dist, entry)], tsconfigRaw: {}, format: "cjs", write: false });
   const module = {};
   runInNewContext(result.outputFiles[0].text, {
     module, require: name => modules[name] ?? require(name), URL, AbortController,
@@ -47,7 +50,10 @@ async function facet(entry) {
 }
 
 try {
-  execFileSync(process.execPath, ["pi/roam/build.mjs", dir]);
+  execFileSync(process.execPath, ["pi/roam/build.mjs", dist]);
+  const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+  assert.deepEqual(pkg.chord.plugins, ["pi/roam/dist"]);
+  assert.equal(JSON.parse(readFileSync(join(dist, "plugin.json"), "utf8")).version, pkg.version);
   writeFileSync(file, JSON.stringify({ version: 1, symbols: ["AAPL"] }));
   const server = await facet("server.ts");
   server({ serve(contract, implement, options) {

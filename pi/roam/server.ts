@@ -1,5 +1,7 @@
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pluginFile } from "@earendil-works/chord/plugins";
 import { defineFacet, untilAborted } from "@earendil-works/pi-roam/v1";
 import { admitOwner } from "@earendil-works/pi-roam/v1/server";
 import { createDashboardHandler } from "../../dsh/dashboard.ts";
@@ -7,7 +9,8 @@ import { resolvePython } from "../../scripts/venv-python.mjs";
 import { executePython } from "../../dsh/executor.ts";
 import { Market } from "./plugin.ts";
 
-declare const ROOT: string;
+// Both installed and checkout builds live under pi/roam/dist.
+const ROOT = resolve(realpathSync(pluginFile(".")), "../../..");
 
 export default defineFacet(host => {
   host.serve(Market, (_params, _principal, _admitted, self) => {

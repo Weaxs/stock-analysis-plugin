@@ -1,13 +1,30 @@
 # 股票分析
 
-完成仓库根目录的 Python 和 npm 环境安装后，在根目录执行以下命令。若已安装旧版，先用 `pi-roam plugin list` 查看旧来源，再用 `pi-roam plugin remove "<旧来源的绝对路径>"` 移除它，避免重复注册 `weaxs.stock`。
+在 Pi Roam 查看六个市场的指数和涨跌分布，搜索股票并管理自选股。
+
+## 与 Pi CLI 共用安装
+
+Pi CLI 和 Roam 看板随同一个 npm 包发布。在运行 Roam 服务的机器上执行以下命令。已通过 Pi 安装包含看板的版本时，直接执行第二行即可。
+
+```sh
+pi install npm:stock-analysis-plugin
+pi-roam plugin install "$HOME/.pi/agent/npm/node_modules/stock-analysis-plugin"
+```
+
+第二行使用 Pi 默认的全局安装目录。使用 `@weaxs/stock-analysis-plugin` 或自定义目录时，改用 `pi list` 显示的包路径。Roam 直接安装 npm 来源会跳过 Python 初始化，因此这里链接 Pi 已安装的目录。升级后执行 `pi-roam apply`。如果显示 `needs install`，移除来源后重新链接。卸载 Pi 包前先在 Roam 移除该来源。
+
+切换来源前，用 `pi-roam plugin list` 查看旧来源，再用 `pi-roam plugin remove "<旧来源的绝对路径>"` 移除它，避免重复注册 `weaxs.stock`。
+
+## 从源码开发
+
+完成仓库根目录的 Python 和 npm 环境安装后，在根目录执行以下命令。
 
 ```sh
 node pi/roam/build.mjs
 pi-roam plugin install "$PWD/pi/roam/dist"
 ```
 
-更新源码后重新构建并执行 `pi-roam apply`。构建产物引用当前 checkout 的绝对路径和 Python 环境，请勿分发或移动。
+更新源码后重新构建并执行 `pi-roam apply`。看板按相对路径加载包根目录下的 Python 工具，请保留 `pi/roam/dist` 的目录层级。
 
 在 Pi Roam 按 ⌘K → 切换应用 → 「股票分析」。仅所有者可访问。默认自选股位于 `~/.pi/stock-analysis/watchlist.json`，可通过服务端 STOCK_WATCHLIST_FILE 指定。研究问题可复制到聊天。模型由 Roam 单独配置。
 
