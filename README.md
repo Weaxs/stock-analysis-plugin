@@ -58,6 +58,8 @@
 
 在 Web 或桌面端打开侧栏的「股票仪表盘」，点「添加」，输入名称、拼音或代码。最多可以添加 30 只自选股。点「今天看什么？」复核重要变化，或展开一行选择「跟踪投资逻辑」。支持会话草稿的宿主会预填问题，确认后再发送。
 
+想边聊边看行情？在 dsh 对话右侧栏的「+」菜单选「自选股」，或在 [Pi Roam](pi/roam/README.md) 的 Coding 会话里点「+」→「股票分析」。点个股旁的折线图标生成研究问题，展开详情可移出自选。右上角的箭头打开完整仪表盘。侧栏与同一宿主的完整页面共用自选股。
+
 ![dsh 股票仪表盘：六市场自选股行情、指数带、A 股涨跌分布与行业涨跌榜](https://raw.githubusercontent.com/Weaxs/stock-analysis-plugin/main/docs/images/dsh-dashboard-light.png)
 
 在 macOS 桌面端，按住「行情」标题或旁边的空白处就能拖动窗口。[查看刷新频率和自选股保存位置](dsh/README.md#股票仪表盘web--desktop)

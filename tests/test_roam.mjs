@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 
 const dir = mkdtempSync(join(tmpdir(), "roam-dashboard-"));
@@ -14,11 +15,23 @@ const dist = join(dir, "pi/roam/dist");
 const require = createRequire(import.meta.url);
 const file = join(dir, "watchlist.json");
 const market = {};
+const origin = "https://roam.test";
+const opened = [];
+const delivered = [];
+const frame = { postMessage: (message, target) => {
+  assert.equal(target, origin);
+  delivered.push(message);
+} };
+const mountFrame = view => view.onLoad({ currentTarget: { contentWindow: frame } });
 const sdk = {
   untilAborted: () => new Promise(() => {}),
   defineFacet: fn => fn, admitOwner: Symbol("owner"), BACKGROUND_CONTEXT: {},
   withAbortSignal: signal => ({ abortSignal: signal }),
   appView: (_, view) => { component = view.component; }, useHeld: () => ({ kind: "ready", held: { plain } }),
+  useLinks: () => ({ open: (target, destination) => opened.push([target, destination]) }),
+  plugin: name => ({ sidePart: id => `${name}.${id}` }),
+  SessionParts: Symbol("SessionParts"), sidePart: part => part,
+  composerPart: (_, part) => { composer = part.component; },
 };
 const children = [];
 const modules = {
@@ -34,10 +47,12 @@ const modules = {
   "@earendil-works/chord/plugins": { pluginFile: name => join(dist, name) },
   "@earendil-works/pi-roam/v1": sdk, "@earendil-works/pi-roam/v1/web": sdk,
   "@earendil-works/pi-roam/v1/server": sdk,
-  "./plugin.ts": { Market: market, stock: { messages: () => ({ message() {} }), app() {} } },
-  "./dashboard.js": { mount: (_, fetch) => { request = fetch; } },
+  "@earendil-works/pi-roam/v1/web/transcript": sdk,
+  react: { useEffect: effect => { dispose = effect(); } },
+  "./plugin.ts": { Market: market, stock: { messages: () => ({ message() {} }), app: id => id, id: name => name } },
+  "./dashboard.js": { mount: (_, fetch, callback) => { request = fetch; notify = callback; } },
 };
-let plain, request, component;
+let plain, request, component, sidebar, composer, dispose, notify;
 async function facet(entry, env = { STOCK_WATCHLIST_FILE: file }) {
   const result = await build({ entryPoints: [join(dist, entry)], tsconfigRaw: {}, format: "cjs", write: false });
   const module = {};
@@ -45,7 +60,8 @@ async function facet(entry, env = { STOCK_WATCHLIST_FILE: file }) {
     module, require: name => modules[name] ?? require(name), URL, AbortController,
     AbortSignal, Buffer, setTimeout, clearTimeout,
     process: { on() {}, kill(pid) { children[-pid - 1].killed = true; children[-pid - 1].emit("close", null); }, env },
-    React: { createElement: (_, props) => props }, Response,
+    React: { createElement: (type, props) => typeof type === "function" ? type(props ?? {}) : props },
+    location: { origin }, Response,
   });
   return module.exports.default;
 }
@@ -55,6 +71,7 @@ try {
   const pkg = JSON.parse(readFileSync("package.json", "utf8"));
   assert.deepEqual(pkg.chord.plugins, ["pi/roam/dist"]);
   assert.equal(JSON.parse(readFileSync(join(dist, "plugin.json"), "utf8")).version, pkg.version);
+  assert.equal(JSON.parse(readFileSync(join(dist, "package.json"), "utf8")).peerDependencies["@earendil-works/pi-roam"], "^1.11.0");
   writeFileSync(file, JSON.stringify({ version: 1, symbols: ["AAPL"] }));
   const server = await facet("server.ts");
   server({ serve(contract, implement, options) {
@@ -62,11 +79,43 @@ try {
     assert.equal(options.admit, sdk.admitOwner);
     plain = implement({}, {}, {}, { onLive() {} });
   } });
+  modules["./dashboard.js"].html = (await import(pathToFileURL(join(dist, "dashboard.js")))).html;
   const web = await facet("web.tsx");
-  web({}, { contribute() {} });
-  component().onLoad({ currentTarget: {} });
+  web({}, { contribute(key, value) { if (key === sdk.SessionParts) [sidebar] = value; } });
+  assert.doesNotMatch(component().srcDoc, /data-sidebar="true"/);
+  mountFrame(component());
+  assert.equal(delivered.length, 0);
   const response = await request("./api/watchlist", {});
   assert.deepEqual(await response.json(), { symbols: ["AAPL"] });
+  assert.equal(sidebar.token, "weaxs.stock.watchlist");
+  const where = { session: "session", conversation: "main" };
+  const pane = sidebar.component(where);
+  assert.match(pane.srcDoc, /<html data-sidebar="true"/);
+  mountFrame(pane);
+  assert.deepEqual(await (await request("./api/watchlist", {})).json(), { symbols: ["AAPL"] });
+  assert.equal(delivered.pop().draft, true);
+  notify({ type: "stock-analysis:open-dashboard" });
+  assert.deepEqual(structuredClone(opened), [[{ kind: "workspace", workspace: where.session }, { kind: "app", app: "dashboard" }]]);
+  const ask = { type: "stock-analysis:ask-agent", prompt: "研究 AAPL" };
+  composer({ where: { ...where, conversation: "other" }, insert: assert.fail });
+  const other = dispose;
+  const actions = [];
+  composer({ where, insert: prompt => actions.push(prompt), focus: () => actions.push("focus") });
+  notify(ask);
+  assert.deepEqual(actions, [ask.prompt, "focus"]);
+  dispose();
+  notify(ask);
+  assert.deepEqual(structuredClone(delivered.pop()), { type: "stock-analysis:copy", prompt: ask.prompt });
+  other();
+  const held = sdk.useHeld;
+  sdk.useHeld = () => ({ kind: "denied" });
+  assert.ok(!sidebar.component(where)?.srcDoc);
+  sdk.useHeld = held;
+  const legacy = await facet("web.tsx");
+  sdk.sidePart = undefined;
+  component = undefined;
+  legacy({}, { contribute: key => assert.notEqual(key, sdk.SessionParts) });
+  assert.ok(component().srcDoc);
   const invalid = await request("./api/snapshot?region=invalid", {});
   assert.equal(invalid.status, 400);
   const badWrite = await request("./api/watchlist", { method: "POST", body: "{}" });
@@ -110,7 +159,7 @@ try {
     plain = implement({}, {}, {}, { onLive(start) { start({}); } });
   } });
   try {
-    component().onLoad({ currentTarget: {} });
+    mountFrame(component());
     const added = await post(JSON.stringify({ op: "add", symbols: ["MSFT"] }));
     assert.equal(added.status, 200);
     const saved = join(dir, ".pi", "stock-analysis", "watchlist.json");

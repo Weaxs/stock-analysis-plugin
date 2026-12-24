@@ -100,6 +100,9 @@ const isRegion = (value: unknown): value is Region => typeof value === "string" 
 const isWatchRegion = (value: unknown): value is WatchRegion => value === "fund" || value === "advisor" || isRegion(value);
 const isGroupFilter = (value: unknown): value is string => typeof value === "string" && value.startsWith("group:") && value.length > 6;
 
+const sidebar = document.documentElement.dataset.sidebar === "true" || new URLSearchParams(location.search).get("sidebar") === "1";
+// Roam uses about:srcdoc, whose URL origin is null but whose window inherits the host origin.
+const hostOrigin = window.origin || location.origin;
 const state = {
   snap: null as Snapshot | null,
   region: "cn" as Region,
@@ -146,7 +149,7 @@ function savePrefs() {
 }
 
 function ask(prompt: string, successMessage = "已复制问题，请粘贴到对话") {
-  if (state.draft) window.parent.postMessage({ type: "stock-analysis:ask-agent", prompt }, location.origin);
+  if (state.draft) window.parent.postMessage({ type: "stock-analysis:ask-agent", prompt }, hostOrigin);
   else copyPrompt(prompt, successMessage);
 }
 
@@ -234,11 +237,11 @@ function renderRhythm() {
 const isTrading = (phase: Phase | null | undefined) => TRADING.has(phase?.phase ?? "");
 
 function renderStatus() {
-  renderRhythm();
+  if (!sidebar) renderRhythm();
   const status = $("digest-status");
   status.textContent = state.error || state.fromCache ? "" : state.snap?.digest?.warning ??
     (state.snap?.watchlist.length && !state.snap.digest ? "当前仅展示行情异动。选择「今天看什么？」核实公告、风险和跟踪条件。" : "");
-  status.hidden = !status.textContent;
+  status.hidden = sidebar || !status.textContent;
   const node = $("status");
   node.replaceChildren();
   const snap = state.snap;
@@ -255,7 +258,7 @@ function renderStatus() {
     node.append(el("span", "live"), document.createTextNode(`${open.map(region => REGION_NAMES[region]).join("、")}交易中 · `));
   }
   node.append(document.createTextNode(state.fromCache ? "显示上次数据，正在更新…" : `${clock(state.lastOk, true)} 已同步`));
-  if (!state.fromCache && [...(snap.ribbon || []), ...snap.market.indices].some(isStale)) {
+  if (!sidebar && !state.fromCache && [...(snap.ribbon || []), ...snap.market.indices].some(isStale)) {
     node.append(document.createTextNode(" · "), el("span", "warn", "部分指数更新失败"));
   }
   if (!state.fromCache && snap.pending > 0) node.append(document.createTextNode(` · 后台更新 ${snap.pending} 项`));
@@ -267,6 +270,7 @@ function isStale(row: IndexRow): boolean {
 }
 
 function renderVersion() {
+  if (sidebar) return;
   const plugin = state.snap?.plugin;
   $("version").textContent = plugin ? `${plugin.name} v${plugin.version}` : "";
   const update = $("update");
@@ -493,7 +497,7 @@ function rangeCell(quote: Quote | null, digits: number): HTMLElement {
 function emptyRow(): HTMLTableRowElement {
   const row = el("tr");
   const cell = el("td", "empty");
-  cell.colSpan = 8;
+  cell.colSpan = sidebar ? 3 : 8;
   cell.append(el("strong", "", "还没有自选股"), el("p", "", "添加 600519、00700.HK 或 AAPL 这样的代码，或直接选一组常用标的快速体验。"));
   const button = el("button", "btn primary", "添加自选");
   button.type = "button";
@@ -696,7 +700,7 @@ function renderRows(flash: Map<string, Direction>) {
     state.selected.clear();
   }
   $("compare-mode").textContent = state.comparing ? "退出对比" : "对比";
-  const items = state.snap ? visibleItems() : null;
+  const items = state.snap ? (sidebar ? state.snap.watchlist : visibleItems()) : null;
   const alertsEnabled = !state.fromCache && !state.error;
   const sig = items === null ? "__loading__" : JSON.stringify({
     empty: !state.snap?.watchlist.length,
@@ -723,7 +727,7 @@ function renderRows(flash: Map<string, Direction>) {
     document.querySelector(".quotes")?.classList.remove("hide-amount");
     for (let i = 0; i < 3; i++) {
       const row = el("tr");
-      for (const width of [120, 56, 70, 48, 90, 56, 120, 0]) {
+      for (const width of sidebar ? [90, 56, 0] : [120, 56, 70, 48, 90, 56, 120, 0]) {
         const cell = el("td");
         if (width) cell.append(skeleton(width));
         row.append(cell);
@@ -740,8 +744,10 @@ function renderRows(flash: Map<string, Direction>) {
     body.append(emptyRow());
     return;
   }
-  renderFocus(items!, alertsEnabled);
-  renderCompareBar();
+  if (!sidebar) {
+    renderFocus(items!, alertsEnabled);
+    renderCompareBar();
+  }
   const hasAnyTurnover = items!.some(item => (!item.quote && item.quoteLoading) || (num(item.quote?.turnover) ?? 0) > 0);
   document.querySelector(".quotes")?.classList.toggle("hide-amount", !hasAnyTurnover);
   const detailColSpan = hasAnyTurnover ? 8 : 7;
@@ -796,7 +802,7 @@ function renderRows(flash: Map<string, Direction>) {
     const flashed = flash.get(item.symbol);
     if (!loadingQuote && flashed) priceNode.classList.add(`flash-${flashed}`);
     const trendCell = el("div", "trend-cell");
-    const chart = !item.trendError && sparkCached(`watch:${item.symbol}`, item.trend, 108, 30, digits, item.region === "fund");
+    const chart = !sidebar && !item.trendError && sparkCached(`watch:${item.symbol}`, item.trend, 108, 30, digits, item.region === "fund");
     if (chart) {
       const period = periodChange(item.trend);
       trendCell.append(chart, el("span", `trend-pct ${dir(period)}`, fmtPct(period)));
@@ -835,19 +841,21 @@ function renderRows(flash: Map<string, Direction>) {
     if (state.comparing) actions.append(selectBtn);
     actions.append(analyze, expandBtn);
 
-    row.append(
-      nameCell,
-      cell("c-num", priceNode),
-      cell("c-num", loadingQuote ? skeleton(70) : el("span", `pill ${change}`, fmtPct(quote?.change_pct))),
+    const priceCell = cell("c-num", priceNode);
+    const pct = loadingQuote ? skeleton(70) : el("span", `pill ${change}`, fmtPct(quote?.change_pct));
+    row.append(nameCell, priceCell);
+    if (sidebar) priceCell.append(pct);
+    else row.append(
+      cell("c-num", pct),
       cell("c-num c-change", loadingQuote ? skeleton(44) : el("span", `change ${change}`, fmtSigned(quote?.change, digits))),
       cell("c-range", loadingQuote ? skeleton(96) : rangeCell(quote, digits)),
       cell("c-num c-amount", loadingQuote ? skeleton(52) : el("span", "amount", fmtAmount(quote?.turnover))),
       cell("c-trend", trendCell),
-      cell("c-act", actions),
     );
+    row.append(cell("c-act", actions));
     body.append(row);
     if (isExpanded) {
-      body.append(renderDetailRow(item, digits, hitAlert, detailColSpan));
+      body.append(renderDetailRow(item, digits, hitAlert, sidebar ? 3 : detailColSpan));
     }
   }
   for (const th of document.querySelectorAll<HTMLTableCellElement>(".quotes th")) {
@@ -1039,10 +1047,12 @@ function render(flash = new Map<string, Direction>()) {
   $("watch-count").textContent = state.snap ? `${state.snap.watchlist.length} / 30` : "";
   renderStatus();
   renderVersion();
-  renderRibbon();
-  renderFilters();
+  if (!sidebar) {
+    renderRibbon();
+    renderFilters();
+    renderMarket();
+  }
   renderRows(flash);
-  renderMarket();
   // Only hide tooltip if the chart being hovered was detached by a section rebuild.
   clearDetachedSparkTip();
 }
@@ -1502,11 +1512,21 @@ $("market-tabs").addEventListener("keydown", event => {
   selectRegion(REGIONS[(next + REGIONS.length) % REGIONS.length], true);
 });
 
+if (sidebar) {
+  document.documentElement.dataset.sidebar = "true";
+  document.querySelector(".bar-title")!.replaceChildren($("watch-heading"), $("watch-count"));
+  $<HTMLInputElement>("symbol-input").placeholder = "名称、拼音或代码";
+  $("open-dashboard").hidden = false;
+  $("open-dashboard").addEventListener("click", () => {
+    window.parent.postMessage({ type: "stock-analysis:open-dashboard" }, hostOrigin);
+  });
+}
+
 // Host theme: the parent dsh shell posts its scheme and palette tokens.
 const initialTheme = new URLSearchParams(location.search).get("theme");
 if (initialTheme === "light" || initialTheme === "dark") document.documentElement.dataset.theme = initialTheme;
 window.addEventListener("message", (event: MessageEvent<{ type?: string; scheme?: string; palette?: Record<string, unknown>; pluginPage?: unknown; draft?: boolean; prompt?: string }>) => {
-  if (event.origin !== location.origin || event.source !== window.parent) return;
+  if (event.origin !== hostOrigin || event.source !== window.parent) return;
   const message = event.data;
   if (message?.type === "stock-analysis:copy" && typeof message.prompt === "string") {
     copyPrompt(message.prompt, "无法打开对话，问题已复制");

@@ -365,6 +365,37 @@ table { width: 100%; border-collapse: collapse; }
   .idx td { padding: 4px 10px; }
 }
 
+/* Session panes use a stacked quote, independent of the dashboard's viewport breakpoints. */
+[data-sidebar="true"] {
+  body { min-width: 0; overflow-wrap: anywhere; }
+  .app { padding: 0 10px 10px; }
+  .bar { position: sticky; top: 0; z-index: 3; background: var(--bg); flex-wrap: wrap; gap: 4px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .bar-title h2 { font-size: 15px; }
+  .bar-actions { margin-left: auto; gap: 4px; }
+  .bar-actions .btn { padding: 0; justify-content: center; width: 32px; }
+  .status { order: 3; flex-basis: 100%; white-space: normal; }
+  .status .live { animation: none; }
+  .meta, .code, .tag, .detail-sub, .search-item .scode { font-size: 12px; }
+  .bar-actions .btn span, .add-hint, .research, .ribbon, .market, .foot, .watch-head, .quotes thead { display: none; }
+  .watch { margin: 0; }
+  .add { grid-template-columns: minmax(0, 1fr); padding: 0 0 10px; border: 0; background: none; }
+  .add-actions, .undo-bar { flex-wrap: wrap; }
+  .table-wrap { border: 0; border-radius: 0; background: none; overflow: visible; }
+  .quotes, .quotes tbody, .quotes tr, .quotes td { display: block; width: auto; min-width: 0; }
+  .quotes td { height: auto; padding: 0; border: 0; white-space: normal; }
+  .quotes tr:not(.detail-row) { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .quotes .empty { grid-column: 1 / -1; padding: 18px 6px; }
+  .name, .sk { max-width: 100%; }
+  .quotes td.c-num { display: grid; justify-items: end; max-width: 40vw; }
+  .pill { background: none; border: 0; padding: 0; min-width: 0; }
+  .row-btn { width: 30px; height: 32px; padding: 0; opacity: 1; }
+  .row-btn svg { width: 17px; height: 17px; }
+  .detail-panel { padding: 10px; grid-template-columns: minmax(0, 1fr); }
+  .detail-actions { justify-content: flex-start; }
+}
+@media (pointer: coarse) {
+  [data-sidebar="true"] :is(.bar-actions .btn, .row-btn, .detail-btn, .add .btn, .search-item) { min-height: 44px; min-width: 44px; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
