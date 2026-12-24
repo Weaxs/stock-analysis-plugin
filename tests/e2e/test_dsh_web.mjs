@@ -16,7 +16,8 @@ let server, browser;
 try {
   writeFileSync(digest, JSON.stringify({
     expiresAt: "2099-01-01T00:00:00Z",
-    items: [{ symbol: "AAPL", kind: "risk", summary: "回款放缓", source: "测试季报", asOf: "2025-01-01T00:00:00Z" }],
+    identityVersion: 2,
+    alerts: [{ symbol: "AAPL", kind: "risk", summary: "回款放缓", source: "测试季报", asOf: "2025-01-01T00:00:00Z" }],
   }));
   execFileSync("dsh", ["plugin", "--profile", "web", "add", tarball], { cwd: home, env, stdio: "inherit" });
   // Linux runners may lack xdg-user-dir or return HOME, both rejected by dsh.
