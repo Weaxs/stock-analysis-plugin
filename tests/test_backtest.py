@@ -323,6 +323,9 @@ class TestSampleCurve:
         )
         result = backtest.evaluate_result(str(path))
         assert result["metrics"] == metrics
+        assert "无交易" in result["diagnosis"]["weaknesses"]
+        path.write_text(json.dumps({"metrics": metrics}), encoding="utf-8")
+        assert "无平仓记录" in backtest.evaluate_result(str(path))["diagnosis"]["weaknesses"]
 
 
 class TestComputeMetrics:

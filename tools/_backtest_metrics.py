@@ -285,7 +285,7 @@ def evaluate_result(path: str) -> dict:
         metrics = compute_metrics(trades, curve, initial, final, parts[0], parts[1])
     data["metrics"] = metrics
     allocation = data.get("mode") == "portfolio_allocation"
-    data["diagnosis"] = diagnose(metrics, trades, allocation=allocation)
+    data["diagnosis"] = diagnose(metrics, data.get("trades"), allocation=allocation)
     if isinstance(data.get("diagnostics"), dict):
         # Saved reports lack the strategy parameters and may contain only a sampled curve.
         if metrics["total_trades"] < MIN_DIAGNOSTIC_TRADES:
