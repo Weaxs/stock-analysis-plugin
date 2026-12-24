@@ -1,4 +1,4 @@
-from tools.backtest import diagnose_advanced
+from tools.backtest import diagnose, diagnose_advanced
 
 
 def _metrics(**kw):
@@ -102,6 +102,7 @@ class TestTrailingStopDiagnostics:
         d = diagnose_advanced(_metrics(total_return=-0.1, total_trades=5), trades, [], _strategy(stop_loss=-0.05))
         assert d["stop_loss_hit_ratio"] == 1.0
         assert "止损" in d["main_failure_reason"]
+        assert not any(s["parameter"] == "exit.stop_loss" for s in d["suggested_parameter_changes"])
 
     def test_chinese_fixed_stop_reason_counts_as_stop_hit(self):
         # simulate() emits Chinese reasons; the prefix check must recognize them too.
@@ -133,6 +134,40 @@ class TestSuggestedParameterChanges:
         d = diagnose_advanced(_metrics(max_drawdown=-0.3), [], [], _strategy())
         params = [s["parameter"] for s in d["suggested_parameter_changes"]]
         assert "position.size" in params
+
+
+def test_insufficient_exits_do_not_recommend_parameters():
+    for trades, status in [
+        ([], "无交易"),
+        ([{"type": "buy"}], "未平仓"),
+        ([{"type": "sell", "reason": "止损触发"}], "样本不足"),
+    ]:
+        metrics = _metrics(total_return=-0.1, total_trades=sum(t["type"] == "sell" for t in trades))
+        d = diagnose_advanced(metrics, trades, [], _strategy())
+        assert d["suggested_parameter_changes"] == []
+        assert d["main_failure_reason"] is None
+        assert status in str(diagnose(metrics, trades))
+
+
+def test_repeated_rebalances_do_not_diagnose_entry_signals():
+    trades = [{"type": "sell", "reason": "定期再平衡 (monthly)", "pnl_pct": -0.2}] * 5
+    metrics = _metrics(total_trades=5, total_return=-0.1, win_rate=0)
+    result = diagnose_advanced(metrics, trades, [], {"portfolio": {"rebalance": "monthly"}}, allocation=True)
+    assert result["main_failure_reason"] is None
+    assert result["suggested_parameter_changes"] == []
+
+
+def test_allocation_evaluation_does_not_recommend_signal_parameters(tmp_path):
+    import json
+
+    from tools.backtest import evaluate_result
+
+    path = tmp_path / "allocation.json"
+    metrics = _metrics(profit_loss_ratio=0.7, max_drawdown=-0.35, sharpe_ratio=0)
+    path.write_text(json.dumps({"mode": "portfolio_allocation", "metrics": metrics}))
+    result = evaluate_result(str(path))
+    assert result["diagnosis"]["suggestions"] == []
+    assert result["diagnosis"]["weaknesses"]
 
 
 if __name__ == "__main__":

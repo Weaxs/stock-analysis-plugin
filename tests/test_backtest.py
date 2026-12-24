@@ -455,7 +455,7 @@ class TestDiagnose:
         messages = result["strengths"] + result["weaknesses"] + result["suggestions"]
         assert not any("盈亏比" in message for message in messages)
 
-    def test_infinite_profit_loss_ratio_remains_a_strength(self):
+    def test_no_losses_do_not_imply_an_excellent_ratio(self):
         metrics = {
             "win_rate": 1,
             "profit_loss_ratio": float("inf"),
@@ -471,7 +471,12 @@ class TestDiagnose:
             "annual_return": 0.1,
         }
         result = diagnose(metrics)
-        assert "盈亏比优秀 (inf:1)" in result["strengths"]
+        assert not result["strengths"]
+        assert "亏损样本" in str(result)
+        result = diagnose({**metrics, "total_trades": 10, "winning_trades": 10})
+        assert "inf" not in str(result) and "亏损样本" in str(result)
+        result = diagnose({**metrics, "total_trades": 6, "winning_trades": 6, "profit_loss_ratio": 5})
+        assert "盈亏比优秀" not in str(result)
 
 
 _MA_CROSS_STRATEGY = {
@@ -1533,3 +1538,19 @@ def test_simulation_outputs_match_preoptimization_baseline(make_kline_data):
         hashlib.sha256(serialized.encode()).hexdigest()
         == "65d227da8d560bd7ff9ec5452207419872057fc8908fbee43e40bab8b3713476"
     )
+
+
+@pytest.mark.parametrize("profit", [0, 10])
+def test_evaluate_cli_preserves_missing_loss_warning(tmp_path, profit):
+    import subprocess
+
+    path = tmp_path / "result.json"
+    sells = [{"type": "sell", "pnl": profit}] * 4 + [{"type": "sell", "pnl": 0}]
+    path.write_text(json.dumps({"trades": sells}))
+    for _ in range(2):
+        run = subprocess.run([sys.executable, backtest.__file__, "evaluate", str(path)], capture_output=True)
+        assert run.returncode == 0
+        data = json.loads(run.stdout)
+        assert data["metrics"]["profit_loss_ratio"] is None
+        assert "亏损样本" in str(data["diagnosis"]["weaknesses"])
+        path.write_bytes(run.stdout)

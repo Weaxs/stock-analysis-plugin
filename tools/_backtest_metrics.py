@@ -7,6 +7,8 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 
+MIN_DIAGNOSTIC_TRADES = 5
+
 
 def compute_metrics(
     trades: list,
@@ -84,26 +86,45 @@ def compute_metrics(
     }
 
 
-def diagnose(metrics: dict) -> dict:
+def diagnose(metrics: dict, trades: list | None = None, *, allocation: bool = False) -> dict:
     strengths, weaknesses, suggestions = [], [], []
+    total = metrics["total_trades"]
+    plr = metrics["profit_loss_ratio"]
+    sells = [t for t in trades or [] if t.get("type") == "sell"]
+    no_losses = (
+        metrics.get("losing_trades") == 0
+        or plr == math.inf
+        or (len(sells) == total and all(t.get("pnl") is not None and t["pnl"] >= 0 for t in sells))
+    )
+    if total and no_losses:
+        weaknesses.append("缺少有效亏损样本，无法估计盈亏比")
+    if total < MIN_DIAGNOSTIC_TRADES:
+        if total:
+            weaknesses.append("平仓样本不足，暂不评价策略优劣")
+        elif any(t.get("type") == "buy" for t in trades or []):
+            weaknesses.append("有买入但未平仓，暂无已实现交易样本")
+        else:
+            weaknesses.append("无交易" if trades == [] else "无平仓记录")
+        return {"strengths": [], "weaknesses": weaknesses, "suggestions": ["延长回测周期后再评估"]}
     wr = metrics["win_rate"]
     if wr >= 0.6:
         strengths.append(f"胜率较高 ({round(wr * 100, 1)}%)")
     elif wr < 0.4:
         weaknesses.append(f"胜率偏低 ({round(wr * 100, 1)}%)")
 
-    plr = metrics["profit_loss_ratio"]
-    if plr is not None and not math.isnan(plr):
+    if not no_losses and plr is not None and math.isfinite(plr):
         if plr >= 2:
             strengths.append(f"盈亏比优秀 ({plr}:1)")
         elif plr < 1:
             weaknesses.append(f"盈亏比不足 ({plr}:1)")
-            suggestions.append("考虑提高止盈目标或收紧止损")
+            if not allocation:
+                suggestions.append("考虑提高止盈目标或收紧止损")
 
     mdd = abs(metrics["max_drawdown"])
     if mdd > 0.2:
         weaknesses.append(f"最大回撤较大 ({round(mdd * 100, 1)}%)")
-        suggestions.append("建议增加止损保护或减小仓位比例")
+        if not allocation:
+            suggestions.append("建议增加止损保护或减小仓位比例")
     elif mdd < 0.1:
         strengths.append(f"回撤控制良好 ({round(mdd * 100, 1)}%)")
 
@@ -113,14 +134,12 @@ def diagnose(metrics: dict) -> dict:
     elif sr < 0.5:
         weaknesses.append(f"风险调整收益较低（夏普={sr}）")
 
-    if metrics["total_trades"] < 5:
-        weaknesses.append("交易次数过少，统计意义有限")
-        suggestions.append("考虑放宽入场条件或延长回测周期")
-
     return {"strengths": strengths, "weaknesses": weaknesses, "suggestions": suggestions}
 
 
-def diagnose_advanced(metrics: dict, trades: list, equity_curve: list, strategy: dict) -> dict:
+def diagnose_advanced(
+    metrics: dict, trades: list, equity_curve: list, strategy: dict, *, allocation: bool = False
+) -> dict:
     """Extra agent-friendly diagnostics: failure reason, regime fit, parameter hints."""
     exit_cfg = strategy.get("exit") or {}
     sl_val = exit_cfg.get("stop_loss")
@@ -130,12 +149,13 @@ def diagnose_advanced(metrics: dict, trades: list, equity_curve: list, strategy:
 
     total = metrics.get("total_trades", 0)
     win_rate = metrics.get("win_rate", 0)
-    plr = metrics.get("profit_loss_ratio", 0)
+    plr = metrics.get("profit_loss_ratio")
+    low_plr = plr is not None and math.isfinite(plr) and plr < 1 and metrics.get("losing_trades") != 0
     mdd = abs(metrics.get("max_drawdown", 0))
     total_return = metrics.get("total_return", 0)
 
     # trade_count_quality
-    if total < 5:
+    if total < MIN_DIAGNOSTIC_TRADES:
         trade_count_quality = "too_low"
     elif total < 15:
         trade_count_quality = "marginal"
@@ -144,21 +164,37 @@ def diagnose_advanced(metrics: dict, trades: list, equity_curve: list, strategy:
 
     # main_failure_reason — pick the most impactful weakness
     sell_trades = [t for t in trades if t.get("type") == "sell"]
-    stop_hits = sum(
+    fixed_hits = sum(
         1
         for t in sell_trades
-        if (t.get("reason") or "").startswith(("stop_loss", "止损触发", "移动止损触发"))
-        or (t.get("pnl_pct", 0) is not None and t.get("pnl_pct", 0) <= stop_loss + 0.005)
+        if (t.get("reason") or "").startswith(("stop_loss", "止损触发"))
+        or (
+            not t.get("reason")
+            and sl_val is not None
+            and t.get("pnl_pct") is not None
+            and t["pnl_pct"] <= stop_loss + 0.005
+        )
     )
-    stop_ratio = stop_hits / max(1, len(sell_trades))
+    trailing_hits = sum((t.get("reason") or "").startswith("移动止损触发") for t in sell_trades)
+    stop_ratio = (fixed_hits + trailing_hits) / max(1, len(sell_trades))
 
     main_failure_reason = None
+    if trade_count_quality == "too_low":
+        return {
+            "trade_count_quality": trade_count_quality,
+            "main_failure_reason": None,
+            "regime_fit": "unknown",
+            "stop_loss_hit_ratio": round(stop_ratio, 2),
+            "suggested_parameter_changes": [],
+        }
     if total_return < 0:
         if stop_ratio > 0.5:
             main_failure_reason = "止损频繁触发，可能过紧或市场震荡不匹配"
+        elif allocation:
+            main_failure_reason = None
         elif win_rate < 0.35:
             main_failure_reason = "胜率过低，入场信号质量差"
-        elif plr < 1:
+        elif low_plr:
             main_failure_reason = "盈亏比不足，盈利未能覆盖亏损"
         else:
             main_failure_reason = "整体信号频次或时机不佳"
@@ -188,7 +224,7 @@ def diagnose_advanced(metrics: dict, trades: list, equity_curve: list, strategy:
 
     # suggested_parameter_changes
     suggestions = []
-    if stop_ratio > 0.5 and total_return < 0:
+    if fixed_hits > len(sell_trades) / 2 and total_return < 0 and (not allocation or sl_val is not None):
         suggestions.append(
             {
                 "parameter": "exit.stop_loss",
@@ -197,7 +233,7 @@ def diagnose_advanced(metrics: dict, trades: list, equity_curve: list, strategy:
                 "reason": "止损过紧，被震荡打出",
             }
         )
-    if plr < 1 and win_rate > 0.4:
+    if low_plr and win_rate > 0.4 and (not allocation or tp_val is not None):
         suggestions.append(
             {
                 "parameter": "exit.take_profit",
@@ -206,16 +242,7 @@ def diagnose_advanced(metrics: dict, trades: list, equity_curve: list, strategy:
                 "reason": "止盈过早，盈亏比偏低",
             }
         )
-    if trade_count_quality == "too_low":
-        suggestions.append(
-            {
-                "parameter": "entry.*",
-                "from": None,
-                "to": None,
-                "reason": "入场条件过严，交易次数不足",
-            }
-        )
-    if mdd > 0.25:
+    if mdd > 0.25 and not allocation:
         suggestions.append(
             {
                 "parameter": "position.size",
@@ -257,5 +284,5 @@ def evaluate_result(path: str) -> dict:
     if metrics is None:
         metrics = compute_metrics(trades, curve, initial, final, parts[0], parts[1])
     data["metrics"] = metrics
-    data["diagnosis"] = diagnose(metrics)
+    data["diagnosis"] = diagnose(metrics, trades, allocation=data.get("mode") == "portfolio_allocation")
     return data
