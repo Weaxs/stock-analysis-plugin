@@ -145,7 +145,14 @@ function recoverWatchlistLock(lock: string): boolean {
     }
     // Only one contender can remove this exact marker. Never recursively delete
     // the shared path: another writer may already have published a new token.
-    rmdirSync(join(lock, entries[0]));
+    try {
+      rmdirSync(join(lock, entries[0]));
+    } catch (error) {
+      // Windows may report EPERM instead of ENOENT after a competing recovery.
+      // Retry only if the original marker is gone. Keep real permission errors visible.
+      if ((error as NodeJS.ErrnoException).code === "EPERM" && !readdirSync(lock).includes(entries[0])) return false;
+      throw error;
+    }
     rmdirSync(lock);
     return true;
   } catch (error) {
