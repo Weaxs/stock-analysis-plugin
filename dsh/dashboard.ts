@@ -150,11 +150,22 @@ function saveWatchlistFile(file: string, symbols: string[]) {
   }
 }
 
-// Only reclaim a known dead local process. An empty legacy lock, a reused PID or
-// an inaccessible process cannot establish that the previous writer has stopped.
-function recoverWatchlistLock(lock: string): boolean {
+function recoverWatchlistLock(lock: string, nextOwner: string): boolean {
   try {
     const entries = readdirSync(lock);
+    if (!entries.length) {
+      // Match the stale timeout used by pre-marker writers for anonymous locks.
+      // Interrupted older recoveries also left empty directories. Never remove a refilled lock.
+      if (Date.now() - statSync(lock).mtimeMs > 30_000) {
+        try {
+          rmdirSync(lock);
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code !== "ENOTEMPTY" && code !== "EEXIST" && !(code === "EPERM" && readdirSync(lock).length)) throw error;
+        }
+      }
+      return false;
+    }
     const owner = entries.length === 1 && /^([1-9]\d*)-[a-f0-9-]{36}$/.exec(entries[0]);
     if (!owner) return false;
     try {
@@ -163,18 +174,15 @@ function recoverWatchlistLock(lock: string): boolean {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ESRCH") return false;
     }
-    // Only one contender can remove this exact marker. Never recursively delete
-    // the shared path: another writer may already have published a new token.
+    // Claim this exact dead marker atomically. A crash always leaves an identifiable owner.
     try {
-      rmdirSync(join(lock, entries[0]));
+      renameSync(join(lock, entries[0]), join(lock, nextOwner));
+      return true;
     } catch (error) {
       // Windows may report EPERM instead of ENOENT after a competing recovery.
-      // Retry only if the original marker is gone. Keep real permission errors visible.
       if ((error as NodeJS.ErrnoException).code === "EPERM" && !readdirSync(lock).includes(entries[0])) return false;
       throw error;
     }
-    rmdirSync(lock);
-    return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
@@ -186,13 +194,16 @@ async function withWatchlistLock<T>(file: string, signal: AbortSignal | undefine
   const owner = `${process.pid}-${randomUUID()}`;
   const staging = `${lock}.${owner}`;
   // Publish a nonempty directory atomically, so a crash cannot leave an anonymous acquisition.
-  mkdirSync(join(staging, owner), { recursive: true });
+  const pending = join(staging, "pending");
+  mkdirSync(join(pending, owner), { recursive: true });
   try {
     for (let attempt = 0; ; attempt++) {
       signal?.throwIfAborted();
-      if (!existsSync(lock) || recoverWatchlistLock(lock)) {
+      if (existsSync(lock)) {
+        if (recoverWatchlistLock(lock, owner)) break;
+      } else {
         try {
-          renameSync(staging, lock);
+          renameSync(pending, lock);
           break;
         } catch (error) {
           const code = (error as NodeJS.ErrnoException).code;
@@ -205,7 +216,7 @@ async function withWatchlistLock<T>(file: string, signal: AbortSignal | undefine
     try {
       return work();
     } finally {
-      renameSync(lock, staging);
+      renameSync(lock, join(staging, "released"));
     }
   } finally {
     rmSync(staging, { recursive: true, force: true });

@@ -649,32 +649,45 @@ try {
       env: { ...process.env, WATCHLIST_TEST_FILE: crossFile },
     }), process.platform === "win32" ? { status: crashStatus, signal: null } : { signal: "SIGKILL" });
     assert(statSync(crossFile + ".lock").isDirectory());
-    // Windows can return EPERM when a competing writer removes the dead owner's marker.
+    const abandoned = crossFile + ".abandoned";
+    mkdirSync(abandoned + ".lock");
+    utimesSync(abandoned + ".lock", new Date(now), new Date(now));
+    const waiting = new AbortController();
+    const fresh = updateWatchlist(abandoned, "add", ["BLOCKED"], waiting.signal);
+    waiting.abort();
+    await assert.rejects(fresh, { name: "AbortError" });
+    assert.deepEqual(readWatchlist(abandoned), []);
+    utimesSync(abandoned + ".lock", 1, 1);
+    assert.deepEqual(await updateWatchlist(abandoned, "add", ["AAPL"], AbortSignal.timeout(1000)), ["AAPL"]);
+    // Windows can return EPERM after a competitor takes over the marker without removing the lock.
     const recoveryRace = `
       import assert from "node:assert/strict";
       import fs from "node:fs";
-      import { join } from "node:path";
+      import { basename, join } from "node:path";
       import { syncBuiltinESMExports } from "node:module";
       const file = process.env.WATCHLIST_TEST_FILE;
       const lock = file + ".lock";
       const [owner] = fs.readdirSync(process.env.CRASH_LOCK);
       const marker = join(lock, owner);
       fs.mkdirSync(marker, { recursive: true });
-      const remove = fs.rmdirSync;
+      const rename = fs.renameSync;
+      const replacement = join(lock, process.pid + owner.slice(owner.indexOf("-")));
       let competing = false;
-      fs.rmdirSync = (path, ...args) => {
-        if (path !== marker) return remove(path, ...args);
-        if (competing) {
-          remove(marker);
-          remove(lock);
-        }
+      fs.renameSync = (path, ...args) => {
+        if (path !== marker) return rename(path, ...args);
+        if (competing) rename(marker, replacement);
         throw Object.assign(new Error("marker busy"), { code: "EPERM" });
       };
       syncBuiltinESMExports();
       const { updateWatchlist } = await import(${JSON.stringify(moduleUrl)});
       await assert.rejects(updateWatchlist(file, "add", ["DENIED"]), { code: "EPERM" });
       competing = true;
-      assert.deepEqual(await updateWatchlist(file, "add", ["MSFT"]), ["MSFT"]);
+      const controller = new AbortController();
+      const pending = updateWatchlist(file, "add", ["MSFT"], controller.signal);
+      controller.abort();
+      await assert.rejects(pending, { name: "AbortError" });
+      assert.deepEqual(fs.readdirSync(lock), [basename(replacement)]);
+      assert.equal(fs.existsSync(file), false);
     `;
     execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", recoveryRace], {
       env: { ...process.env, WATCHLIST_TEST_FILE: crossFile + ".race", CRASH_LOCK: crossFile + ".lock" },
