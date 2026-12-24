@@ -188,3 +188,10 @@ def test_equivalent_symbols_are_collected_once(gather, capsys):
     assert gather.call_count == 3
     assert set(result["results"]) == {"600519", "700.HK", "AAPL"}
     assert result["summary"] == {"total": 3, "success": 3, "failed": 0}
+
+
+@patch("tools.watchlist.gather_analysis", return_value={"quote": {"price": 1}})
+def test_batch_keeps_explicit_index_history_separate(gather):
+    result = analyze_watchlist(["399006", "sz399006", "SZ399006", "000001", "sh000001", "sz000001"])
+    assert set(result["results"]) == {"399006", "sz399006", "000001", "sh000001"}
+    assert gather.call_count == result["summary"]["total"] == 4

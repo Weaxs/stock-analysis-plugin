@@ -1554,3 +1554,28 @@ def test_evaluate_cli_preserves_missing_loss_warning(tmp_path, profit):
         assert data["metrics"]["profit_loss_ratio"] is None
         assert "亏损样本" in str(data["diagnosis"]["weaknesses"])
         path.write_bytes(run.stdout)
+
+
+def test_evaluate_refreshes_legacy_small_sample_diagnostics(tmp_path):
+    path = tmp_path / "old.json"
+    old = {
+        "main_failure_reason": "止损频繁触发",
+        "stop_loss_hit_ratio": 1,
+        "suggested_parameter_changes": [{"parameter": "entry.*"}],
+    }
+    trades = [{"type": "sell", "reason": "定期再平衡 (monthly)", "pnl": -20, "pnl_pct": -0.2}]
+    path.write_text(json.dumps({"trades": trades, "diagnostics": old, "mode": "portfolio_allocation"}))
+    result = backtest.evaluate_result(str(path))
+    assert result["diagnostics"]["suggested_parameter_changes"] == []
+    assert result["diagnostics"]["main_failure_reason"] is None
+    assert result["diagnostics"]["stop_loss_hit_ratio"] == 0
+    assert result["diagnostics_source"] == "recomputed"
+
+    trades[0].pop("reason")
+    path.write_text(json.dumps({"trades": trades, "diagnostics": old}))
+    assert backtest.evaluate_result(str(path))["diagnostics"]["stop_loss_hit_ratio"] is None
+
+    path.write_text(json.dumps({"trades": trades * 5, "diagnostics": old}))
+    saved = backtest.evaluate_result(str(path))
+    assert saved["diagnostics_source"] == "saved"
+    assert saved["diagnostics"] == old

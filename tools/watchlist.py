@@ -12,6 +12,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _stock_codes import _A_INDEX_RE
 from _subproc import error_message, utf8_stdio
 from gather import Collection, gather_analysis
 from stock_data import _cn_code
@@ -34,12 +35,15 @@ def has_analysis_data(data) -> bool:
     return False
 
 
-def unique_symbols(symbols: list[str]) -> list[str]:
+def unique_symbols(symbols: list[str], *, dashboard: bool = False) -> list[str]:
     first = {}
     for symbol in symbols:
         key = symbol.upper()
         if re.fullmatch(r"[0-9]{6}", key):
-            key = _cn_code(key).upper()
+            quote = _cn_code(key)
+            # An explicit index and a bare code can share a quote but request different history.
+            if dashboard or not _A_INDEX_RE.fullmatch(quote):
+                key = quote.upper()
         elif re.fullmatch(r"[0-9]{1,5}\.HK", key):
             key = key[:-3].zfill(5) + ".HK"
         first.setdefault(key, symbol)
@@ -104,7 +108,7 @@ def get_watchlist() -> dict:
             raise ValueError("Watchlist contains an invalid symbol")
         symbol = upper.lower() if re.fullmatch(r"(?:SH|SZ|BJ)[0-9]{6}", upper) else upper
         symbols.append(symbol)
-    symbols = unique_symbols(symbols)
+    symbols = unique_symbols(symbols, dashboard=True)
     if len(symbols) > MAX_WATCHLIST:
         raise ValueError(f"Watchlist may contain at most {MAX_WATCHLIST} unique symbols")
     return {"symbols": symbols, "count": len(symbols)}

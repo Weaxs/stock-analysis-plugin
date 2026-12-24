@@ -284,5 +284,17 @@ def evaluate_result(path: str) -> dict:
     if metrics is None:
         metrics = compute_metrics(trades, curve, initial, final, parts[0], parts[1])
     data["metrics"] = metrics
-    data["diagnosis"] = diagnose(metrics, trades, allocation=data.get("mode") == "portfolio_allocation")
+    allocation = data.get("mode") == "portfolio_allocation"
+    data["diagnosis"] = diagnose(metrics, trades, allocation=allocation)
+    if isinstance(data.get("diagnostics"), dict):
+        # Saved reports lack the strategy parameters and may contain only a sampled curve.
+        if metrics["total_trades"] < MIN_DIAGNOSTIC_TRADES:
+            current = diagnose_advanced(metrics, trades, [], {}, allocation=allocation)
+            sells = [t for t in trades if t.get("type") == "sell"]
+            if len(sells) != metrics["total_trades"] or any(not t.get("reason") for t in sells):
+                current["stop_loss_hit_ratio"] = None
+            data["diagnostics"].update(current)
+            data["diagnostics_source"] = "recomputed"
+        else:
+            data["diagnostics_source"] = "saved"
     return data
