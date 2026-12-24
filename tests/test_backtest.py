@@ -323,6 +323,11 @@ class TestSampleCurve:
         )
         result = backtest.evaluate_result(str(path))
         assert result["metrics"] == metrics
+        assert "无交易" in result["diagnosis"]["weaknesses"]
+        path.write_text(json.dumps({"metrics": metrics, "diagnostics": {}}), encoding="utf-8")
+        omitted = backtest.evaluate_result(str(path))
+        assert "无平仓记录" in omitted["diagnosis"]["weaknesses"]
+        assert omitted["diagnostics"]["stop_loss_hit_ratio"] is None
 
 
 class TestComputeMetrics:
@@ -455,7 +460,7 @@ class TestDiagnose:
         messages = result["strengths"] + result["weaknesses"] + result["suggestions"]
         assert not any("盈亏比" in message for message in messages)
 
-    def test_infinite_profit_loss_ratio_remains_a_strength(self):
+    def test_no_losses_do_not_imply_an_excellent_ratio(self):
         metrics = {
             "win_rate": 1,
             "profit_loss_ratio": float("inf"),
@@ -471,7 +476,12 @@ class TestDiagnose:
             "annual_return": 0.1,
         }
         result = diagnose(metrics)
-        assert "盈亏比优秀 (inf:1)" in result["strengths"]
+        assert not result["strengths"]
+        assert "亏损样本" in str(result)
+        result = diagnose({**metrics, "total_trades": 10, "winning_trades": 10})
+        assert "inf" not in str(result) and "亏损样本" in str(result)
+        result = diagnose({**metrics, "total_trades": 6, "winning_trades": 6, "profit_loss_ratio": 5})
+        assert "盈亏比优秀" not in str(result)
 
 
 _MA_CROSS_STRATEGY = {
@@ -1533,3 +1543,53 @@ def test_simulation_outputs_match_preoptimization_baseline(make_kline_data):
         hashlib.sha256(serialized.encode()).hexdigest()
         == "65d227da8d560bd7ff9ec5452207419872057fc8908fbee43e40bab8b3713476"
     )
+
+
+@pytest.mark.parametrize("profit", [0, 10])
+def test_evaluate_cli_preserves_missing_loss_warning(tmp_path, profit):
+    import subprocess
+
+    path = tmp_path / "result.json"
+    sells = [{"type": "sell", "pnl": profit}] * 4 + [{"type": "sell", "pnl": 0}]
+    path.write_text(json.dumps({"trades": sells}))
+    for _ in range(2):
+        run = subprocess.run([sys.executable, backtest.__file__, "evaluate", str(path)], capture_output=True)
+        assert run.returncode == 0
+        data = json.loads(run.stdout)
+        assert data["metrics"]["profit_loss_ratio"] is None
+        assert "亏损样本" in str(data["diagnosis"]["weaknesses"])
+        path.write_bytes(run.stdout)
+
+
+def test_evaluate_refreshes_legacy_small_sample_diagnostics(tmp_path):
+    path = tmp_path / "old.json"
+    old = {
+        "main_failure_reason": "止损频繁触发",
+        "stop_loss_hit_ratio": 1,
+        "suggested_parameter_changes": [{"parameter": "entry.*"}],
+    }
+    trades = [{"type": "sell", "reason": "定期再平衡 (monthly)", "pnl": -20, "pnl_pct": -0.2}]
+    path.write_text(json.dumps({"trades": trades, "diagnostics": old, "mode": "portfolio_allocation"}))
+    result = backtest.evaluate_result(str(path))
+    assert result["diagnostics"]["suggested_parameter_changes"] == []
+    assert result["diagnostics"]["main_failure_reason"] is None
+    assert result["diagnostics"]["stop_loss_hit_ratio"] == 0
+    assert result["diagnostics_source"] == "recomputed"
+
+    trades[0].pop("reason")
+    path.write_text(json.dumps({"trades": trades, "diagnostics": old}))
+    assert backtest.evaluate_result(str(path))["diagnostics"]["stop_loss_hit_ratio"] is None
+
+    path.write_text(json.dumps({"trades": trades * 5, "diagnostics": old}))
+    saved = backtest.evaluate_result(str(path))
+    assert saved["diagnostics_source"] == "saved"
+    assert saved["diagnostics"] == old
+
+
+def test_saved_wins_and_breakeven_without_trade_details(tmp_path):
+    path = tmp_path / "summary.json"
+    metrics = compute_metrics(
+        [{"type": "sell", "pnl": x} for x in [5, 4, 3, 2, 0]], [], 100, 114, "2025-01-01", "2025-12-31"
+    )
+    path.write_text(json.dumps({"metrics": _json_safe(metrics)}))
+    assert "亏损样本" in str(backtest.evaluate_result(str(path))["diagnosis"]["weaknesses"])

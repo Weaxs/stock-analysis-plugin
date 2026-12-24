@@ -153,6 +153,25 @@ try {
   assert.deepEqual(pythonWatchlist.symbols, readWatchlist(parityFile), "Python and dashboard preserve the same first spelling");
   assert.deepEqual(pythonWatchlist.symbols, ["600519", "700.HK", "10700.HK"]);
   assert.deepEqual(await updateWatchlist(parityFile, "remove", ["00700.HK"]), ["600519", "10700.HK"]);
+  assert.deepEqual(await updateWatchlist(parityFile, "add", ["399006", "sz399006"]), ["600519", "10700.HK", "399006", "sz399006"]);
+  const backup = parityFile + ".index-pair.bak";
+  assert.deepEqual(readWatchlist(backup), readWatchlist(parityFile));
+  // A v1 writer collapses the pair even when it only adds an unrelated stock.
+  writeFileSync(parityFile, JSON.stringify({ version: 1, symbols: ["600519", "10700.HK", "399006", "AAPL"] }));
+  await updateWatchlist(parityFile, "remove", ["AAPL"]);
+  assert.deepEqual(readWatchlist(backup), ["600519", "10700.HK", "399006", "sz399006"]);
+  await updateWatchlist(parityFile, "add", ["sz399006"]);
+  assert.deepEqual(await updateWatchlist(parityFile, "remove", ["399006"]), ["600519", "10700.HK", "sz399006"]);
+  const blocked = join(temp, "blocked-backup.json");
+  mkdirSync(blocked + ".index-pair.bak");
+  await assert.rejects(updateWatchlist(blocked, "add", ["sz399006", "399006"]), /已保存.*备份写入失败/);
+  assert.deepEqual(readWatchlist(blocked), ["sz399006", "399006"]);
+  const blockedDashboard = createDashboardHandler({ runPy: fakePython().runPy, watchlistFile: blocked, webDir });
+  const committed = await call(blockedDashboard, post("/stock-analysis/api/watchlist", { op: "add", symbols: ["MSFT"] }));
+  assert.equal(committed.status(), 200);
+  assert.match(committed.json().warning, /备份写入失败/);
+  assert.deepEqual(committed.json().symbols, readWatchlist(blocked));
+  blockedDashboard.dispose();
   const oversized = JSON.stringify({ symbols: Array.from({ length: 31 }, (_, i) => `S${i}`) });
   writeFileSync(parityFile, oversized);
   assert.throws(() => readWatchlist(parityFile), /最多保存 30/);
@@ -351,6 +370,28 @@ try {
     { ...event, symbol: "aapl", privateNote: "hidden" }, { ...event, symbol: "SH600519" },
     { ...event, symbol: "700.hk" }, { ...event, symbol: "NVDA" },
   ] }));
+  {
+    const pairFile = join(temp, "pair.json");
+    const summary = join(temp, "pair-digest.json");
+    const dashboard = createDashboardHandler({ runPy: fakePython().runPy, watchlistFile: pairFile, webDir, digestFile: summary });
+    const index = { ...event, symbol: "sz399006" };
+    const alerts = [index, event];
+    const read = async (payload: object) => {
+      writeFileSync(summary, JSON.stringify({ expiresAt: "2099-01-02T00:00:00Z", ...payload }));
+      return (await call(dashboard, get("/stock-analysis/api/snapshot?region=cn"))).json().digest;
+    };
+    writeWatchlist(pairFile, ["399006", "AAPL"]);
+    const legacy = await read({ items: alerts });
+    assert.match(legacy.warning, /重新生成/);
+    assert.deepEqual(legacy.items, [event]);
+    assert.deepEqual((await read({ identityVersion: 2, alerts })).items, [event]);
+    await updateWatchlist(pairFile, "add", ["sz399006"]);
+    assert.deepEqual((await read({ items: alerts })).items, [event]);
+    assert.deepEqual((await read({ identityVersion: 2, alerts })).items, alerts);
+    assert.deepEqual((await read({ identityVersion: 2, alerts, items: alerts })).items, []);
+    assert.deepEqual((await read({ identityVersion: 3, items: alerts })).items, []);
+    dashboard.dispose();
+  }
   const handler = createDashboardHandler({ runPy: py.runPy, watchlistFile: file, webDir, digestFile });
   {
     await handler.tick();
@@ -608,6 +649,49 @@ try {
       env: { ...process.env, WATCHLIST_TEST_FILE: crossFile },
     }), process.platform === "win32" ? { status: crashStatus, signal: null } : { signal: "SIGKILL" });
     assert(statSync(crossFile + ".lock").isDirectory());
+    const abandoned = crossFile + ".abandoned";
+    mkdirSync(abandoned + ".lock");
+    utimesSync(abandoned + ".lock", new Date(now), new Date(now));
+    const waiting = new AbortController();
+    const fresh = updateWatchlist(abandoned, "add", ["BLOCKED"], waiting.signal);
+    waiting.abort();
+    await assert.rejects(fresh, { name: "AbortError" });
+    assert.deepEqual(readWatchlist(abandoned), []);
+    utimesSync(abandoned + ".lock", 1, 1);
+    assert.deepEqual(await updateWatchlist(abandoned, "add", ["AAPL"], AbortSignal.timeout(1000)), ["AAPL"]);
+    // Windows can return EPERM after a competitor takes over the marker without removing the lock.
+    const recoveryRace = `
+      import assert from "node:assert/strict";
+      import fs from "node:fs";
+      import { basename, join } from "node:path";
+      import { syncBuiltinESMExports } from "node:module";
+      const file = process.env.WATCHLIST_TEST_FILE;
+      const lock = file + ".lock";
+      const [owner] = fs.readdirSync(process.env.CRASH_LOCK);
+      const marker = join(lock, owner);
+      fs.mkdirSync(marker, { recursive: true });
+      const rename = fs.renameSync;
+      const replacement = join(lock, process.pid + owner.slice(owner.indexOf("-")));
+      let competing = false;
+      fs.renameSync = (path, ...args) => {
+        if (path !== marker) return rename(path, ...args);
+        if (competing) rename(marker, replacement);
+        throw Object.assign(new Error("marker busy"), { code: "EPERM" });
+      };
+      syncBuiltinESMExports();
+      const { updateWatchlist } = await import(${JSON.stringify(moduleUrl)});
+      await assert.rejects(updateWatchlist(file, "add", ["DENIED"]), { code: "EPERM" });
+      competing = true;
+      const controller = new AbortController();
+      const pending = updateWatchlist(file, "add", ["MSFT"], controller.signal);
+      controller.abort();
+      await assert.rejects(pending, { name: "AbortError" });
+      assert.deepEqual(fs.readdirSync(lock), [basename(replacement)]);
+      assert.equal(fs.existsSync(file), false);
+    `;
+    execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", recoveryRace], {
+      env: { ...process.env, WATCHLIST_TEST_FILE: crossFile + ".race", CRASH_LOCK: crossFile + ".lock" },
+    });
     await Promise.all([writer("A"), writer("B")]);
     assert.equal(readWatchlist(crossFile).length, 20, "two processes cannot erase each other's additions");
   }

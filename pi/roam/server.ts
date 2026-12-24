@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { homedir } from "node:os";
+import { piWatchlistFile } from "../../scripts/pi-watchlist.mjs";
 import { join, resolve } from "node:path";
 import { pluginFile } from "@earendil-works/chord/plugins";
 import { defineFacet, untilAborted } from "@earendil-works/pi-roam/v1";
@@ -16,7 +16,7 @@ export default defineFacet(host => {
   host.serve(Market, (_params, _principal, _admitted, self) => {
     const dashboard = createDashboardHandler({
       webDir: ROOT,
-      watchlistFile: process.env.STOCK_WATCHLIST_FILE || join(homedir(), ".pi", "stock-analysis", "watchlist.json"),
+      watchlistFile: piWatchlistFile(),
       runPy: (script, args, timeoutMs, signal) =>
         executePython(resolvePython(ROOT), [join(ROOT, "tools", script), ...args], timeoutMs, signal),
     });

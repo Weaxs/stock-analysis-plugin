@@ -76,6 +76,7 @@ let resolveFollowUp!: (value: unknown) => void;
 const followUpSnapshot = new Promise(resolve => { resolveFollowUp = resolve; });
 const snapshotCalls: string[] = [];
 const writeCalls: unknown[] = [];
+let watchWarning: string | undefined;
 const searchCalls: string[] = [];
 const pendingSearch: { resolve?: (value: unknown) => void } = {};
 let holdNextSearch = false;
@@ -135,7 +136,7 @@ async function fetch(path: string, options: { method?: string; body?: string } =
   if (path === "./api/refresh") return { ok: true, status: 200, json: async () => ({}) };
   if (path === "./api/watchlist") {
     writeCalls.push(JSON.parse(options.body ?? "{}"));
-    return { ok: true, status: 200, json: async () => ({ symbols: ["AAPL"] }) };
+    return { ok: true, status: 200, json: async () => ({ symbols: ["AAPL"], warning: watchWarning }) };
   }
   if (path.startsWith("./api/search")) {
     searchCalls.push(path);
@@ -239,6 +240,7 @@ assert(!rows.includes("美股"));
 assert(rows.includes("触达 ≥ 1.6"), "first live snapshot restores alerts");
 
 // Undo bar appears after removing an item and re-adds it when clicked.
+watchWarning = "兼容备份写入失败";
 const removeBtn = { dataset: { remove: "018147", label: "建信新兴市场混合(QDII)C" } };
 for (const listener of byId("rows").listeners.get("click") ?? []) {
   listener({ target: { closest: (sel: string) => (sel === "button[data-remove]" ? removeBtn : null) } });
@@ -246,6 +248,8 @@ for (const listener of byId("rows").listeners.get("click") ?? []) {
 await new Promise(resolve => setTimeout(resolve, 10));
 assert.deepEqual(writeCalls.at(-1), { op: "remove", symbols: ["018147"] });
 assert.equal(byId("watch-undo").hidden, false, "undo bar becomes visible after remove");
+assert(JSON.stringify(byId("watch-toast").children).includes("兼容备份写入失败"));
+watchWarning = undefined;
 const undoBtn = { dataset: { undo: "018147" } };
 for (const listener of byId("watch-undo").listeners.get("click") ?? []) {
   listener({ target: { closest: (sel: string) => (sel === "button[data-undo]" ? undoBtn : null) } });

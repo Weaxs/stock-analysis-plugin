@@ -1664,7 +1664,7 @@
   },
   {
     "name": "get_watchlist",
-    "description": "读取 dsh 仪表盘自选股列表，按保存的首选写法返回 symbols 和 count；600519/sh600519 等价去重。默认读取 ~/.dsh/stock-analysis/watchlist.json，可用 DSH_HOME 或 STOCK_WATCHLIST_FILE 改路径；文件不存在返回空列表，损坏返回错误",
+    "description": "读取仪表盘自选股列表，按保存的首选写法返回 symbols 和 count；600519/sh600519 等价去重。Pi 默认读取 ~/.pi/stock-analysis/watchlist.json，其他宿主默认读取 ~/.dsh/stock-analysis/watchlist.json（支持 DSH_HOME）；STOCK_WATCHLIST_FILE 优先；文件不存在返回空列表，损坏返回错误",
     "parameters": {
       "type": "object",
       "properties": {}

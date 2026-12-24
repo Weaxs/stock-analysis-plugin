@@ -22,6 +22,7 @@ const sdk = {
 };
 const children = [];
 const modules = {
+  "node:os": { ...require("node:os"), homedir: () => dir },
   "node:child_process": {
     spawn(_python, args) {
       assert.ok(args[0].startsWith(join(realpathSync(dir), "tools", "/")));
@@ -37,13 +38,13 @@ const modules = {
   "./dashboard.js": { mount: (_, fetch) => { request = fetch; } },
 };
 let plain, request, component;
-async function facet(entry) {
+async function facet(entry, env = { STOCK_WATCHLIST_FILE: file }) {
   const result = await build({ entryPoints: [join(dist, entry)], tsconfigRaw: {}, format: "cjs", write: false });
   const module = {};
   runInNewContext(result.outputFiles[0].text, {
     module, require: name => modules[name] ?? require(name), URL, AbortController,
     AbortSignal, Buffer, setTimeout, clearTimeout,
-    process: { on() {}, kill(pid) { children[-pid - 1].killed = true; children[-pid - 1].emit("close", null); }, env: { STOCK_WATCHLIST_FILE: file } },
+    process: { on() {}, kill(pid) { children[-pid - 1].killed = true; children[-pid - 1].emit("close", null); }, env },
     React: { createElement: (_, props) => props }, Response,
   });
   return module.exports.default;
@@ -100,6 +101,23 @@ try {
   const corrupt = await request("./api/watchlist", {});
   assert.equal(corrupt.status, 500);
   assert.match((await corrupt.json()).error, /自选股文件已损坏/);
+
+  // Use the default Roam path and stop its background refresh after the write.
+  const lifetime = Promise.withResolvers();
+  sdk.untilAborted = () => lifetime.promise;
+  const defaultServer = await facet("server.ts", {});
+  defaultServer({ serve(_contract, implement) {
+    plain = implement({}, {}, {}, { onLive(start) { start({}); } });
+  } });
+  try {
+    component().onLoad({ currentTarget: {} });
+    const added = await post(JSON.stringify({ op: "add", symbols: ["MSFT"] }));
+    assert.equal(added.status, 200);
+    const saved = join(dir, ".pi", "stock-analysis", "watchlist.json");
+    assert.deepEqual(JSON.parse(readFileSync(saved, "utf8")).symbols, ["MSFT"]);
+  } finally {
+    lifetime.resolve();
+  }
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

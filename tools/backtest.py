@@ -829,6 +829,7 @@ def run_backtest(strategy_path: str, symbol: str, start: str | None, end: str | 
         )
         if has_dca:
             metrics["time_weighted_return"] = sim["time_weighted_return"]
+        allocation = sim["mode"] == "portfolio_allocation"
         result = {
             "strategy": strategy.get("name", "unnamed"),
             "symbol": symbol,
@@ -850,8 +851,8 @@ def run_backtest(strategy_path: str, symbol: str, start: str | None, end: str | 
             "metrics": metrics,
             "trades": sim["trades"],
             "equity_curve": sample_curve(sim["equity_curve"]),
-            "diagnosis": diagnose(metrics),
-            "diagnostics": diagnose_advanced(metrics, sim["trades"], risk_curve, strategy),
+            "diagnosis": diagnose(metrics, sim["trades"], allocation=allocation),
+            "diagnostics": diagnose_advanced(metrics, sim["trades"], risk_curve, strategy, allocation=allocation),
         }
         if sim.get("contributions"):
             result["contributions"] = sim["contributions"]
@@ -897,7 +898,7 @@ def run_backtest(strategy_path: str, symbol: str, start: str | None, end: str | 
         "metrics": metrics,
         "trades": sim["trades"],
         "equity_curve": sample_curve(sim["equity_curve"]),
-        "diagnosis": diagnose(metrics),
+        "diagnosis": diagnose(metrics, sim["trades"]),
         "diagnostics": diagnose_advanced(metrics, sim["trades"], sim["equity_curve"], strategy),
     }
     benchmark_symbol = strategy.get("benchmark")

@@ -469,3 +469,19 @@ def test_later_signal_sizes_from_current_equity_including_existing_holdings():
     result = backtest.simulate_portfolio(frames, strategy, 10000)
     # The second entry uses 25% of 5000 cash plus 500 shares at the new open of 12.
     assert [(t["symbol"], t["amount"]) for t in result["trades"]] == [("AAPL", 5000), ("MSFT", 2750)]
+
+
+def test_losing_rebalance_is_not_a_stop(monkeypatch):
+    dates = pd.bdate_range("2025-01-02", periods=38)
+    monkeypatch.setattr(
+        backtest, "load_strategy", lambda _: {"portfolio": {"rebalance": "monthly", "weighting": "equal"}}
+    )
+    monkeypatch.setattr(
+        backtest,
+        "fetch_kline",
+        lambda s, *args: _make_df(dates, np.linspace(10, 7 if s == "510300" else 4, len(dates))),
+    )
+    result = backtest.run_backtest("", "510300,510500", "2025-01-03", "2025-02-21", 100000)
+    (sell,) = [t for t in result["trades"] if t["type"] == "sell"]
+    assert sell["reason"].startswith("定期再平衡") and sell["pnl_pct"] < -0.10
+    assert result["diagnostics"]["stop_loss_hit_ratio"] == 0

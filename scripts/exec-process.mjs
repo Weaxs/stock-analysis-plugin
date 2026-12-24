@@ -29,14 +29,15 @@ export function trackChild(child) {
 /** execFile-compatible stdout collection that also terminates nested CLI children.
  * @param {string} bin
  * @param {string[]} argv
- * @param {{timeoutMs?: number, maxBuffer?: number, signal?: AbortSignal}} [options]
+ * @param {{timeoutMs?: number, maxBuffer?: number, signal?: AbortSignal, env?: NodeJS.ProcessEnv}} [options]
  */
-export function execFileTree(bin, argv, { timeoutMs, maxBuffer = 32 * 1024 * 1024, signal } = {}) {
+export function execFileTree(bin, argv, { timeoutMs, maxBuffer = 32 * 1024 * 1024, signal, env } = {}) {
   if (signal?.aborted) {
     return Promise.reject(Object.assign(new Error("The operation was aborted"), { name: "AbortError", stdout: "" }));
   }
   return new Promise((resolve, reject) => {
     const child = cp.spawn(bin, argv, {
+      env,
       detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,

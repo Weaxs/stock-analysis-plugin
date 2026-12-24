@@ -116,10 +116,31 @@ export function readWatchlist(file: string): string[] {
   }
 }
 
+class BackupError extends Error {
+  constructor(readonly symbols: string[]) {
+    super("自选股已保存，但兼容备份写入失败，请勿用旧版仪表盘编辑");
+  }
+}
+
+const INDEX_399 = /^(?:sz)?(399\d{3})$/;
+
 export function writeWatchlist(file: string, input: unknown): string[] {
   readWatchlist(file);
   const symbols = normalizeWatchlist(input);
   mkdirSync(dirname(file), { recursive: true });
+  saveWatchlistFile(file, symbols);
+  // Older dashboards collapse these two entries on any write. Back up only committed lists.
+  if (symbols.some(s => INDEX_399.test(s) && symbols.includes("sz" + s))) {
+    try {
+      saveWatchlistFile(file + ".index-pair.bak", symbols);
+    } catch {
+      throw new BackupError(symbols);
+    }
+  }
+  return symbols;
+}
+
+function saveWatchlistFile(file: string, symbols: string[]) {
   const temp = `${file}.${process.pid}-${randomUUID()}.tmp`;
   try {
     writeFileSync(temp, `${JSON.stringify({ version: 1, symbols }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
@@ -127,14 +148,24 @@ export function writeWatchlist(file: string, input: unknown): string[] {
   } finally {
     rmSync(temp, { force: true });
   }
-  return symbols;
 }
 
-// Only reclaim a known dead local process. An empty legacy lock, a reused PID or
-// an inaccessible process cannot establish that the previous writer has stopped.
-function recoverWatchlistLock(lock: string): boolean {
+function recoverWatchlistLock(lock: string, nextOwner: string): boolean {
   try {
     const entries = readdirSync(lock);
+    if (!entries.length) {
+      // Match the stale timeout used by pre-marker writers for anonymous locks.
+      // Interrupted older recoveries also left empty directories. Never remove a refilled lock.
+      if (Date.now() - statSync(lock).mtimeMs > 30_000) {
+        try {
+          rmdirSync(lock);
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code !== "ENOTEMPTY" && code !== "EEXIST" && !(code === "EPERM" && readdirSync(lock).length)) throw error;
+        }
+      }
+      return false;
+    }
     const owner = entries.length === 1 && /^([1-9]\d*)-[a-f0-9-]{36}$/.exec(entries[0]);
     if (!owner) return false;
     try {
@@ -143,11 +174,15 @@ function recoverWatchlistLock(lock: string): boolean {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ESRCH") return false;
     }
-    // Only one contender can remove this exact marker. Never recursively delete
-    // the shared path: another writer may already have published a new token.
-    rmdirSync(join(lock, entries[0]));
-    rmdirSync(lock);
-    return true;
+    // Claim this exact dead marker atomically. A crash always leaves an identifiable owner.
+    try {
+      renameSync(join(lock, entries[0]), join(lock, nextOwner));
+      return true;
+    } catch (error) {
+      // Windows may report EPERM instead of ENOENT after a competing recovery.
+      if ((error as NodeJS.ErrnoException).code === "EPERM" && !readdirSync(lock).includes(entries[0])) return false;
+      throw error;
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
@@ -159,13 +194,16 @@ async function withWatchlistLock<T>(file: string, signal: AbortSignal | undefine
   const owner = `${process.pid}-${randomUUID()}`;
   const staging = `${lock}.${owner}`;
   // Publish a nonempty directory atomically, so a crash cannot leave an anonymous acquisition.
-  mkdirSync(join(staging, owner), { recursive: true });
+  const pending = join(staging, "pending");
+  mkdirSync(join(pending, owner), { recursive: true });
   try {
     for (let attempt = 0; ; attempt++) {
       signal?.throwIfAborted();
-      if (!existsSync(lock) || recoverWatchlistLock(lock)) {
+      if (existsSync(lock)) {
+        if (recoverWatchlistLock(lock, owner)) break;
+      } else {
         try {
-          renameSync(staging, lock);
+          renameSync(pending, lock);
           break;
         } catch (error) {
           const code = (error as NodeJS.ErrnoException).code;
@@ -178,7 +216,7 @@ async function withWatchlistLock<T>(file: string, signal: AbortSignal | undefine
     try {
       return work();
     } finally {
-      renameSync(lock, staging);
+      renameSync(lock, join(staging, "released"));
     }
   } finally {
     rmSync(staging, { recursive: true, force: true });
@@ -224,7 +262,8 @@ async function readBodyText(req: IncomingMessage, max = 16 * 1024): Promise<stri
 
 export function dashboardQuoteSymbol(symbol: string): string {
   if (/^\d{1,5}\.HK$/.test(symbol)) return symbol.slice(0, -3).padStart(5, "0") + ".HK";
-  if (!/^\d{6}$/.test(symbol)) return symbol;
+  // A bare 399xxx uses stock history, while sz399xxx explicitly requests index history.
+  if (!/^\d{6}$/.test(symbol) || INDEX_399.test(symbol)) return symbol;
   if (/^(?:43|81|82|83|87|88|92)/.test(symbol)) return `bj${symbol}`;
   return `${/^[569]/.test(symbol) ? "sh" : "sz"}${symbol}`;
 }
@@ -324,17 +363,32 @@ function trendRows(value: unknown): Array<{ date: string; close: number }> {
 // Only the host writes research state. Expose the dated, public summary of watched symbols.
 function readDigest(file: string, symbols: string[]): import("./web/types.js").WatchDigest {
   try {
-    const { expiresAt, items } = JSON.parse(readFileSync(file, "utf8"));
+    const { expiresAt, identityVersion = 1, items, alerts } = JSON.parse(readFileSync(file, "utf8"));
+    // v1 readers ignore version fields. A distinct array key makes them reject v2 safely.
+    if (identityVersion !== 1 && identityVersion !== 2) throw new Error();
+    const legacy = identityVersion === 1;
+    if (legacy ? alerts !== undefined : items !== undefined) throw new Error();
+    const entries = legacy ? items : alerts;
     const dated = (value: unknown) => typeof value === "string" && /(?:Z|[+-]\d\d:\d\d)$/.test(value) && Number.isFinite(Date.parse(value));
-    if (!dated(expiresAt) || !Array.isArray(items)) throw new Error();
+    if (!dated(expiresAt) || !Array.isArray(entries)) throw new Error();
     if (Date.parse(expiresAt) <= Date.now()) return { items: [], warning: "跟踪摘要已过期，请重新复核" };
     const watched = new Map(symbols.map(s => [dashboardQuoteSymbol(s), s]));
-    return { expiresAt, items: items.flatMap(({ symbol, kind, summary, source, asOf }) => {
+    let warning: string | undefined;
+    const matched = entries.flatMap(({ symbol, kind, summary, source, asOf }) => {
       if (![symbol, summary, source].every(s => typeof s === "string" && s.trim()) ||
           !["invalidated", "risk", "event"].includes(kind) || !dated(asOf) || Date.parse(asOf) > Date.now()) throw new Error();
-      const saved = watched.get(dashboardQuoteSymbol(normalizeSymbol(symbol)));
+      const key = dashboardQuoteSymbol(normalizeSymbol(symbol));
+      const ambiguous = legacy && INDEX_399.exec(key);
+      if (ambiguous) {
+        if (watched.has(ambiguous[1]) || watched.has("sz" + ambiguous[1])) {
+          warning = "旧版跟踪摘要无法区分指数和裸代码，已隐藏相关提醒，请重新生成摘要";
+        }
+        return [];
+      }
+      const saved = watched.get(key);
       return saved ? [{ symbol: saved, kind, summary, source, asOf }] : [];
-    }) };
+    });
+    return { expiresAt, items: matched, warning };
   } catch {
     return { items: [], warning: "无法读取跟踪摘要，请检查宿主输出" };
   }
@@ -748,10 +802,15 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
           try { body = JSON.parse(text || "{}"); }
           catch { throw new HttpError(400, "JSON 请求格式不正确"); }
           if (!body?.op) throw new HttpError(400, "必须指定 add 或 remove 操作");
-          const saved = await updateWatchlist(watchlistFile, body.op, body.symbols, signal);
+          const result = await updateWatchlist(watchlistFile, body.op, body.symbols, signal)
+            .then(symbols => ({ symbols }))
+            .catch(error => {
+              if (error instanceof BackupError) return { symbols: error.symbols, warning: error.message };
+              throw error;
+            });
           watchlistCache = null;
           kick();
-          return reply(200, { symbols: saved });
+          return reply(200, result);
         }
         return reply(405, { error: "Method not allowed" });
       }
