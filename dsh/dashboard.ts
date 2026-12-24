@@ -140,42 +140,38 @@ export function writeWatchlist(file: string, input: unknown): string[] {
   return symbols;
 }
 
-function recoverWatchlistLock(lock: string, nextOwner: string): boolean {
+function recoverWatchlistLock(lock: string, staging: string): void {
   try {
     const entries = readdirSync(lock);
     if (!entries.length) {
-      // Match the stale timeout used by pre-marker writers for anonymous locks.
-      // Interrupted older recoveries also left empty directories. Never remove a refilled lock.
-      if (Date.now() - statSync(lock).mtimeMs > 30_000) {
-        try {
-          rmdirSync(lock);
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          if (code !== "ENOTEMPTY" && code !== "EEXIST" && !(code === "EPERM" && readdirSync(lock).length)) throw error;
-        }
+      // Anonymous locks may belong to older writers or interrupted recoveries.
+      if (Date.now() - statSync(lock).mtimeMs <= 30_000) return;
+    } else {
+      const owner = entries.length === 1 && /^([1-9]\d*)-[a-f0-9-]{36}$/.exec(entries[0]);
+      if (!owner) return;
+      try {
+        process.kill(Number(owner[1]), 0);
+        return;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") return;
       }
-      return false;
+      // Retire only this dead marker. Recovery never grants permission to write.
+      try {
+        renameSync(join(lock, entries[0]), join(staging, "retired"));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EPERM" && !readdirSync(lock).includes(entries[0])) return;
+        throw error;
+      }
     }
-    const owner = entries.length === 1 && /^([1-9]\d*)-[a-f0-9-]{36}$/.exec(entries[0]);
-    if (!owner) return false;
+    // A competing writer may have already published a new nonempty lock.
     try {
-      process.kill(Number(owner[1]), 0);
-      return false;
+      rmdirSync(lock);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") return false;
-    }
-    // Claim this exact dead marker atomically. A crash always leaves an identifiable owner.
-    try {
-      renameSync(join(lock, entries[0]), join(lock, nextOwner));
-      return true;
-    } catch (error) {
-      // Windows may report EPERM instead of ENOENT after a competing recovery.
-      if ((error as NodeJS.ErrnoException).code === "EPERM" && !readdirSync(lock).includes(entries[0])) return false;
-      throw error;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOTEMPTY" && code !== "EEXIST" && !(code === "EPERM" && readdirSync(lock).length)) throw error;
     }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw error;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
 }
 
@@ -190,7 +186,7 @@ async function withWatchlistLock<T>(file: string, signal: AbortSignal | undefine
     for (let attempt = 0; ; attempt++) {
       signal?.throwIfAborted();
       if (existsSync(lock)) {
-        if (recoverWatchlistLock(lock, owner)) break;
+        recoverWatchlistLock(lock, staging);
       } else {
         try {
           renameSync(pending, lock);

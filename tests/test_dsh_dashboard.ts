@@ -680,28 +680,37 @@ try {
       fs.mkdirSync(marker, { recursive: true });
       const rename = fs.renameSync;
       const replacement = join(lock, process.pid + owner.slice(owner.indexOf("-")));
-      let competing = false;
+      let race = "none";
       fs.renameSync = (path, ...args) => {
         if (path !== marker) return rename(path, ...args);
-        if (competing) rename(marker, replacement);
+        // Simulate two handles renaming the same dead marker. Neither rename
+        // alone establishes exclusive ownership of the watchlist.
+        if (race === "success") {
+          rename(path, ...args);
+          return rename(args[0], replacement);
+        }
+        if (race === "EPERM") rename(marker, replacement);
         throw Object.assign(new Error("marker busy"), { code: "EPERM" });
       };
       syncBuiltinESMExports();
       const { updateWatchlist } = await import(${JSON.stringify(moduleUrl)});
       await assert.rejects(updateWatchlist(file, "add", ["DENIED"]), { code: "EPERM" });
-      competing = true;
-      const controller = new AbortController();
-      const pending = updateWatchlist(file, "add", ["MSFT"], controller.signal);
-      controller.abort();
-      await assert.rejects(pending, { name: "AbortError" });
-      assert.deepEqual(fs.readdirSync(lock), [basename(replacement)]);
-      assert.equal(fs.existsSync(file), false);
+      for (race of ["EPERM", "success"]) {
+        const controller = new AbortController();
+        const pending = updateWatchlist(file, "add", ["MSFT"], controller.signal);
+        controller.abort();
+        await assert.rejects(pending, { name: "AbortError" });
+        assert.deepEqual(fs.readdirSync(lock), [basename(replacement)]);
+        assert.equal(fs.existsSync(file), false);
+        rename(replacement, marker);
+      }
     `;
     execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "--eval", recoveryRace], {
       env: { ...process.env, WATCHLIST_TEST_FILE: crossFile + ".race", CRASH_LOCK: crossFile + ".lock" },
     });
     await Promise.all([writer("A"), writer("B")]);
-    assert.equal(readWatchlist(crossFile).length, 20, "two processes cannot erase each other's additions");
+    assert.deepEqual(readWatchlist(crossFile).sort(), ["A", "B"].flatMap(prefix =>
+      Array.from({ length: 10 }, (_, i) => prefix + i)), "two processes cannot erase each other's additions");
   }
 
   // ---------- request validation and same-origin guard ----------
