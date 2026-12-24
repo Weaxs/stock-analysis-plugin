@@ -34,9 +34,22 @@ def has_analysis_data(data) -> bool:
     return False
 
 
+def unique_symbols(symbols: list[str]) -> list[str]:
+    first = {}
+    for symbol in symbols:
+        key = symbol.upper()
+        if re.fullmatch(r"[0-9]{6}", key):
+            key = _cn_code(key).upper()
+        elif re.fullmatch(r"[0-9]{1,5}\.HK", key):
+            key = key[:-3].zfill(5) + ".HK"
+        first.setdefault(key, symbol)
+    return list(first.values())
+
+
 def analyze_watchlist(symbols: list[str], workers: int = 3, *, session=None, on_result=None) -> dict:
     if isinstance(workers, bool) or not isinstance(workers, int) or workers <= 0:
         return {"error": "workers must be a positive integer"}
+    symbols = unique_symbols(symbols)
     results = {}
     success = 0
     failed = 0
@@ -82,7 +95,7 @@ def get_watchlist() -> dict:
     values = payload.get("symbols") if isinstance(payload, dict) else None
     if not isinstance(values, list):
         raise ValueError("Watchlist file must contain a symbols array")
-    symbols, keys = [], set()
+    symbols = []
     for value in values:
         if not isinstance(value, str):
             raise ValueError("Watchlist symbols must be strings")
@@ -90,13 +103,8 @@ def get_watchlist() -> dict:
         if not re.fullmatch(r"[A-Z0-9][A-Z0-9.-]{0,31}", upper):
             raise ValueError("Watchlist contains an invalid symbol")
         symbol = upper.lower() if re.fullmatch(r"(?:SH|SZ|BJ)[0-9]{6}", upper) else upper
-        # Same key as dsh dashboardQuoteSymbol: 600519 and sh600519 are one stock.
-        key = _cn_code(symbol) if re.fullmatch(r"[0-9]{6}", symbol) else symbol
-        if re.fullmatch(r"[0-9]{1,5}\.HK", symbol):
-            key = symbol[:-3].zfill(5) + ".HK"
-        if key not in keys:
-            keys.add(key)
-            symbols.append(symbol)
+        symbols.append(symbol)
+    symbols = unique_symbols(symbols)
     if len(symbols) > MAX_WATCHLIST:
         raise ValueError(f"Watchlist may contain at most {MAX_WATCHLIST} unique symbols")
     return {"symbols": symbols, "count": len(symbols)}

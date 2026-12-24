@@ -176,3 +176,15 @@ def test_watchlist_limit_after_deduplication(tmp_path, monkeypatch, capsys):
         main()
     assert error.value.code == 1
     assert "30" in json.loads(capsys.readouterr().out)["error"]
+
+
+@patch("tools.watchlist.gather_analysis", return_value={"quote": {"price": 1}})
+def test_equivalent_symbols_are_collected_once(gather, capsys):
+    from tools.watchlist import main
+
+    with patch("sys.argv", ["watchlist.py", "analyze", "600519,sh600519,700.HK,00700.HK,AAPL,aapl,AAPL"]):
+        assert main() is None
+    result = json.loads(capsys.readouterr().out)
+    assert gather.call_count == 3
+    assert set(result["results"]) == {"600519", "700.HK", "AAPL"}
+    assert result["summary"] == {"total": 3, "success": 3, "failed": 0}

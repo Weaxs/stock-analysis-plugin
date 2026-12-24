@@ -164,3 +164,10 @@ if __name__ == "__main__":
 
     r = subprocess.run([sys.executable, "-m", "pytest", __file__, "-q"], cwd=os.path.dirname(os.path.dirname(__file__)))
     sys.exit(r.returncode)
+
+
+def test_context_deduplicates_aliases_in_input_order(monkeypatch):
+    monkeypatch.setattr("watchlist.gather_analysis", lambda *a, **kw: None)
+    result = watchlist_context.build_context(["sh600519", "600519", "AAPL", "AAPL"])
+    assert [i["symbol"] for i in result["items"]] == ["sh600519", "AAPL"]
+    assert result["summary"]["total"] == result["summary"]["failed"] == 2

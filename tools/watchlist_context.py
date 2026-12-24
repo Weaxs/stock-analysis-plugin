@@ -17,7 +17,7 @@ from _subproc import scrub_secrets, utf8_stdio
 from gather import Collection
 from market_review import review_market
 from stock_data import detect_market  # noqa: E402
-from watchlist import analyze_watchlist, has_analysis_data
+from watchlist import analyze_watchlist, has_analysis_data, unique_symbols
 
 
 def detect_anomalies(*args, **kwargs):
@@ -107,6 +107,7 @@ def _build_item(symbol: str, data: dict | None, *, session=None) -> dict:
 
 
 def build_context(symbols: list[str], include_market_review: bool = False, workers: int = 3) -> dict:
+    symbols = unique_symbols(symbols)
     items_by_symbol = {}
     with Collection() as session:
 
