@@ -7,14 +7,15 @@ import { cliJson, failureMessage, withoutNulls } from "../scripts/cli-json.mjs";
 import { commandTimeout } from "../scripts/cli-timeout.mjs";
 import { execFileTree } from "../scripts/exec-process.mjs";
 import { callTool, TOOL_SCHEMAS } from "../scripts/tool-calls.mjs";
+import { piWatchlistFile } from "../scripts/pi-watchlist.mjs";
 import { resolvePython } from "../scripts/venv-python.mjs";
 
 type ProcessResult = { stdout: string; stderr?: string; code: number | string; killed: boolean; truncated?: boolean };
-type ProcessExecutor = (python: string, args: string[], options: { timeout: number; signal?: AbortSignal }) => Promise<ProcessResult>;
+type ProcessExecutor = (python: string, args: string[], options: { timeout: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv }) => Promise<ProcessResult>;
 
-export const __defaultProcessExecutor: ProcessExecutor = async (python, args, { timeout, signal }) => {
+export const __defaultProcessExecutor: ProcessExecutor = async (python, args, { timeout, signal, env }) => {
   try {
-    const stdout = await execFileTree(python, args, { timeoutMs: timeout, signal });
+    const stdout = await execFileTree(python, args, { timeoutMs: timeout, signal, env });
     return { stdout, stderr: "", code: 0, killed: false, truncated: false };
   } catch (error) {
     const failed = error as { stdout?: string; code?: unknown; killed?: boolean; name?: string };
@@ -89,7 +90,13 @@ export default (pi: ExtensionAPI) => {
   const toolsDir = `${baseDir}/tools`;
   const python = resolvePython(baseDir);
   const py = async (script: string, args: string[]) => {
-    const result = await processExecutor(python, [`${toolsDir}/${script}`, ...args], { timeout: commandTimeout(script, args), signal: callSignal.getStore() });
+    const result = await processExecutor(python, [`${toolsDir}/${script}`, ...args], {
+      timeout: commandTimeout(script, args),
+      signal: callSignal.getStore(),
+      env: script === "watchlist.py" && args[0] === "list"
+        ? { ...process.env, STOCK_WATCHLIST_FILE: piWatchlistFile() }
+        : undefined,
+    });
     const failure = result.killed || result.code !== 0 ? failureMessage(result) : undefined;
     return { ...result, stdout: cliJson(result.stdout, failure) };
   };

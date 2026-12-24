@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { loadLLMHost, timedStage } from "./e2e/llm-host.js";
 
 const expected = JSON.parse(readFileSync(new URL("../openclaw/openclaw.plugin.json", import.meta.url), "utf8")) as {
@@ -49,3 +51,30 @@ try {
 assert.match(timingLogs[0], /model:1 seconds=\d+\.\d+/);
 assert.match(timingLogs[1], /tool:parse_stock_list seconds=\d+\.\d+/);
 assert(!timingLogs.join(" ").includes("private"));
+
+const home = mkdtempSync(join(tmpdir(), "stock-watchlist-"));
+const originalEnv = { ...process.env };
+try {
+  Object.assign(process.env, { HOME: home, USERPROFILE: home, DSH_HOME: join(home, ".dsh") });
+  delete process.env.STOCK_WATCHLIST_FILE;
+  for (const [dir, symbol] of [[".pi", "AAPL"], [".dsh", "MSFT"]]) {
+    const root = join(home, dir, "stock-analysis");
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, "watchlist.json"), JSON.stringify({ symbols: [symbol] }));
+  }
+  for (const host of ["pi", "dsh", "openclaw"]) {
+    const tool = (await loadLLMHost(host)).find(t => t.name === "get_watchlist")!;
+    const read = async () => JSON.parse((await tool.execute("list", {})).content[0].text).symbols;
+    assert.deepEqual(await read(), [host === "pi" ? "AAPL" : "MSFT"], host);
+    process.env.STOCK_WATCHLIST_FILE = join(home, "custom.json");
+    writeFileSync(process.env.STOCK_WATCHLIST_FILE, '{"symbols":["NVDA"]}');
+    assert.deepEqual(await read(), ["NVDA"], host);
+    delete process.env.STOCK_WATCHLIST_FILE;
+  }
+} finally {
+  for (const key of ["HOME", "USERPROFILE", "DSH_HOME", "STOCK_WATCHLIST_FILE"]) {
+    if (originalEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = originalEnv[key];
+  }
+  rmSync(home, { recursive: true, force: true });
+}

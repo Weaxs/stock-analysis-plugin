@@ -2,6 +2,12 @@
 
 本文说明各工具输出字段的语义、部分失败与缺失数据的处理方式，以及命令预算和分析质量验证。工具清单见 [README · 工具列表](../README.md#工具列表)。
 
+## 回测诊断与自选股
+
+回测按卖出记录统计平仓样本。少于 5 笔时保留原始指标和止损比例，暂停策略优劣评价、失败归因和调参建议。无有效亏损样本时盈亏比不可估计。止损以实际退出原因为准，仅在旧记录缺少原因且策略明确设置止损时才用收益率推断。纯配置组合不根据再平衡胜率推断入场信号质量。
+
+Pi 的 `get_watchlist` 与 Roam 共用 `~/.pi/stock-analysis/watchlist.json`。其他宿主默认使用 `~/.dsh/stock-analysis/watchlist.json`，可通过 `DSH_HOME` 改根目录。所有宿主优先读取 `STOCK_WATCHLIST_FILE`。`run_watchlist_analysis` 与 `build_watchlist_context` 按标的去重，保留首次输入的写法，例如 `600519,sh600519,700.HK,00700.HK` 计为两只。
+
 ## 信号结算
 
 `evaluate_signals` 遇到高低价倒置、开盘价或收盘价超出高低区间时返回 `skipped_no_data`，信号保持未结算。新结算的信号到期价等于入场价时记为 `timeout_flat`，在 `get_signal_summary.summary.timeout_flat` 中单列。胜率仍为获胜数除以全部已结算数，持平只计入分母。旧记录保留原分类。
