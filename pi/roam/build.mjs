@@ -52,5 +52,5 @@ await writeFile(out + "/tsconfig.json", JSON.stringify({
 await writeFile(out + "/package.json", JSON.stringify({
   name: "weaxs-stock-roam", version, private: true, type: "module",
   devDependencies: { "@earendil-works/pi-roam": "1.11.0" },
-  peerDependencies: { "@earendil-works/pi-roam": "^1.10.0" },
+  peerDependencies: { "@earendil-works/pi-roam": "^1.11.0" },
 }));

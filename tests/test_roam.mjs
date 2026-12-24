@@ -71,6 +71,7 @@ try {
   const pkg = JSON.parse(readFileSync("package.json", "utf8"));
   assert.deepEqual(pkg.chord.plugins, ["pi/roam/dist"]);
   assert.equal(JSON.parse(readFileSync(join(dist, "plugin.json"), "utf8")).version, pkg.version);
+  assert.equal(JSON.parse(readFileSync(join(dist, "package.json"), "utf8")).peerDependencies["@earendil-works/pi-roam"], "^1.11.0");
   writeFileSync(file, JSON.stringify({ version: 1, symbols: ["AAPL"] }));
   const server = await facet("server.ts");
   server({ serve(contract, implement, options) {
