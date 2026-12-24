@@ -96,9 +96,15 @@ def get_watchlist() -> dict:
     except FileNotFoundError:
         return {"symbols": [], "count": 0}
 
-    values = payload.get("symbols") if isinstance(payload, dict) else None
-    if not isinstance(values, list):
-        raise ValueError("Watchlist file must contain a symbols array")
+    if not isinstance(payload, dict):
+        raise ValueError("Watchlist file must be an object")
+    version = payload.get("version", 1)
+    if isinstance(version, bool) or version not in (1, 2):
+        raise ValueError("Unsupported watchlist version")
+    field, other = ("instruments", "symbols") if version == 2 else ("symbols", "instruments")
+    values = payload.get(field)
+    if other in payload or not isinstance(values, list):
+        raise ValueError(f"Watchlist version {version} requires {field} without {other}")
     symbols = []
     for value in values:
         if not isinstance(value, str):

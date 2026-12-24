@@ -200,3 +200,65 @@ def test_list_and_batch_keep_explicit_index_symbols_separate(gather, tmp_path, m
     result = analyze_watchlist([*symbols, "SZ399006", "sz000001"])
     assert set(result["results"]) == {"399006", "sz399006", "000001", "sh000001"}
     assert gather.call_count == result["summary"]["total"] == 4
+
+
+def test_index_pair_cli_and_history_dispatch(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from types import SimpleNamespace
+
+    import gather
+
+    from tools import stock_data, watchlist
+
+    symbols = ["399006", "sz399006"]
+    path = tmp_path / "watchlist.json"
+    path.write_text(json.dumps({"version": 2, "instruments": symbols}))
+    monkeypatch.setenv("STOCK_WATCHLIST_FILE", str(path))
+    read = subprocess.run([sys.executable, watchlist.__file__, "list"], capture_output=True)
+    assert read.returncode == 0
+    assert json.loads(read.stdout) == {"symbols": symbols, "count": 2}
+
+    # Keep the real gather → K-line CLI dispatch and Tencent row selection.
+    from _inproc import _dispatch_stock_data
+
+    def offline(script, args, **kwargs):
+        if script == "stock_data.py" and args[0] == "kline":
+            return json.dumps(_dispatch_stock_data(args, 10))
+        return None
+
+    rows = {
+        "day": [["2025-01-02", "40", "42", "43", "39", "100"]],
+        "qfqday": [["2025-01-02", "10", "12", "13", "9", "100"]],
+    }
+    response = SimpleNamespace(json=lambda: {"code": 0, "data": {"sz399006": rows}})
+    monkeypatch.setattr(gather, "_run", offline)
+    monkeypatch.setattr(stock_data, "_disk_cache_get", lambda key: "tencent")
+    monkeypatch.setattr(stock_data, "http_get", lambda *a, **kw: response)
+    result = analyze_watchlist(json.loads(read.stdout)["symbols"])["results"]
+    bare, index = (result[s]["kline"][0] for s in symbols)
+    assert (bare["close"], bare["adjusted"]) == (12, "qfq")
+    assert (index["close"], index["adjusted"]) == (42, "none")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"version": 3, "symbols": ["AAPL"]},
+        {"version": 2, "instruments": ["399006"], "symbols": ["AAPL"]},
+        {"version": 1, "instruments": ["399006"], "symbols": ["AAPL"]},
+        {"version": 2, "symbols": ["AAPL"]},
+    ],
+)
+def test_reject_ambiguous_watchlist_files(tmp_path, monkeypatch, payload):
+    import subprocess
+    import sys
+
+    from tools import watchlist
+
+    path = tmp_path / "watchlist.json"
+    path.write_text(json.dumps(payload))
+    monkeypatch.setenv("STOCK_WATCHLIST_FILE", str(path))
+    read = subprocess.run([sys.executable, watchlist.__file__, "list"], capture_output=True)
+    assert read.returncode != 0
+    assert json.loads(read.stdout)["error"]

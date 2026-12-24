@@ -1232,8 +1232,7 @@ async function changeWatchlist(op: "add" | "remove", symbols: string[], label?: 
     hideUndo();
   }
   try {
-    const result = await post<{ warning?: string }>("./api/watchlist", { op, symbols });
-    if (result.warning) showToast(result.warning);
+    await post("./api/watchlist", { op, symbols });
     if (op === "add") {
       $<HTMLInputElement>("symbol-input").value = "";
       message.textContent = "";

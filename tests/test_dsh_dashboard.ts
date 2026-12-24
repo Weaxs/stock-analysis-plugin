@@ -146,32 +146,40 @@ try {
   const parityFile = join(temp, "parity", "watchlist.json");
   mkdirSync(dirname(parityFile), { recursive: true });
   writeFileSync(parityFile, JSON.stringify({ symbols: ["600519", "sh600519", "700.hk", "00700.HK", "0700.HK", "10700.HK"] }), "utf8");
-  const pythonWatchlist = JSON.parse(execFileSync(resolvePython(repoRoot), [join(repoRoot, "tools", "watchlist.py"), "list"], {
+  const readPythonWatchlist = () => JSON.parse(execFileSync(resolvePython(repoRoot), [join(repoRoot, "tools", "watchlist.py"), "list"], {
     encoding: "utf8",
     env: { ...process.env, STOCK_WATCHLIST_FILE: parityFile },
   }));
+  const pythonWatchlist = readPythonWatchlist();
   assert.deepEqual(pythonWatchlist.symbols, readWatchlist(parityFile), "Python and dashboard preserve the same first spelling");
   assert.deepEqual(pythonWatchlist.symbols, ["600519", "700.HK", "10700.HK"]);
   assert.deepEqual(await updateWatchlist(parityFile, "remove", ["00700.HK"]), ["600519", "10700.HK"]);
   assert.deepEqual(await updateWatchlist(parityFile, "add", ["399006", "sz399006"]), ["600519", "10700.HK", "399006", "sz399006"]);
-  const backup = parityFile + ".index-pair.bak";
-  assert.deepEqual(readWatchlist(backup), readWatchlist(parityFile));
-  // A v1 writer collapses the pair even when it only adds an unrelated stock.
-  writeFileSync(parityFile, JSON.stringify({ version: 1, symbols: ["600519", "10700.HK", "399006", "AAPL"] }));
-  await updateWatchlist(parityFile, "remove", ["AAPL"]);
-  assert.deepEqual(readWatchlist(backup), ["600519", "10700.HK", "399006", "sz399006"]);
-  await updateWatchlist(parityFile, "add", ["sz399006"]);
-  assert.deepEqual(await updateWatchlist(parityFile, "remove", ["399006"]), ["600519", "10700.HK", "sz399006"]);
-  const blocked = join(temp, "blocked-backup.json");
-  mkdirSync(blocked + ".index-pair.bak");
-  await assert.rejects(updateWatchlist(blocked, "add", ["sz399006", "399006"]), /已保存.*备份写入失败/);
-  assert.deepEqual(readWatchlist(blocked), ["sz399006", "399006"]);
-  const blockedDashboard = createDashboardHandler({ runPy: fakePython().runPy, watchlistFile: blocked, webDir });
-  const committed = await call(blockedDashboard, post("/stock-analysis/api/watchlist", { op: "add", symbols: ["MSFT"] }));
-  assert.equal(committed.status(), 200);
-  assert.match(committed.json().warning, /备份写入失败/);
-  assert.deepEqual(committed.json().symbols, readWatchlist(blocked));
-  blockedDashboard.dispose();
+  // Legacy readers ignore version and require symbols. Never expose a lossy v1 projection.
+  const stored = () => JSON.parse(readFileSync(parityFile, "utf8"));
+  assert.deepEqual(stored(), { version: 2, instruments: ["600519", "10700.HK", "399006", "sz399006"] });
+  assert.deepEqual(readPythonWatchlist().symbols, readWatchlist(parityFile));
+  assert.throws(() => normalizeWatchlist(stored().symbols), /数组/);
+  await updateWatchlist(parityFile, "add", ["sz399001", "399001"]);
+  await updateWatchlist(parityFile, "remove", ["399006"]);
+  assert.equal(stored().version, 2, "another pair still needs protection");
+  const remaining = await updateWatchlist(parityFile, "remove", ["sz399001"]);
+  assert.deepEqual(remaining, ["600519", "10700.HK", "sz399006", "399001"]);
+  assert.deepEqual(stored(), { version: 1, symbols: remaining });
+  assert.deepEqual(readPythonWatchlist().symbols, remaining);
+  writeFileSync(parityFile, JSON.stringify({ version: 2, instruments: null }));
+  assert.throws(() => readWatchlist(parityFile), /instruments/);
+  for (const payload of [
+    { version: 3, symbols: ["AAPL"] },
+    { version: 2, symbols: ["AAPL"] },
+    { version: 2, symbols: ["AAPL"], instruments: ["MSFT"] },
+    { version: 1, symbols: ["AAPL"], instruments: ["MSFT"] },
+  ]) {
+    const raw = JSON.stringify(payload);
+    writeFileSync(parityFile, raw);
+    await assert.rejects(updateWatchlist(parityFile, "add", ["NVDA"]));
+    assert.equal(readFileSync(parityFile, "utf8"), raw);
+  }
   const oversized = JSON.stringify({ symbols: Array.from({ length: 31 }, (_, i) => `S${i}`) });
   writeFileSync(parityFile, oversized);
   assert.throws(() => readWatchlist(parityFile), /最多保存 30/);

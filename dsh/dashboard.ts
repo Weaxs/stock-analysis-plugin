@@ -108,17 +108,16 @@ export function readWatchlist(file: string): string[] {
     throw new HttpError(500, "无法读取自选股文件");
   }
   try {
-    const value = JSON.parse(raw) as { symbols?: unknown };
-    return normalizeWatchlist(value.symbols);
+    const { version = 1, symbols, instruments } = JSON.parse(raw);
+    if (version !== 1 && version !== 2) throw new HttpError(500, "不支持的自选股文件版本");
+    if (version === 2 ? symbols !== undefined : instruments !== undefined) {
+      throw new HttpError(500, "自选股字段与文件版本不符");
+    }
+    if (version === 2 && !Array.isArray(instruments)) throw new HttpError(500, "instruments 必须是股票代码数组");
+    return normalizeWatchlist(version === 2 ? instruments : symbols);
   } catch (error) {
     if (error instanceof HttpError) throw new HttpError(500, error.message);
     throw new HttpError(500, "自选股文件已损坏，请先修复或移走该文件");
-  }
-}
-
-class BackupError extends Error {
-  constructor(readonly symbols: string[]) {
-    super("自选股已保存，但兼容备份写入失败，请勿用旧版仪表盘编辑");
   }
 }
 
@@ -128,26 +127,17 @@ export function writeWatchlist(file: string, input: unknown): string[] {
   readWatchlist(file);
   const symbols = normalizeWatchlist(input);
   mkdirSync(dirname(file), { recursive: true });
-  saveWatchlistFile(file, symbols);
-  // Older dashboards collapse these two entries on any write. Back up only committed lists.
-  if (symbols.some(s => INDEX_399.test(s) && symbols.includes("sz" + s))) {
-    try {
-      saveWatchlistFile(file + ".index-pair.bak", symbols);
-    } catch {
-      throw new BackupError(symbols);
-    }
-  }
-  return symbols;
-}
-
-function saveWatchlistFile(file: string, symbols: string[]) {
+  // Legacy writers ignore version but refuse files without a symbols array.
+  const hasPair = symbols.some(s => INDEX_399.test(s) && symbols.includes("sz" + s));
+  const payload = hasPair ? { version: 2, instruments: symbols } : { version: 1, symbols };
   const temp = `${file}.${process.pid}-${randomUUID()}.tmp`;
   try {
-    writeFileSync(temp, `${JSON.stringify({ version: 1, symbols }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    writeFileSync(temp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
     renameSync(temp, file);
   } finally {
     rmSync(temp, { force: true });
   }
+  return symbols;
 }
 
 function recoverWatchlistLock(lock: string, nextOwner: string): boolean {
@@ -802,15 +792,10 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
           try { body = JSON.parse(text || "{}"); }
           catch { throw new HttpError(400, "JSON 请求格式不正确"); }
           if (!body?.op) throw new HttpError(400, "必须指定 add 或 remove 操作");
-          const result = await updateWatchlist(watchlistFile, body.op, body.symbols, signal)
-            .then(symbols => ({ symbols }))
-            .catch(error => {
-              if (error instanceof BackupError) return { symbols: error.symbols, warning: error.message };
-              throw error;
-            });
+          const symbols = await updateWatchlist(watchlistFile, body.op, body.symbols, signal);
           watchlistCache = null;
           kick();
-          return reply(200, result);
+          return reply(200, { symbols });
         }
         return reply(405, { error: "Method not allowed" });
       }
