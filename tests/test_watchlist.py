@@ -191,7 +191,12 @@ def test_equivalent_symbols_are_collected_once(gather, capsys):
 
 
 @patch("tools.watchlist.gather_analysis", return_value={"quote": {"price": 1}})
-def test_batch_keeps_explicit_index_history_separate(gather):
-    result = analyze_watchlist(["399006", "sz399006", "SZ399006", "000001", "sh000001", "sz000001"])
+def test_list_and_batch_keep_explicit_index_symbols_separate(gather, tmp_path, monkeypatch):
+    path = tmp_path / "watchlist.json"
+    path.write_text(json.dumps({"symbols": ["399006", "sz399006", "SZ399006", "000001", "sh000001", "sz000001"]}))
+    monkeypatch.setenv("STOCK_WATCHLIST_FILE", str(path))
+    symbols = get_watchlist()["symbols"]
+    assert symbols == ["399006", "sz399006", "000001", "sh000001"]
+    result = analyze_watchlist([*symbols, "SZ399006", "sz000001"])
     assert set(result["results"]) == {"399006", "sz399006", "000001", "sh000001"}
     assert gather.call_count == result["summary"]["total"] == 4

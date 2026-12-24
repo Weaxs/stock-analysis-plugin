@@ -94,10 +94,17 @@ def diagnose(metrics: dict, trades: list | None = None, *, allocation: bool = Fa
     no_losses = (
         metrics.get("losing_trades") == 0
         or plr == math.inf
+        # A saved report serializes non-finite ratios to null. Wins exclude the no-winner case.
+        or (
+            trades is None
+            and plr is None
+            and (metrics.get("winning_trades") or 0) > 0
+            and (metrics.get("losing_trades") or 0) > 0
+        )
         or (len(sells) == total and all(t.get("pnl") is not None and t["pnl"] >= 0 for t in sells))
     )
     if total and no_losses:
-        weaknesses.append("缺少有效亏损样本，无法估计盈亏比")
+        weaknesses.append("缺少实际亏损样本，无法估计平均亏损")
     if total < MIN_DIAGNOSTIC_TRADES:
         if total:
             weaknesses.append("平仓样本不足，暂不评价策略优劣")
@@ -291,7 +298,7 @@ def evaluate_result(path: str) -> dict:
         if metrics["total_trades"] < MIN_DIAGNOSTIC_TRADES:
             current = diagnose_advanced(metrics, trades, [], {}, allocation=allocation)
             sells = [t for t in trades if t.get("type") == "sell"]
-            if len(sells) != metrics["total_trades"] or any(not t.get("reason") for t in sells):
+            if "trades" not in data or len(sells) != metrics["total_trades"] or any(not t.get("reason") for t in sells):
                 current["stop_loss_hit_ratio"] = None
             data["diagnostics"].update(current)
             data["diagnostics_source"] = "recomputed"

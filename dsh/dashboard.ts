@@ -231,7 +231,8 @@ async function readBodyText(req: IncomingMessage, max = 16 * 1024): Promise<stri
 
 export function dashboardQuoteSymbol(symbol: string): string {
   if (/^\d{1,5}\.HK$/.test(symbol)) return symbol.slice(0, -3).padStart(5, "0") + ".HK";
-  if (!/^\d{6}$/.test(symbol)) return symbol;
+  // A bare 399xxx uses stock history, while sz399xxx explicitly requests index history.
+  if (!/^\d{6}$/.test(symbol) || /^399/.test(symbol)) return symbol;
   if (/^(?:43|81|82|83|87|88|92)/.test(symbol)) return `bj${symbol}`;
   return `${/^[569]/.test(symbol) ? "sh" : "sz"}${symbol}`;
 }

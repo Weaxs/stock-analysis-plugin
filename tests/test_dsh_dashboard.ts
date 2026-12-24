@@ -153,6 +153,8 @@ try {
   assert.deepEqual(pythonWatchlist.symbols, readWatchlist(parityFile), "Python and dashboard preserve the same first spelling");
   assert.deepEqual(pythonWatchlist.symbols, ["600519", "700.HK", "10700.HK"]);
   assert.deepEqual(await updateWatchlist(parityFile, "remove", ["00700.HK"]), ["600519", "10700.HK"]);
+  assert.deepEqual(await updateWatchlist(parityFile, "add", ["399006", "sz399006"]), ["600519", "10700.HK", "399006", "sz399006"]);
+  assert.deepEqual(await updateWatchlist(parityFile, "remove", ["399006"]), ["600519", "10700.HK", "sz399006"]);
   const oversized = JSON.stringify({ symbols: Array.from({ length: 31 }, (_, i) => `S${i}`) });
   writeFileSync(parityFile, oversized);
   assert.throws(() => readWatchlist(parityFile), /最多保存 30/);

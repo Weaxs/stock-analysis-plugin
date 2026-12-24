@@ -324,8 +324,10 @@ class TestSampleCurve:
         result = backtest.evaluate_result(str(path))
         assert result["metrics"] == metrics
         assert "无交易" in result["diagnosis"]["weaknesses"]
-        path.write_text(json.dumps({"metrics": metrics}), encoding="utf-8")
-        assert "无平仓记录" in backtest.evaluate_result(str(path))["diagnosis"]["weaknesses"]
+        path.write_text(json.dumps({"metrics": metrics, "diagnostics": {}}), encoding="utf-8")
+        omitted = backtest.evaluate_result(str(path))
+        assert "无平仓记录" in omitted["diagnosis"]["weaknesses"]
+        assert omitted["diagnostics"]["stop_loss_hit_ratio"] is None
 
 
 class TestComputeMetrics:
@@ -1582,3 +1584,12 @@ def test_evaluate_refreshes_legacy_small_sample_diagnostics(tmp_path):
     saved = backtest.evaluate_result(str(path))
     assert saved["diagnostics_source"] == "saved"
     assert saved["diagnostics"] == old
+
+
+def test_saved_wins_and_breakeven_without_trade_details(tmp_path):
+    path = tmp_path / "summary.json"
+    metrics = compute_metrics(
+        [{"type": "sell", "pnl": x} for x in [5, 4, 3, 2, 0]], [], 100, 114, "2025-01-01", "2025-12-31"
+    )
+    path.write_text(json.dumps({"metrics": _json_safe(metrics)}))
+    assert "亏损样本" in str(backtest.evaluate_result(str(path))["diagnosis"]["weaknesses"])

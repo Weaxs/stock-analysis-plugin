@@ -35,14 +35,14 @@ def has_analysis_data(data) -> bool:
     return False
 
 
-def unique_symbols(symbols: list[str], *, dashboard: bool = False) -> list[str]:
+def unique_symbols(symbols: list[str]) -> list[str]:
     first = {}
     for symbol in symbols:
         key = symbol.upper()
         if re.fullmatch(r"[0-9]{6}", key):
             quote = _cn_code(key)
             # An explicit index and a bare code can share a quote but request different history.
-            if dashboard or not _A_INDEX_RE.fullmatch(quote):
+            if not _A_INDEX_RE.fullmatch(quote):
                 key = quote.upper()
         elif re.fullmatch(r"[0-9]{1,5}\.HK", key):
             key = key[:-3].zfill(5) + ".HK"
@@ -108,7 +108,7 @@ def get_watchlist() -> dict:
             raise ValueError("Watchlist contains an invalid symbol")
         symbol = upper.lower() if re.fullmatch(r"(?:SH|SZ|BJ)[0-9]{6}", upper) else upper
         symbols.append(symbol)
-    symbols = unique_symbols(symbols, dashboard=True)
+    symbols = unique_symbols(symbols)
     if len(symbols) > MAX_WATCHLIST:
         raise ValueError(f"Watchlist may contain at most {MAX_WATCHLIST} unique symbols")
     return {"symbols": symbols, "count": len(symbols)}
