@@ -21,16 +21,33 @@ interface ThemeContext {
   on(event: "theme/change", listener: (snapshot: ThemeSnapshot) => void): void;
 }
 
+interface SidebarContext {
+  slots: ClientContext["slots"];
+  effect(callback: () => () => void): void;
+  locale: {
+    register(namespace: string, messages: Record<string, { title: string }>): () => void;
+    bind(namespace: string): (key: string) => string;
+  };
+  sidebarRightTabs: {
+    register(spec: {
+      id: string; kind: string; title: () => string;
+      guide: { id: string; order: number; title: () => string; icon: unknown }[];
+    }): () => void;
+  };
+}
+
 interface ClientContext {
+  get(name: "layout"): { selectPanel?(id: string): void } | undefined;
   get(name: "pluginNavigation"): { openBundle?(packageName: string): void } | undefined;
   get(name: "sessions"): { list: { getSnapshot(): { phase: string } } } | undefined;
   get(name: "workspaces"): { list: { getSnapshot(): { items: unknown[]; phase: string } } } | undefined;
   get(name: "uiWorkspace"): { startSession?(id: undefined, options: { prompt: string; whenDraftExists: "append" }): void } | undefined;
   inject(deps: ["uiWorkspace"], callback: () => void): void;
   inject(deps: ["theme"], callback: (ctx: ThemeContext) => void): void;
+  inject(deps: ["sidebarRightTabs", "layout", "locale"], callback: (ctx: SidebarContext) => void): void;
   effect?(callback: () => void | (() => void)): void;
   slots: {
-    inject(name: string, callback: () => unknown): void;
+    inject(name: string, callback: () => unknown): () => void;
     register(spec: Record<string, unknown>, component: unknown): unknown;
   };
 }
@@ -105,6 +122,7 @@ window.__ModuleLoader__.load({
       const onMessage = (event: MessageEvent<{ type?: string; prompt?: string }>) => {
         if (event.origin !== location.origin || !event.source) return;
         if (![...frames].some(frame => frame.contentWindow === event.source)) return;
+        if (event.data?.type === "stock-analysis:open-dashboard") ctx.get("layout")?.selectPanel?.(PANEL);
         if (event.data?.type === "stock-analysis:open-plugin") pluginPage()?.openBundle?.("@weaxs/dsh-stock-analysis");
         if (event.data?.type === "stock-analysis:ask-agent" && typeof event.data.prompt === "string") {
           const ui = workspace();
@@ -139,10 +157,15 @@ window.__ModuleLoader__.load({
         c.on("theme/change", push);
       });
 
-      function DashboardPanel() {
+      function DashboardPanel({ sidebar = false }: { sidebar?: boolean }) {
         const ref = React.useRef<HTMLIFrameElement | null>(null);
         const drag = React.useRef<HTMLDivElement | null>(null);
-        const [src] = React.useState(() => (scheme ? `${SRC}?theme=${scheme}` : SRC));
+        const [src] = React.useState(() => {
+          const params = new URLSearchParams();
+          if (sidebar) params.set("sidebar", "1");
+          if (scheme) params.set("theme", scheme);
+          return params.size ? `${SRC}?${params}` : SRC;
+        });
         const [bg] = React.useState(() => palette().bg || "transparent");
         React.useEffect(() => {
           const frame = ref.current;
@@ -195,7 +218,7 @@ window.__ModuleLoader__.load({
           onLoad: (event: { currentTarget: HTMLIFrameElement }) => post(event.currentTarget),
           style: { width: "100%", height: "100%", border: 0, display: "block", background: bg },
         });
-        if (document.documentElement.dataset.platform !== "darwin") return dashboard;
+        if (sidebar || document.documentElement.dataset.platform !== "darwin") return dashboard;
         return h("div", { style: { position: "relative", height: "100%", width: "100%" } },
           dashboard,
           h("div", {
@@ -207,6 +230,20 @@ window.__ModuleLoader__.load({
       ctx.slots.inject("sidebar.panellist", () =>
         ctx.slots.register({ name: "sidebar.panellist", id: PANEL, order: 7, label: "股票仪表盘" }, StockIcon));
       ctx.slots.inject("main", () => ctx.slots.register({ name: "main", key: PANEL }, DashboardPanel));
+
+      // The right sidebar is optional; older shells still get the full dashboard.
+      ctx.inject(["sidebarRightTabs", "layout", "locale"], c => {
+        const name = "sidebar.right.pane.tab";
+        c.effect(() => c.locale.register(PANEL, { zh: { title: "自选股" }, en: { title: "Watchlist" } }));
+        const t = c.locale.bind(PANEL);
+        const title = () => t("title");
+        c.effect(() => c.slots.inject(name, () => c.slots.register({ name, key: PANEL },
+          () => h(DashboardPanel, { sidebar: true }))));
+        c.effect(() => c.sidebarRightTabs.register({
+          id: PANEL, kind: PANEL, title,
+          guide: [{ id: "watchlist", order: 70, title, icon: StockIcon }],
+        }));
+      });
     }
 
     return { isPlugin: true, inject: ["slots"], apply };

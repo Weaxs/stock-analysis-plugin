@@ -302,6 +302,9 @@ jobs:
           npm ci --ignore-scripts
           npm i -g @deepseek-ai/dsh@0.3.0-rc.2 pnpm@10
           npm run build:dsh
+          node tests/test_dsh_client.mjs
+          node pi/roam/build.mjs
+          node tests/e2e/test_watchlist_sidebar.mjs
           node .github/scripts/prepare-host-package.mjs dsh
       - name: Exercise the installed web dashboard in Chrome
         run: |

@@ -13,7 +13,11 @@ for (const file of ["plugin.ts", "web.tsx", "README.md"]) {
   await copyFile("pi/roam/" + file, out + "/" + file);
 }
 // Scope the shared page to its own document and timers. Roam supplies fetch over its authenticated RPC.
-const app = await build({ entryPoints: ["dsh/web/app.ts"], bundle: true, write: false, target: "es2020" });
+// The script runs in the host realm, so postMessage would identify the parent, not the sending iframe.
+const app = await build({
+  entryPoints: ["dsh/web/app.ts"], bundle: true, write: false, target: "es2020",
+  define: { "window.parent.postMessage": "notifyHost" },
+});
 await build({
   entryPoints: ["pi/roam/server.ts"], bundle: true, platform: "node", format: "esm",
   external: ["@earendil-works/*", "./plugin.ts"], outfile: out + "/server.ts",
@@ -26,7 +30,7 @@ const html = (await readFile("dsh/web/index.html", "utf8"))
   .replace("DeepSeek Harness", "Pi Roam");
 await writeFile(out + "/dashboard.js", `
 export const html = ${JSON.stringify(html)};
-export function mount(window, fetch) {
+export function mount(window, fetch, notifyHost) {
   const { document, location, navigator } = window;
   // A Roam origin can serve different owners. Keep this mount's state in the page only.
   // Drop legacy copies of the two dashboard keys, without touching the host's other data.
@@ -47,6 +51,6 @@ await writeFile(out + "/tsconfig.json", JSON.stringify({
 }));
 await writeFile(out + "/package.json", JSON.stringify({
   name: "weaxs-stock-roam", version, private: true, type: "module",
-  devDependencies: { "@earendil-works/pi-roam": "1.10.0" },
+  devDependencies: { "@earendil-works/pi-roam": "1.11.0" },
   peerDependencies: { "@earendil-works/pi-roam": "^1.10.0" },
 }));
