@@ -90,11 +90,15 @@ MUST 核实完整交易日、复权、币种和股息处理。工具无法从缺
 
 每个窗口从现金和重新初始化的指标开始，不拼成连续组合；MUST NOT 把各窗口年化收益平均当成实际年化。只允许next_open。关注候选错误、交易数和未平仓；收益含未平仓市值，交易统计仅含已平仓。不同标的和不同参数的收益分散程度是稳健性证据，不是自动策略认证。缺少历史股票池、退市样本、公司行为和限价数据时保留原回测限制。
 
+可选扩展参数：`cost_multipliers`（1..6个0..20的成本倍数，默认 `[1.0, 1.5, 2.0]`，自动升序去重）、`benchmark`（仅 `symbols` 模式）或离线 `benchmark_bars`（配合可选 `benchmark_symbol`）。对应输出每个标的的 `cost_sensitivity`（含 `breakeven_multiplier`）、`yearly_breakdown`（按自然年拆解收益、最大回撤与已平仓笔数）、`regime_breakdown`（按 MA20/MA60 与 20 日涨跌幅分 `uptrend`/`sideways`/`downtrend`）、`benchmark_attribution`（超额收益、IR、Beta、年化 Alpha、上/下行捕获率）与 `bias_checks`（样本外年化衰减、小样本交易数、参数切换稳定性、单年收益集中度、费用脆弱性、日期断档、幸存者偏差），顶层附带统一 `data_quality`。
+
 ## 快照比较：compare_analysis_snapshots
 
 传 `previous/current` JSON对象；嵌套字典按JSON Pointer输出变化，数组按整体比较。批量股票应先以symbol构造字典，时间戳/采集耗时等机械字段先按需求排除，避免无意义变化。
 
 状态为added/removed/changed/unavailable/recovered。null 或包含error的对象表示不可用；removed只表示键从输入消失，MUST NOT 自动解释为退市、卖出或业务事件。缺少历史输入时仅做当前分析；持久化、调度及通知由宿主负责。
+
+可选传入 `rules`（`[{symbol?, field, op, value, label?}]`）检验用户阈值。输出除原始 `changes` 外，还返回按优先级排序的 `prioritized_changes`、分桶摘要 `digest`（`thesis_changes`、`risks`、`first_triggered`、`evidence_gaps`、`other_changes` 及 `counts`）与统一 `data_quality`。规则仅在上期明确未满足且本期首次满足时计入 `first_triggered`；字段缺失、移除或不可用归入 `evidence_gaps`。
 
 ## 组合与量化研究
 

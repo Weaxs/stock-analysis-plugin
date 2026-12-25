@@ -87,7 +87,11 @@ python tools/stateless_analysis.py position_size --input input.json
 
 组合归因、持仓穿透、盈利预期、容量、相似行情与因子分析的输入、覆盖和限制见[研究说明](../skills/stock-analysis/references/stateless-analysis.md#组合与量化研究)。
 
-跨币种组合必须提供显式汇率；价格盈亏不含历史汇兑损益。组合压力测试是用户指定市场/行业/个股/汇率冲击的确定性 what-if，个股冲击覆盖行业、行业覆盖市场，汇率独立乘算，不是预测或最大亏损保证。调仓工具按目标权重和整手生成计划，先卖后买；现金不足时同比例缩减买单并以 `cash_limited/unfilled` 标记，计划数量不代表成交。稳健性工具仅支持 next_open、每窗口重新从现金开始，样本内敏感性不等于样本外表现。
+跨币种组合必须提供显式汇率；价格盈亏不含历史汇兑损益。组合压力测试是用户指定市场/行业/个股/汇率冲击的确定性 what-if，个股冲击覆盖行业、行业覆盖市场，汇率独立乘算，不是预测或最大亏损保证。调仓工具按目标权重和整手生成计划，先卖后买；现金不足时同比例缩减买单并以 `cash_limited/unfilled` 标记，计划数量不代表成交。稳健性工具（`validate_backtest`）仅支持 next_open、每窗口重新从现金开始，样本内敏感性不等于样本外表现；除滚动训练/验证（`folds`）与参数敏感性（`sensitivity`）外，还输出费用敏感性（`cost_sensitivity`，可选 `cost_multipliers`，默认 `[1.0, 1.5, 2.0]`）、自然年拆解（`yearly_breakdown`）、市场状态拆解（`regime_breakdown`）、可选基准归因（`benchmark_attribution`，通过 `benchmark` 或离线 `benchmark_bars` 提供）以及常见偏差检查（`bias_checks`，含样本外衰减、小样本交易数、参数切换稳定性、单年收益集中度、费用脆弱性、交易日断档与幸存者偏差提示）。
+
+快照比较工具（`compare_analysis_snapshots`）除原始 `changes`（JSON Pointer）外，按优先级输出 `prioritized_changes` 与分桶摘要 `digest`（`thesis_changes`、`risks`、`first_triggered`、`evidence_gaps`、`other_changes` 及 `counts`）。支持可选 `rules` 条件列表识别首次满足条件；数据缺失或不可用归入 `evidence_gaps`，不视为风险或条件解除。
+
+统一数据质量元数据（`data_quality`）在 `get_market_review`、`build_watchlist_context`、`validate_backtest`、`compare_analysis_snapshots` 中采用一致字段：`as_of`（实际数据日期，非采集时间）、`source`、`fallback_used`、`fallback_reason`、`missing`、`comparability`、`flags` 与 `limitations`。
 
 ## 命令预算
 

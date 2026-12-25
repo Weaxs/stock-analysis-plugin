@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _data_quality import build_data_quality, extract_block_meta, summarize_data_quality
 from _inproc import run_tool_fast as _run_json  # noqa: E402
 from _subproc import scrub_secrets, utf8_stdio
 from gather import Collection
@@ -47,7 +48,14 @@ def _suggest_next_tools(market: str, trend: str, anomalies: list, risk_level: st
 
 def _build_item(symbol: str, data: dict | None, *, session=None) -> dict:
     if not has_analysis_data(data):
-        return {"symbol": symbol, "error": "no data"}
+        return {
+            "symbol": symbol,
+            "error": "no data",
+            "data_quality": build_data_quality(
+                missing=["quote", "kline", "technical", "risk", "anomalies"],
+                limitations=[f"{symbol}: no valid quote, kline, or technical data"],
+            ),
+        }
 
     tech = data.get("technical") or {}
     risk = data.get("risk") or {}
@@ -83,6 +91,37 @@ def _build_item(symbol: str, data: dict | None, *, session=None) -> dict:
     market = detect_market(symbol)
 
     quote = data.get("quote") or {}
+    item_warnings = [f"Anomaly detection unavailable: {anomaly_error}"] if anomaly_error else []
+    if isinstance(risk, dict):
+        for w in risk.get("warnings") or []:
+            if isinstance(w, str) and w.strip() and w.strip() not in item_warnings:
+                item_warnings.append(w.strip())
+    risk_complete = not (isinstance(risk, dict) and risk.get("data_complete") is False)
+    missing_fields = [
+        name
+        for name, ok in (
+            ("quote", bool(quote) and "error" not in quote and quote.get("price") is not None),
+            ("technical", bool(tech) and "error" not in tech and score is not None),
+            ("risk", bool(risk) and "error" not in risk and risk_level != "unknown" and risk_complete),
+            ("anomalies", anomaly_ok),
+        )
+        if not ok
+    ]
+    meta_info = extract_block_meta((quote, data.get("kline"), tech, risk))
+    as_of = meta_info["as_of"]
+    if not as_of and isinstance(data.get("kline"), list) and data["kline"]:
+        last_bar = data["kline"][-1]
+        if isinstance(last_bar, dict) and isinstance(last_bar.get("date"), str):
+            as_of = last_bar["date"]
+
+    item_quality = build_data_quality(
+        as_of=as_of,
+        source=meta_info["source"],
+        fallback_used=meta_info["fallback_used"],
+        fallback_reason=meta_info["fallback_reason"],
+        missing=missing_fields,
+        limitations=[f"{symbol}: {w}" for w in item_warnings],
+    )
 
     return {
         "symbol": symbol,
@@ -101,7 +140,8 @@ def _build_item(symbol: str, data: dict | None, *, session=None) -> dict:
         "anomaly_count": len(anomalies) if anomaly_ok else None,
         "anomaly_status": "ok" if anomaly_ok else "unavailable",
         "anomaly_error": anomaly_error,
-        "warnings": [f"Anomaly detection unavailable: {anomaly_error}"] if anomaly_error else [],
+        "warnings": item_warnings,
+        "data_quality": item_quality,
         "next_tools": _suggest_next_tools(market, trend, anomalies, risk_level),
     }
 
@@ -124,14 +164,45 @@ def build_context(symbols: list[str], include_market_review: bool = False, worke
                 ready(symbol, results.get(symbol))
         items = [items_by_symbol[symbol] for symbol in symbols]
 
+        markets_present = sorted({i.get("market") for i in items if i.get("market")})
+        comp_notes = (
+            [
+                f"Mixed markets ({', '.join(markets_present)}) have different trading hours, currencies, and disclosure calendars"
+            ]
+            if len(markets_present) > 1
+            else []
+        )
+        top_warnings = [f"{i['symbol']}: {warning}" for i in items for warning in i.get("warnings", [])]
+        review = {}
+        if include_market_review:
+            from concurrent.futures import ThreadPoolExecutor
+
+            if len(markets_present) > 1:
+                with ThreadPoolExecutor(max_workers=len(markets_present)) as pool:
+                    futures = {m: pool.submit(review_market, m, run=session.json) for m in markets_present}
+                    for m, future in futures.items():
+                        r = future.result()
+                        if r and "error" not in r:
+                            review[m] = r
+            else:
+                for m in markets_present:
+                    r = review_market(m, run=session.json)
+                    if r and "error" not in r:
+                        review[m] = r
+
+        quality_inputs = [i.get("data_quality") or {} for i in items]
+        quality_inputs.extend(r["data_quality"] for r in review.values() if isinstance(r.get("data_quality"), dict))
+        top_quality = summarize_data_quality(quality_inputs, comparability=comp_notes)
+
         output = {
             "meta": {
                 "provider": "watchlist_context",
                 "fetched_at": datetime.now(timezone.utc).isoformat(),
                 "freshness": "realtime_or_latest_trade_day",
-                "fallback_used": False,
-                "warnings": [f"{i['symbol']}: {warning}" for i in items for warning in i.get("warnings", [])],
+                "fallback_used": top_quality["fallback_used"],
+                "warnings": top_warnings,
             },
+            "data_quality": top_quality,
             "summary": {
                 "total": len(symbols),
                 "success": sum(1 for i in items if "error" not in i and i.get("anomaly_status") == "ok"),
@@ -142,26 +213,8 @@ def build_context(symbols: list[str], include_market_review: bool = False, worke
             },
             "items": items,
         }
-
         if include_market_review:
-            from concurrent.futures import ThreadPoolExecutor
-
-            markets = sorted({i.get("market") for i in items if i.get("market")})
-            review = {}
-            if len(markets) > 1:
-                with ThreadPoolExecutor(max_workers=len(markets)) as pool:
-                    futures = {m: pool.submit(review_market, m, run=session.json) for m in markets}
-                    for m, future in futures.items():
-                        r = future.result()
-                        if r and "error" not in r:
-                            review[m] = r
-            else:
-                for m in markets:
-                    r = review_market(m, run=session.json)
-                    if r and "error" not in r:
-                        review[m] = r
             output["market_review"] = review
-
         return output
 
 

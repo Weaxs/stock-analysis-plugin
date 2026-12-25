@@ -460,6 +460,9 @@ def cmd_market_stats(args):
                 )
             else:
                 stats = _sd()._market_stats_clist(market)
+        if isinstance(stats, dict) and stats.get("source") in {"legu", "tradingview_rank"}:
+            stats.setdefault("fallback_used", True)
+            stats.setdefault("fallback_reason", f"eastmoney market_stats unavailable; used {stats['source']}")
         # The mean needs every stock's change; the key stays for the JSON contract.
         return _sd()._clean_row({"avg_change_pct": None, **stats})
     except Exception as e:

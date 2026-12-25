@@ -540,8 +540,17 @@ class TestSectorRankingsIndustryFailover:
         ):
             mock_ef.return_value = [{"name": "半导体", "change_pct": 3.5}]
             result = cmd_sector_rankings(Namespace(top=5, direction="top", board_type="industry"))
-        # efinance is a regular failover leg — uniform source/board_type tagging
-        assert result == [{"name": "半导体", "change_pct": 3.5, "source": "efinance", "board_type": "industry"}]
+        assert len(result) == 1
+        row = result[0]
+        assert (row["name"], row["change_pct"], row["source"], row["board_type"]) == (
+            "半导体",
+            3.5,
+            "efinance",
+            "industry",
+        )
+        assert row["fallback_used"] is True
+        assert "efinance" in row["fallback_reason"]
+        assert "fetched_at" in row
 
     def test_em_success_ths_not_called(self):
         mock_ak = MagicMock()

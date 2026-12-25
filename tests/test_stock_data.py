@@ -333,6 +333,25 @@ def test_quote_and_kline_failover_carry_provider_evidence():
     assert bars[0]["adjusted"] == "total_return"
 
 
+def test_sticky_backup_failover_retains_fallback_metadata(monkeypatch):
+    from tools import stock_data
+
+    monkeypatch.setattr(stock_data, "_disk_cache_get", lambda key: "ths" if key == "sticky-sector_rankings" else None)
+    monkeypatch.setattr(stock_data, "_disk_cache_set", lambda *a, **kw: None)
+    rows = stock_data._failover(
+        [
+            ("eastmoney", lambda: (_ for _ in ()).throw(AssertionError("primary should not run first under sticky"))),
+            ("ths", lambda: [{"name": "AI", "change_pct": 2.5}]),
+        ],
+        label="sector_rankings:industry",
+        evidence=True,
+    )
+    assert rows[0]["source"] == "ths"
+    assert rows[0]["fallback_used"] is True
+    assert "eastmoney" in rows[0]["fallback_reason"]
+    assert "ths" in rows[0]["fallback_reason"]
+
+
 def test_provider_timestamp_can_reveal_stale_quote_during_live_session(monkeypatch):
     from argparse import Namespace
 
