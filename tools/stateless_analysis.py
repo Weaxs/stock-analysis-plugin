@@ -1491,12 +1491,13 @@ def robustness(p):
             cost_sensitivity[name] = compute_cost_sensitivity(
                 df, strategies[name], capital, symbol, cost_multipliers, row, simulate, compute_metrics
             )
+            first_bar_date = str(bars[0]["date"]) if bars else None
             yearly_breakdown[name] = compute_yearly_breakdown(eq_curve, trades, initial_capital=capital)
             regime_breakdown[name] = compute_regime_breakdown(
-                eq_curve, ref_regimes, ref_closes, ref_label, initial_capital=capital
+                eq_curve, ref_regimes, ref_closes, ref_label, initial_capital=capital, baseline_date=first_bar_date
             )
             benchmark_attribution[name] = compute_benchmark_attribution(
-                eq_curve, benchmark_bars, benchmark_symbol, initial_capital=capital
+                eq_curve, benchmark_bars, benchmark_symbol, initial_capital=capital, baseline_date=first_bar_date
             )
 
         bias_checks = compute_bias_checks(

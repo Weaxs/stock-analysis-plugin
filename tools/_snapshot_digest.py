@@ -42,6 +42,7 @@ _RISK_KEYS = frozenset(
 )
 _TRIGGER_KEYS = frozenset({"triggered", "alert_triggered", "condition_met", "buy_signal", "entry_triggered"})
 _GAP_KEYS = frozenset({"error", "anomaly_error", "missing", "limitations", "evidence_gap", "evidence_gaps"})
+_ALL_FIELD_KEYS = _THESIS_KEYS | _RISK_KEYS | _TRIGGER_KEYS | _GAP_KEYS
 _META_ROOTS = frozenset({"meta", "summary", "data_quality", "market_review", "warnings", "items"})
 
 _RULE_OPS = {
@@ -68,6 +69,16 @@ def is_unavailable(value: Any) -> bool:
         or (isinstance(value, dict) and "error" in value)
         or (isinstance(value, str) and value.strip().lower() == "unknown")
     )
+
+
+def _contains_unavailable(value: Any) -> bool:
+    if is_unavailable(value):
+        return True
+    if isinstance(value, dict):
+        return any(_contains_unavailable(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_contains_unavailable(v) for v in value)
+    return False
 
 
 def _escape_seg(seg: str) -> str:
@@ -100,10 +111,17 @@ def _classify_change(change: dict[str, Any]) -> dict[str, Any]:
     path, status, prev, curr = change["path"], change["status"], change.get("previous"), change.get("current")
     parts = _pointer_parts(path)
     leaf = parts[-1].lower() if parts else ""
-    symbol = parts[0] if len(parts) >= 2 and parts[0] not in _META_ROOTS else None
+    first_lower = parts[0].lower() if parts else ""
+    symbol = (
+        parts[0] if len(parts) >= 2 and first_lower not in _META_ROOTS and first_lower not in _ALL_FIELD_KEYS else None
+    )
     field_parts = [p.lower() for p in (parts[1:] if symbol else parts)] or ([leaf] if leaf else [])
 
-    if status in {"unavailable", "removed"} or is_unavailable(curr):
+    if (
+        status in {"unavailable", "removed"}
+        or is_unavailable(curr)
+        or (status == "added" and _contains_unavailable(curr))
+    ):
         effective = status if status in {"unavailable", "removed"} else "unavailable"
         category, reason = (
             "evidence_gap",
@@ -126,6 +144,11 @@ def _classify_change(change: dict[str, Any]) -> dict[str, Any]:
             category, reason = (
                 "first_triggered",
                 f"Condition '{leaf}' triggered for the first time ({prev!r} -> {curr!r})",
+            )
+        elif status == "changed" and not is_unavailable(prev) and _is_triggered_truthy(prev):
+            category, reason = (
+                "thesis_change",
+                f"Active signal field '{leaf}' changed ({prev!r} -> {curr!r})",
             )
         else:
             category, reason = (

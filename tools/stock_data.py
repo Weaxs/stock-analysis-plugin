@@ -3209,7 +3209,7 @@ def cmd_sector_rankings(args):
     try:
 
         def fetch_rows():
-            fetched = _failover(sources, label=label)
+            fetched = _failover(sources, label=label, evidence=True)
             if not fetched:
                 raise ValueError(f"no {board_type} board rankings data")
             return fetched

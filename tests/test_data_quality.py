@@ -206,3 +206,37 @@ def test_watchlist_context_respects_risk_data_complete_and_kline_source(monkeypa
     assert "quote" in dq["missing"]
     assert "partial_data" in dq["flags"]
     assert any("pledge risk data unavailable" in lim for lim in dq["limitations"])
+
+
+def test_market_review_collects_sector_rankings_fallback_evidence(monkeypatch):
+    monkeypatch.setattr(market_review, "_cn_breadth_session", lambda: "2026-03-03")
+
+    def fake_run(script, args, timeout=60):
+        if script == "stock_data.py" and args[0] == "market_stats":
+            return {"trade_date": "2026-03-03", "source": "eastmoney", "up_count": 3000, "down_count": 1500}
+        if script == "stock_data.py" and args[0] == "market_indices":
+            return [{"name": "上证指数", "change_pct": 0.5, "source": "eastmoney"}]
+        if script == "stock_data.py" and args[0] == "sector_rankings":
+            return {
+                "top": [
+                    {
+                        "name": "AI",
+                        "change_pct": 3.2,
+                        "source": "ths",
+                        "fallback_used": True,
+                        "fallback_reason": "primary source(s) eastmoney unavailable; used ths",
+                    }
+                ],
+                "bottom": [{"name": "煤炭", "change_pct": -1.1, "source": "ths", "fallback_used": True}],
+            }
+        if script == "search_intel.py":
+            return {"results": [{"title": "news"}]}
+        if script == "market_regime.py":
+            return {"regime": "neutral"}
+        return None
+
+    res = market_review.review_market("A", run=fake_run)
+    dq = res["data_quality"]
+    assert dq["fallback_used"] is True
+    assert "ths" in dq["source"]
+    assert dq["fallback_reason"] and "ths" in dq["fallback_reason"]

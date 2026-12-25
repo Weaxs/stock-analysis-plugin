@@ -239,3 +239,22 @@ def test_robustness_first_bar_baseline_sparse_benchmark_and_single_cost_multipli
     assert ba_sparse["alpha_annualized_pct"] is None
     assert ba_sparse["beta"] is None
     assert ba_sparse["benchmark_return_pct"] == pytest.approx(10.0, abs=1e-4)
+
+    # 3) Benchmark with stale pre-window bar (1 year earlier) must NOT pair that earlier price with initial_capital.
+    pre_window_bench = [
+        {"date": "2023-01-03", "open": 50.0, "high": 50.0, "low": 50.0, "close": 50.0, "volume": 1000},
+        *flat_bars[1:],
+    ]
+    res_pre = stateless_analysis.robustness(
+        {
+            "datasets": [{"symbol": "TEST", "price_basis": "qfq", "bars": flat_bars}],
+            "benchmark_bars": pre_window_bench,
+            "benchmark_symbol": "PRE",
+            "strategies": [always_buy],
+            "train_bars": 40,
+            "test_bars": 30,
+        }
+    )
+    ba_pre = res_pre["datasets"][0]["benchmark_attribution"]["buy_and_hold"]
+    assert ba_pre["start_date"] != "2023-01-03"
+    assert ba_pre["benchmark_return_pct"] == pytest.approx(0.0, abs=1e-4)

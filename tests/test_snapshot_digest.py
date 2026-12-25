@@ -158,3 +158,36 @@ def test_snapshot_edge_cases_unavailable_nested_trend_error_parent_slash_dot_and
     assert any(
         g.get("rule") == "msft_breakout" and g["status"] == "rule_baseline_missing" for g in digest["evidence_gaps"]
     )
+
+
+def test_snapshot_top_level_trend_added_nested_gap_and_true_to_true_signal():
+    # 1. Top-level /trend/overall without symbol wrapper -> thesis_changes (not other)
+    res_top = stateless_analysis.snapshot(
+        {"previous": {"trend": {"overall": "up"}}, "current": {"trend": {"overall": "down"}}}
+    )
+    assert any(c["path"] == "/trend/overall" for c in res_top["digest"]["thesis_changes"])
+
+    # 2. Added object containing nested unavailable values -> evidence_gaps, healthy added -> other
+    res_added = stateless_analysis.snapshot(
+        {
+            "previous": {},
+            "current": {
+                "AAPL": {"risk_level": None, "trend": "unknown"},
+                "MSFT": {"price": 10},
+            },
+        }
+    )
+    assert any(g["path"] == "/AAPL" and g["status"] == "added" for g in res_added["digest"]["evidence_gaps"])
+    assert "/AAPL" in res_added["data_quality"]["missing"]
+    assert any(o["path"] == "/MSFT" for o in res_added["digest"]["other_changes"])
+
+    # 3. Known true -> true signal transition (BUY -> STRONG_BUY) -> thesis_changes (not evidence_gap)
+    res_sig = stateless_analysis.snapshot(
+        {
+            "previous": {"AAPL": {"buy_signal": {"value": "BUY"}}},
+            "current": {"AAPL": {"buy_signal": {"value": "STRONG_BUY"}}},
+        }
+    )
+    assert any(c["path"] == "/AAPL/buy_signal/value" for c in res_sig["digest"]["thesis_changes"])
+    assert res_sig["digest"]["evidence_gaps"] == []
+    assert res_sig["data_quality"]["missing"] == []

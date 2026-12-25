@@ -230,7 +230,13 @@ def review_market(market: str = "A", *, run=None) -> dict:
     if temperature["score"] is None:
         warnings.append("Insufficient market data to determine temperature or strategy stance")
 
-    meta_info = extract_block_meta(results.values())
+    meta_blocks = list(results.values())
+    sectors = results.get("sectors")
+    if isinstance(sectors, dict):
+        for side in ("top", "bottom"):
+            if isinstance(sectors.get(side), list):
+                meta_blocks.append(sectors[side])
+    meta_info = extract_block_meta(meta_blocks)
     fallback_used = meta_info["fallback_used"]
     fallback_reasons = [meta_info["fallback_reason"]] if meta_info["fallback_reason"] else []
     if isinstance(stats, dict) and stats.get("source") in {"legu", "tradingview_rank", "tencent_backup"}:
@@ -239,7 +245,10 @@ def review_market(market: str = "A", *, run=None) -> dict:
             fallback_reasons.append(f"stats used backup source ({stats['source']})")
     if fallback_used and not fallback_reasons:
         for key, value in results.items():
-            if extract_block_meta([value])["fallback_used"]:
+            blocks = [value]
+            if key == "sectors" and isinstance(value, dict):
+                blocks.extend(v for v in (value.get("top"), value.get("bottom")) if isinstance(v, list))
+            if extract_block_meta(blocks)["fallback_used"]:
                 fallback_reasons.append(f"{key} used backup source")
     comparability_notes = (
         [f"{market} market review excludes A-share-only breadth/sector components"] if market != "A" else []

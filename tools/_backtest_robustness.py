@@ -181,6 +181,7 @@ def compute_regime_breakdown(
     reference_label: str,
     *,
     initial_capital: float | None = None,
+    baseline_date: str | None = None,
 ) -> dict[str, Any]:
     """Attribute aligned period returns by precomputed market regime."""
     aligned = [
@@ -198,9 +199,21 @@ def compute_regime_breakdown(
         and equity_curve
         and aligned[0][0] == str(equity_curve[0]["date"])
     ):
-        prev_dates = [d for d in ref_closes if d < aligned[0][0]]
-        if prev_dates:
-            pre_ref_close = ref_closes[prev_dates[-1]]
+        pre_date = None
+        if baseline_date is not None:
+            if baseline_date in ref_closes and baseline_date < aligned[0][0]:
+                pre_date = baseline_date
+        else:
+            prev_dates = [d for d in ref_closes if d < aligned[0][0]]
+            if prev_dates:
+                candidate = prev_dates[-1]
+                try:
+                    if (date.fromisoformat(aligned[0][0][:10]) - date.fromisoformat(candidate[:10])).days <= 15:
+                        pre_date = candidate
+                except ValueError:
+                    pass
+        if pre_date is not None:
+            pre_ref_close = ref_closes[pre_date]
             if pre_ref_close > 0:
                 bucket = buckets.setdefault(aligned[0][3], {"strat": [], "ref": []})
                 bucket["strat"].append(aligned[0][1] / initial_capital - 1.0)
@@ -243,6 +256,7 @@ def compute_benchmark_attribution(
     benchmark_symbol: str | None,
     *,
     initial_capital: float | None = None,
+    baseline_date: str | None = None,
 ) -> dict[str, Any]:
     """Compare strategy equity curve against aligned benchmark close prices."""
     if not benchmark_bars:
@@ -270,9 +284,20 @@ def compute_benchmark_attribution(
         and equity_curve
         and aligned[0][0] == str(equity_curve[0]["date"])
     ):
-        prev_dates = [d for d in bench_map if d < aligned[0][0]]
-        if prev_dates:
-            pre_date = prev_dates[-1]
+        pre_date = None
+        if baseline_date is not None:
+            if baseline_date in bench_map and baseline_date < aligned[0][0]:
+                pre_date = baseline_date
+        else:
+            prev_dates = [d for d in bench_map if d < aligned[0][0]]
+            if prev_dates:
+                candidate = prev_dates[-1]
+                try:
+                    if (date.fromisoformat(aligned[0][0][:10]) - date.fromisoformat(candidate[:10])).days <= 15:
+                        pre_date = candidate
+                except ValueError:
+                    pass
+        if pre_date is not None:
             series.insert(0, (pre_date, float(initial_capital), bench_map[pre_date]))
             has_pre_baseline = True
         elif aligned[0][0] in bench_open_map:
