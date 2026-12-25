@@ -2998,6 +2998,62 @@
             "type": "string"
           },
           "description": "1..5个唯一股票代码，配合start_date/end_date直接取数；和datasets互斥"
+        },
+        "cost_multipliers": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "description": "可选交易成本倍数列表（1..6个0..20的数，默认[1.0,1.5,2.0]），用于费用敏感性与盈亏平衡估算"
+        },
+        "benchmark": {
+          "type": "string",
+          "description": "可选基准代码（仅symbols模式），用于基准归因与市场状态拆解；与benchmark_bars互斥"
+        },
+        "benchmark_bars": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "date": {
+                "type": "string",
+                "description": "YYYY-MM-DD"
+              },
+              "open": {
+                "type": "number",
+                "description": "正数开盘价"
+              },
+              "high": {
+                "type": "number",
+                "description": "正数最高价"
+              },
+              "low": {
+                "type": "number",
+                "description": "正数最低价"
+              },
+              "close": {
+                "type": "number",
+                "description": "正数收盘价"
+              },
+              "volume": {
+                "type": "number",
+                "description": "非负成交量"
+              }
+            },
+            "required": [
+              "date",
+              "open",
+              "high",
+              "low",
+              "close"
+            ],
+            "additionalProperties": false
+          },
+          "description": "可选离线基准OHLCV，按日期对齐计算超额收益、IR、Beta、Alpha及市场状态拆解；与benchmark互斥"
+        },
+        "benchmark_symbol": {
+          "type": "string",
+          "description": "可选离线基准显示名（配合benchmark_bars使用，默认benchmark）"
         }
       },
       "required": [
@@ -3008,7 +3064,7 @@
   },
   {
     "name": "compare_analysis_snapshots",
-    "description": "无状态快照比较：传新旧JSON，返回JSON Pointer及新增/删除/变化/失效/恢复；不保存快照。数组整体比较，调用前按symbol对齐。",
+    "description": "无状态快照比较：传新旧JSON，返回JSON Pointer及新增/删除/变化/失效/恢复，并按逻辑变化、风险、首次满足条件和证据缺口输出优先级摘要；不保存快照。数组整体比较，调用前按symbol对齐。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -3021,6 +3077,59 @@
           "type": "object",
           "additionalProperties": true,
           "description": "JSON对象，详见共享Skill与README"
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "symbol": {
+                "type": "string",
+                "description": "可选标的代码键名，省略时在快照顶层查找field"
+              },
+              "field": {
+                "type": "string",
+                "description": "待校验字段路径（支持点号或斜杠分隔）"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  ">",
+                  ">=",
+                  "<",
+                  "<=",
+                  "==",
+                  "!="
+                ],
+                "description": "比较运算符"
+              },
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "boolean"
+                  }
+                ],
+                "description": "规则阈值或期望值"
+              },
+              "label": {
+                "type": "string",
+                "description": "可选规则说明标签"
+              }
+            },
+            "required": [
+              "field",
+              "op",
+              "value"
+            ],
+            "additionalProperties": false
+          },
+          "description": "可选条件规则列表；仅当上期未满足且本期首次满足时计入first_triggered，缺失时计入evidence_gaps"
         }
       },
       "required": [

@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import trading_calendar
+from _data_quality import build_data_quality, extract_block_meta
 from _inproc import run_tool_fast as _run_tool
 from _subproc import command_timeout, error_message, utf8_stdio
 from signal_tracker import _append_record, _load_records, _store_lock
@@ -205,26 +206,48 @@ def review_market(market: str = "A", *, run=None) -> dict:
                 results[key] = None
 
     temperature, sentiment_warnings = market_temperature(market, results.get("stats"), results.get("indices"))
-    warnings = [
-        f"{key} data unavailable"
-        for key, value in results.items()
-        if not value
-        or (isinstance(value, dict) and "error" in value)
-        or (key == "indices" and isinstance(value, list) and any(_index_change(row) is None for row in value))
-        or (key == "sectors" and isinstance(value, dict) and not value.get("top") and not value.get("bottom"))
-        or (
-            isinstance(value, list)
-            and any(
-                isinstance(row, dict) and ("error" in row or row.get("note") == "data unavailable") for row in value
+
+    def _is_unavailable(key: str, value) -> bool:
+        return (
+            not value
+            or (isinstance(value, dict) and "error" in value)
+            or (key == "indices" and isinstance(value, list) and any(_index_change(row) is None for row in value))
+            or (key == "sectors" and isinstance(value, dict) and not value.get("top") and not value.get("bottom"))
+            or (
+                isinstance(value, list)
+                and any(
+                    isinstance(row, dict) and ("error" in row or row.get("note") == "data unavailable") for row in value
+                )
             )
         )
-    ]
+
+    missing_parts = [key for key, value in results.items() if _is_unavailable(key, value)]
+    warnings = [f"{key} data unavailable" for key in missing_parts]
     stats = results.get("stats")
     if isinstance(stats, dict):
         warnings.extend(stats.get("warnings", []))
     warnings.extend(sentiment_warnings)
     if temperature["score"] is None:
         warnings.append("Insufficient market data to determine temperature or strategy stance")
+
+    meta_info = extract_block_meta(results.values())
+    fallback_reasons = [meta_info["fallback_reason"]] if meta_info["fallback_reason"] else []
+    if meta_info["fallback_used"] and not fallback_reasons:
+        for key, value in results.items():
+            if extract_block_meta([value])["fallback_used"]:
+                fallback_reasons.append(f"{key} used backup source")
+    comparability_notes = (
+        [f"{market} market review excludes A-share-only breadth/sector components"] if market != "A" else []
+    )
+    data_quality = build_data_quality(
+        as_of=meta_info["as_of"],
+        source=meta_info["source"],
+        fallback_used=meta_info["fallback_used"],
+        fallback_reason="; ".join(dict.fromkeys(fallback_reasons)) or None,
+        missing=missing_parts,
+        comparability=comparability_notes,
+        limitations=warnings,
+    )
 
     output = {
         "market": market,
@@ -237,7 +260,7 @@ def review_market(market: str = "A", *, run=None) -> dict:
         "temperature": temperature,
         "strategy_stance": _signal_to_stance(temperature["signal"]),
         "warnings": warnings,
-        "data_quality": {"flags": ["partial_data"] if warnings else [], "limitations": warnings},
+        "data_quality": data_quality,
     }
     return output
 

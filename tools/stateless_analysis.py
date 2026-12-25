@@ -12,8 +12,12 @@ from difflib import SequenceMatcher
 from fractions import Fraction
 from pathlib import Path
 
-from _stock_codes import _canonical_symbol, detect_market
-from _subproc import JsonArgumentParser, json_safe, utf8_stdio
+_TOOLS_DIR = str(Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
+from _stock_codes import _canonical_symbol, detect_market  # noqa: E402
+from _subproc import JsonArgumentParser, json_safe, utf8_stdio  # noqa: E402
 
 
 class RawNumber(float):
@@ -1162,8 +1166,17 @@ def snapshot(p):
         )
 
     compare(p["previous"], p["current"], "")
+    rules = p.get("rules")
+    if rules is not None and not isinstance(rules, list):
+        raise ValueError("rules must be a list of rule objects")
+    from _snapshot_digest import build_snapshot_digest
+
+    digest_bundle = build_snapshot_digest(p["previous"], p["current"], changes, rules=rules)
     return {
         "changes": changes,
+        "prioritized_changes": digest_bundle["prioritized_changes"],
+        "digest": digest_bundle["digest"],
+        "data_quality": digest_bundle["data_quality"],
         "warnings": [
             "Lists are compared as whole values; align symbols and normalize units/timestamps before comparing. Removed keys describe input structure, not confirmed business events."
         ],
@@ -1299,11 +1312,52 @@ def event_study(p):
 
 def robustness(p):
     import pandas as pd
+    from _backtest_robustness import (
+        DEFAULT_COST_MULTIPLIERS,
+        classify_reference_regimes,
+        compute_benchmark_attribution,
+        compute_bias_checks,
+        compute_cost_sensitivity,
+        compute_regime_breakdown,
+        compute_yearly_breakdown,
+    )
+    from _data_quality import build_data_quality, summarize_data_quality
     from backtest import CONDITION_OPERATORS, _resolve_refs, compute_metrics, get_indicator, simulate
 
     capital = positive(p.get("capital", 1000000), "capital")
     train = integer(p.get("train_bars", 126), "train_bars", 30, 1000)
     test = integer(p.get("test_bars", 63), "test_bars", 30, 1000)
+    if "cost_multipliers" in p and p["cost_multipliers"] is not None:
+        raw_mults = p["cost_multipliers"]
+        if not isinstance(raw_mults, list) or not 1 <= len(raw_mults) <= 6:
+            raise ValueError("cost_multipliers must be a list of 1..6 numbers")
+        cost_multipliers = sorted(dict.fromkeys(float(number(m, "cost_multiplier", 0, 20)) for m in raw_mults))
+    else:
+        cost_multipliers = list(DEFAULT_COST_MULTIPLIERS)
+
+    benchmark_symbol = None
+    benchmark_bars = None
+    benchmark_price_basis = None
+    if "benchmark" in p and p["benchmark"] is not None:
+        if "benchmark_bars" in p and p["benchmark_bars"] is not None:
+            raise ValueError("choose benchmark or benchmark_bars, not both")
+        benchmark_symbol = text(p["benchmark"], "benchmark")
+        if "symbols" not in p:
+            raise ValueError("benchmark symbol requires symbols/start_date/end_date mode; use benchmark_bars offline")
+        bench_ds = fetch_dataset(benchmark_symbol, p)
+        benchmark_bars = bench_ds["bars"]
+        benchmark_price_basis = bench_ds.get("price_basis")
+    elif "benchmark_bars" in p and p["benchmark_bars"] is not None:
+        benchmark_bars = rows(p["benchmark_bars"], "benchmark_bars", 2, 2000)
+        prices(benchmark_bars)
+        if [bar["date"] for bar in benchmark_bars] != sorted(bar["date"] for bar in benchmark_bars):
+            raise ValueError("benchmark_bars must be ordered by date")
+        for bar in benchmark_bars:
+            o, h, lo, c = (positive(bar[f], f"benchmark {f}") for f in ("open", "high", "low", "close"))
+            number(bar.get("volume", 0), "benchmark volume", 0)
+            if lo > min(o, c) or h < max(o, c):
+                raise ValueError("inconsistent benchmark OHLC")
+        benchmark_symbol = text(p.get("benchmark_symbol", "benchmark"), "benchmark_symbol")
     strategies, strategy_errors = {}, {}
     for row in rows(p["strategies"], "strategies", 1, 5):
         name = text(row["name"], "strategy name")
@@ -1352,7 +1406,7 @@ def robustness(p):
         if ((df["low"] > df[["open", "close"]].min(axis=1)) | (df["high"] < df[["open", "close"]].max(axis=1))).any():
             raise ValueError("inconsistent OHLC")
 
-        def evaluate(frame, name, symbol=symbol):
+        def evaluate(frame, name, symbol=symbol, *, include_detail=False):
             if name in strategy_errors:
                 return {"name": name, "error": strategy_errors[name]}
             try:
@@ -1379,13 +1433,17 @@ def robustness(p):
                 metrics = compute_metrics(sim["trades"], sim["equity_curve"], capital, sim["final_equity"], start, end)
                 if not math.isfinite(metrics["profit_loss_ratio"]):
                     metrics["profit_loss_ratio"] = None
-                return {
+                entry = {
                     "name": name,
                     "metrics": metrics,
                     "final_equity": sim["final_equity"],
                     "execution": sim["execution"],
                     "costs": sim["costs"],
                 }
+                if include_detail:
+                    entry["_equity_curve"] = sim["equity_curve"]
+                    entry["_trades"] = sim["trades"]
+                return entry
             except (ValueError, TypeError, KeyError, IndexError, OverflowError):
                 return {"name": name, "error": "Invalid strategy or incompatible data"}
 
@@ -1409,19 +1467,73 @@ def robustness(p):
                     else {"error": "No valid training candidate"},
                 }
             )
+        sensitivity_raw = [evaluate(df, name, include_detail=True) for name in strategies]
+        sensitivity = []
+        cost_sensitivity = {}
+        yearly_breakdown = {}
+        regime_breakdown = {}
+        benchmark_attribution = {}
+        ref_bars = benchmark_bars if benchmark_bars else bars
+        ref_label = benchmark_symbol if benchmark_bars else symbol
+        ref_regimes, ref_closes = classify_reference_regimes(ref_bars)
+        for row in sensitivity_raw:
+            name = row["name"]
+            if "error" in row:
+                sensitivity.append(row)
+                cost_sensitivity[name] = {"error": row["error"]}
+                yearly_breakdown[name] = []
+                regime_breakdown[name] = {"error": row["error"]}
+                benchmark_attribution[name] = {"available": False, "reason": row["error"]}
+                continue
+            eq_curve = row.pop("_equity_curve")
+            trades = row.pop("_trades")
+            sensitivity.append(row)
+            cost_sensitivity[name] = compute_cost_sensitivity(
+                df, strategies[name], capital, symbol, cost_multipliers, row, simulate, compute_metrics
+            )
+            yearly_breakdown[name] = compute_yearly_breakdown(eq_curve, trades, initial_capital=capital)
+            regime_breakdown[name] = compute_regime_breakdown(eq_curve, ref_regimes, ref_closes, ref_label)
+            benchmark_attribution[name] = compute_benchmark_attribution(eq_curve, benchmark_bars, benchmark_symbol)
+
+        bias_checks = compute_bias_checks(
+            bars, folds, cost_sensitivity, yearly_breakdown, rejected_strategies=strategy_errors
+        )
         results.append(
             {
                 "symbol": symbol,
                 "price_basis": dataset["price_basis"],
                 "data_coverage": dataset.get("coverage"),
                 "folds": folds,
-                "sensitivity": [evaluate(df, name) for name in strategies],
+                "sensitivity": sensitivity,
+                "cost_sensitivity": cost_sensitivity,
+                "yearly_breakdown": yearly_breakdown,
+                "regime_breakdown": regime_breakdown,
+                "benchmark_attribution": benchmark_attribution,
+                "bias_checks": bias_checks,
                 "unused_tail_bars": (len(df) - train) % test,
             }
+        )
+    dataset_qualities = []
+    for ds_res, ds_in in zip(results, datasets):
+        last_date = ds_in["bars"][-1]["date"] if ds_in.get("bars") else None
+        warn_details = [c["detail"] for c in ds_res["bias_checks"] if c["status"] == "warn"]
+        missing = ["benchmark"] if not benchmark_bars else []
+        comp = [f"{ds_res['symbol']} price_basis={ds_res['price_basis']}"]
+        if benchmark_symbol and benchmark_price_basis:
+            comp.append(f"{benchmark_symbol} price_basis={benchmark_price_basis}")
+        dataset_qualities.append(
+            build_data_quality(
+                as_of=last_date,
+                source="symbols_fetch" if "symbols" in p else "caller_datasets",
+                missing=missing,
+                comparability=comp,
+                limitations=warn_details,
+            )
         )
     return {
         "selection_metric": "training total_return",
         "datasets": results,
+        "data_quality": summarize_data_quality(dataset_qualities),
         "warnings": [
             "Each fold starts in cash with independently initialized indicators; windows are not a continuous portfolio. Training selects only supplied candidates; full-window sensitivity is in-sample, not validation. Per-symbol selection is independent; no automatic universe selection. Supplied adjusted OHLC, costs, corporate actions and historical price-limit limitations of run_backtest still apply. Missing trading dates and survivorship bias cannot be verified from input alone."
         ],
@@ -1863,7 +1975,7 @@ def main():
         if not isinstance(payload, dict):
             raise ValueError("input must be a JSON object")
         result = COMMANDS[args.command](payload)
-        if args.command in RESEARCH_COMMANDS:
+        if args.command in RESEARCH_COMMANDS or args.command == "robustness":
             result = json_safe(result)
         output = (
             json_dumps_exact(result)
