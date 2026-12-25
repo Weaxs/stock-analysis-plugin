@@ -95,6 +95,7 @@ def _failover(sources: list, label: str, evidence: bool = False, *, require_pric
     TTL), so it survives across the one-process-per-CLI-call host model; a stale
     entry costs one failed attempt, then the new winner replaces it (self-healing).
     """
+    primary = sources[0][0] if sources else None
     chain = label.split(":", 1)[0]
     sticky = None
     if chain in _STICKY_CHAINS:
@@ -117,17 +118,19 @@ def _failover(sources: list, label: str, evidence: bool = False, *, require_pric
                 if evidence:
                     fetched_at = datetime.now(timezone.utc).isoformat()
                     rows = result if isinstance(result, list) else [result]
-                    fallback_reason = (
-                        f"primary source(s) {', '.join(failed_names)} unavailable; used {name}"
-                        if failed_names
-                        else None
-                    )
+                    used_backup = bool(failed_names) or (primary is not None and name != primary)
+                    if failed_names:
+                        fallback_reason = f"primary source(s) {', '.join(failed_names)} unavailable; used {name}"
+                    elif used_backup:
+                        fallback_reason = f"sticky backup source {name} used instead of primary {primary}"
+                    else:
+                        fallback_reason = None
                     for row in rows:
                         if not isinstance(row, dict) or "error" in row:
                             continue
                         row.update(source=name, fetched_at=fetched_at)
                         row.setdefault("data_as_of", row.get("date"))
-                        if failed_names:
+                        if used_backup:
                             row.setdefault("fallback_used", True)
                             row.setdefault("fallback_reason", fallback_reason)
                         if chain.startswith("kline"):
