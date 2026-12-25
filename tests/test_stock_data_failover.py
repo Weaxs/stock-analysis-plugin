@@ -1683,6 +1683,13 @@ class TestMarketSnapshot:
 
 
 class TestMarketStats:
+    @pytest.fixture(autouse=True)
+    def _offline_tencent_indices(self, monkeypatch):
+        monkeypatch.setattr(
+            "tools.stock_data._cn_indices_tencent",
+            MagicMock(side_effect=ConnectionError("tencent offline")),
+        )
+
     def test_a_share_breadth_from_distribution(self, monkeypatch):
         fenbu = {"data": {"qdate": 20261117, "fenbu": [{"11": 3}, {"2": 2}, {"0": 2}, {"-1": 9}, {"-11": 1}]}}
         pool = {"data": {"tc": 3, "pool": [{"c": "002451", "n": "摩恩电气", "zdp": 10.030863}]}}
@@ -1769,7 +1776,6 @@ class TestMarketStats:
             },
         )
         monkeypatch.setattr(stock_data, "_get_json", fake)
-        monkeypatch.setattr(stock_data, "_cn_indices_tencent", MagicMock(side_effect=ConnectionError("tencent down")))
         monkeypatch.setattr(sys, "argv", ["stock_data.py", "market_stats"])
         no_legu = MagicMock(stock_market_activity_legu=MagicMock(return_value=None))
         with patch.dict(sys.modules, {"akshare": no_legu}):
