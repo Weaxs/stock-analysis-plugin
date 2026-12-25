@@ -199,9 +199,9 @@ def _movers_a(desc: bool) -> tuple[int, list[dict], str]:
         return total, movers if desc else movers[::-1], "tencent"
 
 
-def _median_change_a(em_total: int, tx_total: int, up: int, flat: int, counted: int) -> tuple[float | None, str]:
+def _median_change_a(em_total: int, tx_total: int, up: int, flat: int, counted: int) -> tuple[float, str] | None:
     if counted <= 0:
-        return None, ""
+        return None
     k = (counted + 1) // 2
     if up < k <= up + flat:
         return 0.0, "eastmoney"
@@ -214,8 +214,11 @@ def _median_change_a(em_total: int, tx_total: int, up: int, flat: int, counted: 
             pass
     if tx_total <= 0:
         tx_total, _ = _tencent_a_rank(0, 1, desc=True)
-    _, rows = _tencent_a_rank((tx_total - 1) // 2, 1, desc=True)
-    return (rows[0]["change_pct"], "tencent") if rows else (None, "")
+    offset = (tx_total - 1) // 2
+    resp_total, rows = _tencent_a_rank(offset, 1, desc=True)
+    if not rows or (resp_total - 1) // 2 != offset:
+        return None
+    return rows[0]["change_pct"], "tencent"
 
 
 def _market_stats_a() -> dict:

@@ -1949,6 +1949,51 @@ class TestMarketStats:
         assert stats["total_turnover"] is None
         assert stats["warnings"] == ["total_turnover unavailable"]
 
+    def test_a_share_tencent_median_rejects_midpoint_drift_and_keeps_warning(self, monkeypatch):
+        from tools import stock_data
+
+        rows = [
+            {"code": "sh600001", "name": "A", "zdf": "5.0"},
+            {"code": "sh600002", "name": "B", "zdf": "1.0"},
+            {"code": "sh600003", "name": "C", "zdf": "-1.0"},
+            {"code": "sh600004", "name": "D", "zdf": "-2.0"},
+            {"code": "sh600005", "name": "E", "zdf": "-5.0"},
+        ]
+
+        def tencent_rank(params):
+            ordered = rows if params["direct"] == "down" else list(reversed(rows))
+            offset, count = params["offset"], params["count"]
+            # Midpoint query reports a shifted total whose midpoint no longer matches offset.
+            total = len(ordered) + 4 if count == 1 else len(ordered)
+            return {"code": 0, "data": {"total": total, "rank_list": ordered[offset : offset + count]}}
+
+        fake = FakeEastmoney(
+            ZDFenBu={"data": {"qdate": 20261225, "fenbu": [{"2": 2}, {"-2": 3}]}},
+            ZTPool={"data": {"tc": 0, "pool": []}},
+            DTPool={"data": {"tc": 0, "pool": []}},
+            **{
+                "ulist.np": {"data": {"diff": [{"f6": 10}, {"f6": 20}, {"f6": 30}]}},
+                "clist": {"rc": 1, "data": None},
+                "getBoardRankList": tencent_rank,
+            },
+        )
+        monkeypatch.setattr(stock_data, "_get_json", fake)
+        stats = cmd_market_stats(Namespace(market="A"))
+        assert stats["median_change_pct"] is None
+        assert stats["warnings"] == ["median_change_pct unavailable"]
+
+    def test_a_share_zero_breadth_preserves_missing_median_warning(self, monkeypatch):
+        fake = FakeEastmoney(
+            ZDFenBu={"data": {"qdate": 20261225, "fenbu": [{"0": 0}]}},
+            ZTPool={"data": {"tc": 0, "pool": []}},
+            DTPool={"data": {"tc": 0, "pool": []}},
+            **{"ulist.np": {"data": {"diff": [{"f6": 10}, {"f6": 20}, {"f6": 30}]}}, "clist": _ranked([])},
+        )
+        monkeypatch.setattr("tools.stock_data._get_json", fake)
+        stats = cmd_market_stats(Namespace(market="A"))
+        assert stats["median_change_pct"] is None
+        assert "median_change_pct unavailable" in stats["warnings"]
+
     @pytest.mark.parametrize("market", ["HK", "US"])
     def test_hk_us_breadth_by_binary_search(self, monkeypatch, market):
         changes = [3.0] * 300 + [None] * 50 + [0.0] * 20 + [-2.0] * 630
