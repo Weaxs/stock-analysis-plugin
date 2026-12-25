@@ -3,7 +3,8 @@
 import math
 import re
 import sys
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 from _subproc import error_message, socket_timeout
 
@@ -114,6 +115,112 @@ def _breadth_trade_date(value) -> str | None:
         return None
 
 
+_TENCENT_RANK_URL = "https://proxy.finance.qq.com/cgi/cgi-bin/rank/hs/getBoardRankList"
+_A_TURNOVER_SECIDS = ["1.000001", "0.399001", "0.899050"]
+_A_TURNOVER_TENCENT_CODES = ["sh000001", "sz399001", "bj899050"]
+
+
+def _cn_quote_trade_date(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+        if stamp.tzinfo is not None:
+            stamp = stamp.astimezone(ZoneInfo("Asia/Shanghai"))
+        return stamp.date().isoformat()
+    except (ValueError, OverflowError):
+        return None
+
+
+def _a_total_turnover() -> tuple[float, str, list[str | None] | None]:
+    """Three-market (SH/SZ/BJ) turnover in CNY: Eastmoney first, Tencent index batch backup."""
+    try:
+        index_rows = _sd()._em_ulist(_A_TURNOVER_SECIDS, "f6")
+        if isinstance(index_rows, list):
+            turnovers = [_sd()._parse_float(r.get("f6")) if isinstance(r, dict) else None for r in index_rows]
+            if len(turnovers) == len(_A_TURNOVER_SECIDS) and all(
+                value is not None and math.isfinite(value) for value in turnovers
+            ):
+                return round(sum(turnovers), 0), "eastmoney", None
+    except Exception:
+        pass
+    quotes = _sd()._cn_indices_tencent(_A_TURNOVER_TENCENT_CODES)
+    if not isinstance(quotes, dict):
+        raise ValueError("A-share total turnover unavailable")
+    turnovers = [_sd()._parse_float((quotes.get(code) or {}).get("turnover")) for code in _A_TURNOVER_TENCENT_CODES]
+    if len(turnovers) == len(_A_TURNOVER_TENCENT_CODES) and all(
+        value is not None and math.isfinite(value) for value in turnovers
+    ):
+        dates = [_cn_quote_trade_date((quotes.get(code) or {}).get("data_as_of")) for code in _A_TURNOVER_TENCENT_CODES]
+        return round(sum(turnovers), 0), "tencent", dates
+    raise ValueError("A-share total turnover unavailable")
+
+
+def _tencent_a_rank(offset: int, count: int, desc: bool = True) -> tuple[int, list[dict]]:
+    """Bounded A-share change-ranked slice from Tencent's board rank endpoint."""
+    params = {
+        "_appver": "11.17.0",
+        "board_code": "aStock",
+        "sort_type": "priceRatio",
+        "direct": "down" if desc else "up",
+        "offset": offset,
+        "count": count,
+    }
+    body = _sd()._get_json(_TENCENT_RANK_URL, params)
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(body, dict) or body.get("code") not in (None, 0, "0") or not isinstance(data, dict):
+        raise ValueError("Tencent A-share rank unavailable")
+    total_value = _sd()._parse_float(data.get("total"))
+    if total_value is None or not total_value.is_integer() or total_value <= 0:
+        raise ValueError("invalid Tencent A-share rank total")
+    total = int(total_value)
+    ranked = data.get("rank_list")
+    expected = min(count, max(0, total - offset))
+    if not isinstance(ranked, list) or len(ranked) != expected:
+        raise ValueError("incomplete Tencent A-share rank slice")
+    rows = []
+    for item in ranked:
+        if not isinstance(item, dict):
+            raise ValueError("invalid Tencent A-share rank row")
+        symbol = str(item.get("code") or "")[2:]
+        change = _sd()._parse_float(item.get("zdf"))
+        if not symbol or change is None or not math.isfinite(change):
+            raise ValueError("invalid Tencent A-share rank row")
+        rows.append({"symbol": symbol, "name": item.get("name"), "change_pct": change})
+    return total, rows
+
+
+def _movers_a(desc: bool) -> tuple[int, list[dict], str]:
+    try:
+        total, movers = _movers("A", desc)
+        return total, movers, "eastmoney"
+    except Exception:
+        total, movers = _tencent_a_rank(0, 5, desc=desc)
+        return total, movers if desc else movers[::-1], "tencent"
+
+
+def _median_change_a(em_total: int, tx_total: int, up: int, flat: int, counted: int) -> tuple[float, str] | None:
+    if counted <= 0:
+        return None
+    k = (counted + 1) // 2
+    if up < k <= up + flat:
+        return 0.0, "eastmoney"
+    if em_total > 0:
+        try:
+            value = _clist_change_at("A", k if k <= up else k + em_total - counted)
+            if value is not None:
+                return value, "eastmoney"
+        except Exception:
+            pass
+    if tx_total <= 0:
+        tx_total, _ = _tencent_a_rank(0, 1, desc=True)
+    offset = (tx_total - 1) // 2
+    resp_total, rows = _tencent_a_rank(offset, 1, desc=True)
+    if not rows or (resp_total - 1) // 2 != offset:
+        return None
+    return rows[0]["change_pct"], "tencent"
+
+
 def _market_stats_a() -> dict:
     """A-share breadth from eastmoney's 涨跌分布 (buckets ±11 are limit moves) — no per-stock rows."""
     from concurrent.futures import ThreadPoolExecutor
@@ -130,38 +237,42 @@ def _market_stats_a() -> dict:
         warnings.append(f"{field} unavailable")
         return default
 
-    turnover_secids = ["1.000001", "0.399001", "0.899050"]
     with ThreadPoolExecutor(max_workers=4) as pool:
         fenbu_f = pool.submit(_sd()._get_json, "https://push2ex.eastmoney.com/getTopicZDFenBu", _EM_LIMIT_POOL)
-        index_f = pool.submit(_sd()._em_ulist, turnover_secids, "f6")
-        gainers_f = pool.submit(_movers, "A", True)
-        losers_f = pool.submit(_movers, "A", False)
+        turnover_f = pool.submit(_a_total_turnover)
+        gainers_f = pool.submit(_movers_a, True)
+        losers_f = pool.submit(_movers_a, False)
         body = _sd()._eastmoney_data(fenbu_f.result(), "breadth distribution") or {}
         buckets = {int(k): int(v) for item in body.get("fenbu") or [] for k, v in item.items()}
         if not buckets:
             raise ValueError("eastmoney breadth distribution unavailable")
-        index_rows = optional(index_f, "total_turnover", None)
-        gainers_total, gainers = optional(gainers_f, "top5_gainers", (0, []))
-        losers_total, losers = optional(losers_f, "top5_losers", (0, []))
-        total = gainers_total or losers_total
+        total_turnover, turnover_src, turnover_dates = optional(turnover_f, "total_turnover", (None, "", None))
+        gainers_total, gainers, gainers_src = optional(gainers_f, "top5_gainers", (0, [], ""))
+        losers_total, losers, losers_src = optional(losers_f, "top5_losers", (0, [], ""))
+        em_total = (gainers_total if gainers_src == "eastmoney" else 0) or (
+            losers_total if losers_src == "eastmoney" else 0
+        )
+        tx_total = (gainers_total if gainers_src == "tencent" else 0) or (
+            losers_total if losers_src == "tencent" else 0
+        )
 
     up = sum(v for k, v in buckets.items() if k > 0)
     down = sum(v for k, v in buckets.items() if k < 0)
     flat = buckets.get(0, 0)
     trade_date = _breadth_trade_date(body.get("qdate"))
-    turnovers = (
-        [_sd()._parse_float(r.get("f6")) if isinstance(r, dict) else None for r in index_rows]
-        if isinstance(index_rows, list)
-        else []
-    )
-    complete_turnover = len(turnovers) == len(turnover_secids) and all(
-        value is not None and math.isfinite(value) for value in turnovers
-    )
-    if index_rows is not None and not complete_turnover:
-        warnings.append("total_turnover unavailable")
+    if turnover_src == "tencent":
+        if not trade_date or not turnover_dates or any(d is None for d in turnover_dates):
+            total_turnover, turnover_src = None, ""
+            warnings.append("total_turnover unavailable: Tencent index trade date unknown")
+        elif any(d != trade_date for d in turnover_dates):
+            seen = ", ".join(sorted(set(turnover_dates)))
+            total_turnover, turnover_src = None, ""
+            warnings.append(
+                f"total_turnover unavailable: Tencent index trade dates ({seen}) do not match breadth trade_date {trade_date}"
+            )
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        median_f = pool.submit(_median_change, "A", total, up, flat, up + down + flat)
+        median_f = pool.submit(_median_change_a, em_total, tx_total, up, flat, up + down + flat)
         zt_samples, dt_samples = [], []
         if trade_date:
             pool_date = trade_date.replace("-", "")
@@ -171,8 +282,9 @@ def _market_stats_a() -> dict:
             dt_samples = optional(dt_f, "limit_down_samples", [])
         else:
             warnings.append("limit_up_samples and limit_down_samples unavailable: unknown trade date")
-        median_change = optional(median_f, "median_change_pct", None)
+        median_change, median_src = optional(median_f, "median_change_pct", (None, ""))
 
+    used_tencent = "tencent" in (turnover_src, gainers_src, losers_src, median_src)
     return {
         "total_stocks": up + down + flat,
         "up_count": up,
@@ -181,12 +293,12 @@ def _market_stats_a() -> dict:
         "limit_up_count": buckets.get(11, 0),
         "limit_down_count": buckets.get(-11, 0),
         "median_change_pct": median_change,
-        "total_turnover": round(sum(turnovers), 0) if complete_turnover else None,
+        "total_turnover": total_turnover,
         "top5_gainers": gainers,
         "top5_losers": losers,
         "limit_up_samples": zt_samples,
         "limit_down_samples": dt_samples,
-        "source": "eastmoney",
+        "source": "eastmoney+tencent" if used_tencent else "eastmoney",
         "trade_date": trade_date,
         **({"warnings": warnings} if warnings else {}),
     }
