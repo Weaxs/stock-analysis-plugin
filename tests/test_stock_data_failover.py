@@ -1769,6 +1769,7 @@ class TestMarketStats:
             },
         )
         monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr(stock_data, "_cn_indices_tencent", MagicMock(side_effect=ConnectionError("tencent down")))
         monkeypatch.setattr(sys, "argv", ["stock_data.py", "market_stats"])
         no_legu = MagicMock(stock_market_activity_legu=MagicMock(return_value=None))
         with patch.dict(sys.modules, {"akshare": no_legu}):
@@ -1810,6 +1811,81 @@ class TestMarketStats:
         result = cmd_market_stats(Namespace(market="A"))
         assert result["median_change_pct"] == 0
         assert set(result["warnings"]) == {"top5_gainers unavailable", "top5_losers unavailable"}
+
+    def test_a_share_auxiliary_fields_fall_back_to_tencent(self, monkeypatch):
+        from tools import stock_data
+
+        def disconnected(_):
+            raise ConnectionError("Remote end closed connection without response")
+
+        ranked_rows = [
+            {"code": "sh688815", "name": "N新股", "zdf": "120.50"},
+            {"code": "sz300340", "name": "科恒股份", "zdf": "20.03"},
+            {"code": "sh600001", "name": "上涨三", "zdf": "5.12"},
+            {"code": "sz000001", "name": "中位股", "zdf": "-2.47"},
+            {"code": "bj920001", "name": "下跌三", "zdf": "-5.50"},
+            {"code": "sz300056", "name": "中创环保", "zdf": "-19.30"},
+            {"code": "sh688033", "name": "*ST天宜", "zdf": "-20.00"},
+        ]
+
+        def tencent_rank(params):
+            assert params["board_code"] == "aStock" and params["sort_type"] == "priceRatio"
+            ordered = ranked_rows if params["direct"] == "down" else list(reversed(ranked_rows))
+            offset, count = params["offset"], params["count"]
+            return {"code": 0, "data": {"total": len(ordered), "rank_list": ordered[offset : offset + count]}}
+
+        fake = FakeEastmoney(
+            ZDFenBu={"data": {"qdate": 20261225, "fenbu": [{"11": 2}, {"2": 1}, {"-1": 3}, {"-11": 1}]}},
+            ZTPool={"data": {"tc": 1, "pool": [{"c": "300340", "n": "科恒股份", "zdp": 20.03}]}},
+            DTPool={"data": {"tc": 1, "pool": [{"c": "688033", "n": "*ST天宜", "zdp": -20.0}]}},
+            **{"ulist.np": disconnected, "clist": disconnected, "getBoardRankList": tencent_rank},
+        )
+        monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr(
+            stock_data,
+            "_cn_indices_tencent",
+            lambda codes: {
+                "sh000001": {"turnover": 3.8e11},
+                "sz399001": {"turnover": 4.8e11},
+                "bj899050": {"turnover": 6.0e9},
+            },
+        )
+
+        stats = cmd_market_stats(Namespace(market="A"))
+        assert stats["source"] == "eastmoney" and stats["trade_date"] == "2026-12-25"
+        assert (stats["up_count"], stats["down_count"], stats["flat_count"], stats["total_stocks"]) == (3, 4, 0, 7)
+        assert stats["total_turnover"] == 8.66e11
+        assert stats["median_change_pct"] == -2.47
+        assert stats["top5_gainers"][:2] == [
+            {"symbol": "688815", "name": "N新股", "change_pct": 120.5},
+            {"symbol": "300340", "name": "科恒股份", "change_pct": 20.03},
+        ]
+        # Losers keep the least-negative-first order matching Eastmoney.
+        assert stats["top5_losers"][-2:] == [
+            {"symbol": "300056", "name": "中创环保", "change_pct": -19.3},
+            {"symbol": "688033", "name": "*ST天宜", "change_pct": -20.0},
+        ]
+        assert "warnings" not in stats
+
+    def test_a_share_tencent_turnover_requires_all_three_indices(self, monkeypatch):
+        from tools import stock_data
+
+        fake = FakeEastmoney(
+            ZDFenBu={"data": {"qdate": 20261225, "fenbu": [{"2": 1}, {"0": 1}, {"-2": 1}]}},
+            ZTPool={"data": {"tc": 0, "pool": []}},
+            DTPool={"data": {"tc": 0, "pool": []}},
+            **{"ulist.np": {"rc": 1, "data": None}, "clist": _ranked([2.0, 0.0, -2.0])},
+        )
+        monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr(
+            stock_data,
+            "_cn_indices_tencent",
+            lambda codes: {"sh000001": {"turnover": 3.8e11}, "sz399001": {"turnover": 4.8e11}},
+        )
+
+        stats = cmd_market_stats(Namespace(market="A"))
+        assert stats["total_turnover"] is None
+        assert stats["warnings"] == ["total_turnover unavailable"]
 
     @pytest.mark.parametrize("market", ["HK", "US"])
     def test_hk_us_breadth_by_binary_search(self, monkeypatch, market):
