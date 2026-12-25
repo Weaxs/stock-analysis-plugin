@@ -1851,14 +1851,14 @@ class TestMarketStats:
             stock_data,
             "_cn_indices_tencent",
             lambda codes: {
-                "sh000001": {"turnover": 3.8e11},
-                "sz399001": {"turnover": 4.8e11},
-                "bj899050": {"turnover": 6.0e9},
+                "sh000001": {"turnover": 3.8e11, "data_as_of": "2026-12-25T14:15:00+08:00"},
+                "sz399001": {"turnover": 4.8e11, "data_as_of": "2026-12-25T14:15:00+08:00"},
+                "bj899050": {"turnover": 6.0e9, "data_as_of": "2026-12-25T14:15:00+08:00"},
             },
         )
 
         stats = cmd_market_stats(Namespace(market="A"))
-        assert stats["source"] == "eastmoney" and stats["trade_date"] == "2026-12-25"
+        assert stats["source"] == "eastmoney+tencent" and stats["trade_date"] == "2026-12-25"
         assert (stats["up_count"], stats["down_count"], stats["flat_count"], stats["total_stocks"]) == (3, 4, 0, 7)
         assert stats["total_turnover"] == 8.66e11
         assert stats["median_change_pct"] == -2.47
@@ -1872,6 +1872,62 @@ class TestMarketStats:
             {"symbol": "688033", "name": "*ST天宜", "change_pct": -20.0},
         ]
         assert "warnings" not in stats
+
+    @pytest.mark.parametrize(
+        ("sz_as_of", "expected_turnover", "expected_source", "warning_parts"),
+        [
+            (
+                "2026-12-25T09:30:00+08:00",
+                None,
+                "eastmoney",
+                ("total_turnover unavailable", "2026-12-24", "2026-12-25", "do not match"),
+            ),
+            (
+                None,
+                None,
+                "eastmoney",
+                ("total_turnover unavailable", "trade date unknown"),
+            ),
+            (
+                "2026-12-24T15:00:00+08:00",
+                8.66e11,
+                "eastmoney+tencent",
+                (),
+            ),
+        ],
+    )
+    def test_a_share_tencent_turnover_checks_trade_date_and_marks_source(
+        self, monkeypatch, sz_as_of, expected_turnover, expected_source, warning_parts
+    ):
+        from tools import stock_data
+
+        fake = FakeEastmoney(
+            ZDFenBu={"data": {"qdate": 20261224, "fenbu": [{"2": 1}, {"0": 1}, {"-2": 1}]}},
+            ZTPool={"data": {"tc": 0, "pool": []}},
+            DTPool={"data": {"tc": 0, "pool": []}},
+            **{"ulist.np": {"rc": 1, "data": None}, "clist": _ranked([2.0, 0.0, -2.0])},
+        )
+        monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr(
+            stock_data,
+            "_cn_indices_tencent",
+            lambda codes: {
+                "sh000001": {"turnover": 3.8e11, "data_as_of": "2026-12-24T15:00:00+08:00"},
+                "sz399001": {"turnover": 4.8e11, "data_as_of": sz_as_of},
+                "bj899050": {"turnover": 6.0e9, "data_as_of": "2026-12-24T15:00:00+08:00"},
+            },
+        )
+
+        stats = cmd_market_stats(Namespace(market="A"))
+        assert stats["trade_date"] == "2026-12-24"
+        assert stats["total_turnover"] == expected_turnover
+        assert stats["source"] == expected_source
+        if warning_parts:
+            assert len(stats["warnings"]) == 1
+            for part in warning_parts:
+                assert part in stats["warnings"][0]
+        else:
+            assert "warnings" not in stats
 
     def test_a_share_tencent_turnover_requires_all_three_indices(self, monkeypatch):
         from tools import stock_data
