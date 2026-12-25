@@ -113,3 +113,48 @@ def test_snapshot_cli_rejects_invalid_rules_with_nonzero_exit(bad_rule):
     )
     assert proc.returncode != 0
     assert "error" in json.loads(proc.stdout)
+
+
+def test_snapshot_edge_cases_unavailable_nested_trend_error_parent_slash_dot_and_false_baseline():
+    previous = {
+        "AAPL": {"risk_level": "low", "trend": {"overall": "bullish"}, "risk": {"risk_score": 20}},
+        "00700.HK": {"price": 210.0},
+    }
+    current = {
+        "AAPL": {
+            "risk_level": "unknown",
+            "new_null_risk": None,
+            "trend": {"overall": "bearish"},
+            "risk": {"error": "refresh failed", "risk_score": 80},
+        },
+        "00700.HK": {"price": 195.0},
+        "MSFT": {"price": 10.0},
+    }
+    rules = [
+        # Must NOT penetrate error-bearing parent block {"error": ..., "risk_score": 80}
+        {"symbol": "AAPL", "field": "risk.risk_score", "op": ">=", "value": 70, "label": "risk_spike"},
+        # Slash-delimited path must preserve dots in symbol segment 00700.HK
+        {"field": "/00700.HK/price", "op": "<=", "value": 200.0, "label": "tencent_entry"},
+        # Missing previous baseline with current False must still record rule_baseline_missing
+        {"symbol": "MSFT", "field": "price", "op": ">", "value": 20.0, "label": "msft_breakout"},
+    ]
+    res = stateless_analysis.snapshot({"previous": previous, "current": current, "rules": rules})
+    digest = res["digest"]
+
+    # 1. Nested trend.overall reversal lands in thesis_changes
+    assert any(c["path"] == "/AAPL/trend/overall" for c in digest["thesis_changes"])
+    # 2. "unknown" sentinel and newly added null land in evidence_gaps (not risks/other)
+    gap_paths = {g["path"] for g in digest["evidence_gaps"]}
+    assert "/AAPL/risk_level" in gap_paths
+    assert "/AAPL/new_null_risk" in gap_paths
+    assert "/AAPL/risk_level" not in {r["path"] for r in digest["risks"]}
+    assert "/AAPL/new_null_risk" in res["data_quality"]["missing"]
+    # 3. Error parent stops rule lookup -> rule_unverifiable, NOT first_triggered
+    assert any(g.get("rule") == "risk_spike" and g["status"] == "rule_unverifiable" for g in digest["evidence_gaps"])
+    assert not any(t.get("rule") == "risk_spike" for t in digest["first_triggered"])
+    # 4. Slash-delimited path with dot in symbol triggers correctly
+    assert any(t.get("rule") == "tencent_entry" and t["path"] == "/00700.HK/price" for t in digest["first_triggered"])
+    # 5. Missing baseline with current False still records rule_baseline_missing
+    assert any(
+        g.get("rule") == "msft_breakout" and g["status"] == "rule_baseline_missing" for g in digest["evidence_gaps"]
+    )

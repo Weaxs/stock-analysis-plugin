@@ -179,6 +179,8 @@ def compute_regime_breakdown(
     ref_regimes: dict[str, str],
     ref_closes: dict[str, float],
     reference_label: str,
+    *,
+    initial_capital: float | None = None,
 ) -> dict[str, Any]:
     """Attribute aligned period returns by precomputed market regime."""
     aligned = [
@@ -186,16 +188,34 @@ def compute_regime_breakdown(
         for r in equity_curve
         if str(r["date"]) in ref_closes and str(r["date"]) in ref_regimes and float(r["equity"]) > 0
     ]
-    if len(aligned) < 2:
-        return {"reference": reference_label, "method": "ma20_ma60_ret20", "total_aligned_days": 0, "regimes": {}}
 
     buckets: dict[str, dict[str, list[float]]] = {}
+    total_days = 0
+    if (
+        aligned
+        and initial_capital
+        and initial_capital > 0
+        and equity_curve
+        and aligned[0][0] == str(equity_curve[0]["date"])
+    ):
+        prev_dates = [d for d in ref_closes if d < aligned[0][0]]
+        if prev_dates:
+            pre_ref_close = ref_closes[prev_dates[-1]]
+            if pre_ref_close > 0:
+                bucket = buckets.setdefault(aligned[0][3], {"strat": [], "ref": []})
+                bucket["strat"].append(aligned[0][1] / initial_capital - 1.0)
+                bucket["ref"].append(aligned[0][2] / pre_ref_close - 1.0)
+                total_days += 1
+
+    if len(aligned) < 2 and total_days == 0:
+        return {"reference": reference_label, "method": "ma20_ma60_ret20", "total_aligned_days": 0, "regimes": {}}
+
     for prev, cur in zip(aligned, aligned[1:]):
         bucket = buckets.setdefault(cur[3], {"strat": [], "ref": []})
         bucket["strat"].append(cur[1] / prev[1] - 1.0)
         bucket["ref"].append(cur[2] / prev[2] - 1.0)
+        total_days += 1
 
-    total_days = len(aligned) - 1
     regimes_out = {}
     for name in ("uptrend", "sideways", "downtrend", "warmup", "insufficient_history"):
         if name not in buckets:
@@ -221,34 +241,79 @@ def compute_benchmark_attribution(
     equity_curve: list[dict[str, Any]],
     benchmark_bars: list[dict[str, Any]] | None,
     benchmark_symbol: str | None,
+    *,
+    initial_capital: float | None = None,
 ) -> dict[str, Any]:
     """Compare strategy equity curve against aligned benchmark close prices."""
     if not benchmark_bars:
         return {"available": False, "reason": "no_benchmark_supplied"}
 
     bench_map = {str(b["date"]): float(b["close"]) for b in benchmark_bars if float(b["close"]) > 0}
+    bench_open_map = {
+        str(b["date"]): float(b["open"])
+        for b in benchmark_bars
+        if b.get("open") is not None and not isinstance(b.get("open"), bool) and float(b["open"]) > 0
+    }
+    eq_pos = {str(r["date"]): idx for idx, r in enumerate(equity_curve)}
     aligned = [
         (str(r["date"]), float(r["equity"]), bench_map[str(r["date"])])
         for r in equity_curve
         if str(r["date"]) in bench_map and float(r["equity"]) > 0
     ]
-    if len(aligned) < 2:
+
+    has_pre_baseline = False
+    series = list(aligned)
+    if (
+        aligned
+        and initial_capital
+        and initial_capital > 0
+        and equity_curve
+        and aligned[0][0] == str(equity_curve[0]["date"])
+    ):
+        prev_dates = [d for d in bench_map if d < aligned[0][0]]
+        if prev_dates:
+            pre_date = prev_dates[-1]
+            series.insert(0, (pre_date, float(initial_capital), bench_map[pre_date]))
+            has_pre_baseline = True
+        elif aligned[0][0] in bench_open_map:
+            series.insert(0, (aligned[0][0], float(initial_capital), bench_open_map[aligned[0][0]]))
+            has_pre_baseline = True
+
+    if len(series) < 2:
         return {"available": False, "benchmark_symbol": benchmark_symbol, "reason": "insufficient_aligned_bars"}
 
-    s_rets = [aligned[i][1] / aligned[i - 1][1] - 1.0 for i in range(1, len(aligned))]
-    b_rets = [aligned[i][2] / aligned[i - 1][2] - 1.0 for i in range(1, len(aligned))]
+    s_rets = [series[i][1] / series[i - 1][1] - 1.0 for i in range(1, len(series))]
+    b_rets = [series[i][2] / series[i - 1][2] - 1.0 for i in range(1, len(series))]
     ex_rets = [s - b for s, b in zip(s_rets, b_rets)]
     n, denom = len(s_rets), max(len(s_rets) - 1, 1)
 
-    strat_total = (aligned[-1][1] / aligned[0][1] - 1.0) * 100.0
-    bench_total = (aligned[-1][2] / aligned[0][2] - 1.0) * 100.0
+    step_spans: list[int] = []
+    cal_gaps: list[int] = []
+    for i in range(1, len(series)):
+        d_prev, d_cur = series[i - 1][0], series[i][0]
+        if i == 1 and has_pre_baseline:
+            step_spans.append(1)
+        else:
+            step_spans.append(eq_pos.get(d_cur, 0) - eq_pos.get(d_prev, 0))
+        try:
+            cal_gaps.append((date.fromisoformat(d_cur[:10]) - date.fromisoformat(d_prev[:10])).days)
+        except ValueError:
+            cal_gaps.append(999)
+    daily_aligned = all(step == 1 for step in step_spans) and all(gap <= 15 for gap in cal_gaps)
+
+    strat_total = (series[-1][1] / series[0][1] - 1.0) * 100.0
+    bench_total = (series[-1][2] / series[0][2] - 1.0) * 100.0
     mean_s, mean_b, mean_ex = sum(s_rets) / n, sum(b_rets) / n, sum(ex_rets) / n
 
-    var_b = sum((b - mean_b) ** 2 for b in b_rets) / denom
-    beta = (sum((s - mean_s) * (b - mean_b) for s, b in zip(s_rets, b_rets)) / denom / var_b) if var_b > 0 else None
-    alpha_ann = ((mean_s - beta * mean_b) * 252.0 * 100.0) if beta is not None else None
-    te_ann = math.sqrt(sum((e - mean_ex) ** 2 for e in ex_rets) / denom) * math.sqrt(252.0) * 100.0
-    ann_excess = mean_ex * 252.0 * 100.0
+    if daily_aligned:
+        var_b = sum((b - mean_b) ** 2 for b in b_rets) / denom
+        beta = (sum((s - mean_s) * (b - mean_b) for s, b in zip(s_rets, b_rets)) / denom / var_b) if var_b > 0 else None
+        alpha_ann = ((mean_s - beta * mean_b) * 252.0 * 100.0) if beta is not None else None
+        te_ann = math.sqrt(sum((e - mean_ex) ** 2 for e in ex_rets) / denom) * math.sqrt(252.0) * 100.0
+        ann_excess = mean_ex * 252.0 * 100.0
+        info_ratio = _finite(ann_excess / te_ann, 4) if te_ann > 0 else None
+    else:
+        beta = alpha_ann = te_ann = ann_excess = info_ratio = None
 
     def _capture(pred) -> float | None:
         pairs = [(s, b) for s, b in zip(s_rets, b_rets) if pred(b)]
@@ -256,23 +321,29 @@ def compute_benchmark_attribution(
         s_pct = _compound_pct([s for s, _ in pairs]) if pairs else None
         return _finite(s_pct / b_pct, 4) if s_pct is not None and b_pct and abs(b_pct) > 1e-9 else None
 
-    return {
+    result: dict[str, Any] = {
         "available": True,
         "benchmark_symbol": benchmark_symbol,
-        "start_date": aligned[0][0],
-        "end_date": aligned[-1][0],
+        "start_date": series[0][0],
+        "end_date": series[-1][0],
         "aligned_days": n,
+        "daily_aligned": daily_aligned,
         "strategy_return_pct": _finite(strat_total, 4),
         "benchmark_return_pct": _finite(bench_total, 4),
         "excess_return_pct": _finite(strat_total - bench_total, 4),
         "annualized_excess_return_pct": _finite(ann_excess, 4),
         "tracking_error_pct": _finite(te_ann, 4),
-        "information_ratio": _finite(ann_excess / te_ann, 4) if te_ann > 0 else None,
+        "information_ratio": info_ratio,
         "beta": _finite(beta, 4),
         "alpha_annualized_pct": _finite(alpha_ann, 4),
         "up_capture": _capture(lambda b: b > 0),
         "down_capture": _capture(lambda b: b < 0),
     }
+    if not daily_aligned:
+        result["frequency_note"] = (
+            "Benchmark dates are sparse relative to strategy bars; annualized and regression metrics omitted"
+        )
+    return result
 
 
 def compute_bias_checks(
@@ -373,21 +444,30 @@ def compute_bias_checks(
 
     # 5. Cost fragility (metrics.total_return is a decimal ratio)
     fragile = []
+    compared_cost = 0
     for name, cs in cost_sensitivity_by_strategy.items():
         valid = [s for s in cs.get("scenarios") or [] if "error" not in s and s.get("total_return") is not None]
         if len(valid) >= 2:
+            compared_cost += 1
             base_ret, worst_ret = valid[0]["total_return"], valid[-1]["total_return"]
             if base_ret > 0 and (worst_ret <= 0 or worst_ret < base_ret * 0.5):
                 fragile.append(
                     f"{name} ({valid[0]['multiplier']}x={base_ret * 100:.2f}% -> {valid[-1]['multiplier']}x={worst_ret * 100:.2f}%)"
                 )
-    add(
-        "cost_fragility",
-        "warn" if fragile else "pass",
-        f"Returns degrade >50% or turn negative under higher costs: {', '.join(fragile)}"
-        if fragile
-        else "Tested cost multipliers did not flip or halve positive full-window returns",
-    )
+    if compared_cost == 0:
+        add(
+            "cost_fragility",
+            "unverifiable",
+            "Need at least 2 valid cost multiplier scenarios to assess cost fragility",
+        )
+    else:
+        add(
+            "cost_fragility",
+            "warn" if fragile else "pass",
+            f"Returns degrade >50% or turn negative under higher costs: {', '.join(fragile)}"
+            if fragile
+            else "Tested cost multipliers did not flip or halve positive full-window returns",
+        )
 
     # 6. Calendar gap / missing trading dates (> 10 calendar days)
     parsed = [date.fromisoformat(str(b["date"])[:10]) for b in bars]

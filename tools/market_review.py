@@ -231,8 +231,13 @@ def review_market(market: str = "A", *, run=None) -> dict:
         warnings.append("Insufficient market data to determine temperature or strategy stance")
 
     meta_info = extract_block_meta(results.values())
+    fallback_used = meta_info["fallback_used"]
     fallback_reasons = [meta_info["fallback_reason"]] if meta_info["fallback_reason"] else []
-    if meta_info["fallback_used"] and not fallback_reasons:
+    if isinstance(stats, dict) and stats.get("source") in {"legu", "tradingview_rank", "tencent_backup"}:
+        fallback_used = True
+        if not stats.get("fallback_reason"):
+            fallback_reasons.append(f"stats used backup source ({stats['source']})")
+    if fallback_used and not fallback_reasons:
         for key, value in results.items():
             if extract_block_meta([value])["fallback_used"]:
                 fallback_reasons.append(f"{key} used backup source")
@@ -242,7 +247,7 @@ def review_market(market: str = "A", *, run=None) -> dict:
     data_quality = build_data_quality(
         as_of=meta_info["as_of"],
         source=meta_info["source"],
-        fallback_used=meta_info["fallback_used"],
+        fallback_used=fallback_used,
         fallback_reason="; ".join(dict.fromkeys(fallback_reasons)) or None,
         missing=missing_parts,
         comparability=comparability_notes,

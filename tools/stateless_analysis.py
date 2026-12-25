@@ -1492,8 +1492,12 @@ def robustness(p):
                 df, strategies[name], capital, symbol, cost_multipliers, row, simulate, compute_metrics
             )
             yearly_breakdown[name] = compute_yearly_breakdown(eq_curve, trades, initial_capital=capital)
-            regime_breakdown[name] = compute_regime_breakdown(eq_curve, ref_regimes, ref_closes, ref_label)
-            benchmark_attribution[name] = compute_benchmark_attribution(eq_curve, benchmark_bars, benchmark_symbol)
+            regime_breakdown[name] = compute_regime_breakdown(
+                eq_curve, ref_regimes, ref_closes, ref_label, initial_capital=capital
+            )
+            benchmark_attribution[name] = compute_benchmark_attribution(
+                eq_curve, benchmark_bars, benchmark_symbol, initial_capital=capital
+            )
 
         bias_checks = compute_bias_checks(
             bars, folds, cost_sensitivity, yearly_breakdown, rejected_strategies=strategy_errors

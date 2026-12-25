@@ -92,17 +92,22 @@ def _build_item(symbol: str, data: dict | None, *, session=None) -> dict:
 
     quote = data.get("quote") or {}
     item_warnings = [f"Anomaly detection unavailable: {anomaly_error}"] if anomaly_error else []
+    if isinstance(risk, dict):
+        for w in risk.get("warnings") or []:
+            if isinstance(w, str) and w.strip() and w.strip() not in item_warnings:
+                item_warnings.append(w.strip())
+    risk_complete = not (isinstance(risk, dict) and risk.get("data_complete") is False)
     missing_fields = [
         name
         for name, ok in (
             ("quote", bool(quote) and "error" not in quote and quote.get("price") is not None),
             ("technical", bool(tech) and "error" not in tech and score is not None),
-            ("risk", bool(risk) and "error" not in risk and risk_level != "unknown"),
+            ("risk", bool(risk) and "error" not in risk and risk_level != "unknown" and risk_complete),
             ("anomalies", anomaly_ok),
         )
         if not ok
     ]
-    meta_info = extract_block_meta((quote, tech, risk))
+    meta_info = extract_block_meta((quote, data.get("kline"), tech, risk))
     as_of = meta_info["as_of"]
     if not as_of and isinstance(data.get("kline"), list) and data["kline"]:
         last_bar = data["kline"][-1]

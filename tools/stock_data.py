@@ -104,6 +104,7 @@ def _failover(sources: list, label: str, evidence: bool = False, *, require_pric
             first = "tencent" if chain == "quote_a" else sticky
             sources = sorted(sources, key=lambda s: (s[0] != first, s[0] != sticky))
     errors = []
+    failed_names = []
     misses = 0
     for name, fn in sources:
         try:
@@ -116,11 +117,19 @@ def _failover(sources: list, label: str, evidence: bool = False, *, require_pric
                 if evidence:
                     fetched_at = datetime.now(timezone.utc).isoformat()
                     rows = result if isinstance(result, list) else [result]
+                    fallback_reason = (
+                        f"primary source(s) {', '.join(failed_names)} unavailable; used {name}"
+                        if failed_names
+                        else None
+                    )
                     for row in rows:
                         if not isinstance(row, dict) or "error" in row:
                             continue
                         row.update(source=name, fetched_at=fetched_at)
                         row.setdefault("data_as_of", row.get("date"))
+                        if failed_names:
+                            row.setdefault("fallback_used", True)
+                            row.setdefault("fallback_reason", fallback_reason)
                         if chain.startswith("kline"):
                             row.setdefault(
                                 "adjusted",
@@ -129,7 +138,9 @@ def _failover(sources: list, label: str, evidence: bool = False, *, require_pric
                                 ),
                             )
                 return result
+            failed_names.append(name)
         except Exception as e:
+            failed_names.append(name)
             misses += isinstance(e, _QuoteMissing)
             # Bound each provider's message before joining: cmd handlers run the
             # aggregate through error_message (300-char cap), so an unbounded first

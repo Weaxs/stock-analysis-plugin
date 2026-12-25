@@ -63,7 +63,11 @@ _BUCKET_KEY = {
 
 
 def is_unavailable(value: Any) -> bool:
-    return value is None or (isinstance(value, dict) and "error" in value)
+    return (
+        value is None
+        or (isinstance(value, dict) and "error" in value)
+        or (isinstance(value, str) and value.strip().lower() == "unknown")
+    )
 
 
 def _escape_seg(seg: str) -> str:
@@ -74,6 +78,14 @@ def _pointer_parts(path: str) -> list[str]:
     return (
         [p.replace("~1", "/").replace("~0", "~") for p in path.lstrip("/").split("/")] if path and path != "/" else []
     )
+
+
+def _parse_rule_field(field: Any) -> list[str]:
+    if not isinstance(field, str):
+        return []
+    if "/" in field:
+        return [p.replace("~1", "/").replace("~0", "~") for p in field.strip("/").split("/") if p]
+    return [s for s in field.split(".") if s]
 
 
 def _is_triggered_truthy(value: Any) -> bool:
@@ -89,13 +101,28 @@ def _classify_change(change: dict[str, Any]) -> dict[str, Any]:
     parts = _pointer_parts(path)
     leaf = parts[-1].lower() if parts else ""
     symbol = parts[0] if len(parts) >= 2 and parts[0] not in _META_ROOTS else None
+    field_parts = [p.lower() for p in (parts[1:] if symbol else parts)] or ([leaf] if leaf else [])
 
-    if status in {"unavailable", "removed"}:
-        category, reason = "evidence_gap", f"Field '{leaf or path}' is {status}; do not treat missing data as cleared"
-    elif leaf in _GAP_KEYS and status in {"added", "changed", "recovered"} and curr not in (None, "", [], {}):
+    if status in {"unavailable", "removed"} or is_unavailable(curr):
+        effective = status if status in {"unavailable", "removed"} else "unavailable"
+        category, reason = (
+            "evidence_gap",
+            f"Field '{leaf or path}' is {effective}; do not treat missing data as cleared",
+        )
+    elif (
+        any(p in _GAP_KEYS for p in field_parts)
+        and status in {"added", "changed", "recovered"}
+        and curr
+        not in (
+            None,
+            "",
+            [],
+            {},
+        )
+    ):
         category, reason = "evidence_gap", f"Evidence gap reported at '{leaf}'"
-    elif leaf in _TRIGGER_KEYS and _is_triggered_truthy(curr):
-        if status == "changed" and not _is_triggered_truthy(prev):
+    elif any(p in _TRIGGER_KEYS for p in field_parts) and _is_triggered_truthy(curr):
+        if status == "changed" and not is_unavailable(prev) and not _is_triggered_truthy(prev):
             category, reason = (
                 "first_triggered",
                 f"Condition '{leaf}' triggered for the first time ({prev!r} -> {curr!r})",
@@ -105,11 +132,11 @@ def _classify_change(change: dict[str, Any]) -> dict[str, Any]:
                 "evidence_gap",
                 f"Condition '{leaf}' is true ({curr!r}) without a valid false baseline ({status})",
             )
-    elif leaf in _THESIS_KEYS or (
-        leaf in _TRIGGER_KEYS and _is_triggered_truthy(prev) and not _is_triggered_truthy(curr)
+    elif any(p in _THESIS_KEYS for p in field_parts) or (
+        any(p in _TRIGGER_KEYS for p in field_parts) and _is_triggered_truthy(prev) and not _is_triggered_truthy(curr)
     ):
         category, reason = "thesis_change", f"Thesis or signal field '{leaf}' changed ({prev!r} -> {curr!r})"
-    elif leaf in _RISK_KEYS:
+    elif any(p in _RISK_KEYS for p in field_parts):
         category, reason = "risk", f"Risk field '{leaf}' changed ({prev!r} -> {curr!r})"
     else:
         category, reason = "other", f"Field '{leaf or path}' {status}"
@@ -127,9 +154,15 @@ def _classify_change(change: dict[str, Any]) -> dict[str, Any]:
 
 
 def _lookup_segments(snapshot: dict[str, Any], symbol: str | None, segs: list[str]) -> Any:
+    if not isinstance(snapshot, dict) or "error" in snapshot:
+        return snapshot if isinstance(snapshot, dict) and "error" in snapshot else None
     target: Any = snapshot.get(symbol) if symbol is not None else snapshot
+    if isinstance(target, dict) and "error" in target:
+        return target
     for seg in segs:
-        if not isinstance(target, dict) or seg not in target:
+        if not isinstance(target, dict) or "error" in target:
+            return target if isinstance(target, dict) and "error" in target else None
+        if seg not in target:
             return None
         target = target[seg]
     return target
@@ -158,7 +191,7 @@ def _evaluate_rules(
         if not isinstance(rule, dict):
             raise ValueError(f"rules[{idx}] must be an object")
         field, op = rule.get("field"), rule.get("op")
-        segs = [s for s in field.replace("/", ".").split(".") if s] if isinstance(field, str) else []
+        segs = _parse_rule_field(field)
         if not segs:
             raise ValueError(f"rules[{idx}].field must contain at least one path segment")
         if op not in _RULE_OPS:
@@ -198,11 +231,12 @@ def _evaluate_rules(
                 "first_triggered",
                 f"Rule '{label}' met for the first time ({prev_val!r} -> {curr_val!r})",
             )
-        elif curr_met is True and prev_met is None:
-            cat, st, msg = (
-                "evidence_gap",
-                "rule_baseline_missing",
-                f"Rule '{label}' met ({curr_val!r}) but previous baseline is missing",
+        elif prev_met is None:
+            cat, st = "evidence_gap", "rule_baseline_missing"
+            msg = (
+                f"Rule '{label}' met ({curr_val!r}) but previous baseline is missing"
+                if curr_met is True
+                else f"Rule '{label}' not met ({curr_val!r}) and previous baseline is missing"
             )
         else:
             continue

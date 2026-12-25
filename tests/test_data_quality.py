@@ -56,7 +56,9 @@ def test_summarize_data_quality_aggregates_range_sources_and_flags():
     assert summary["comparability"] == ["Mixed markets", "Adjusted vs unadjusted"]
 
 
-def test_market_review_emits_unified_data_quality_and_tracks_empty_sectors():
+def test_market_review_emits_unified_data_quality_and_tracks_empty_sectors(monkeypatch):
+    monkeypatch.setattr(market_review, "_cn_breadth_session", lambda: "2026-03-03")
+
     def fake_run(script, args, timeout=60):
         if script == "stock_data.py" and args[0] == "market_indices":
             return [
@@ -146,3 +148,61 @@ def test_watchlist_context_no_duplicate_limitations_and_includes_market_review(m
     assert any("Mixed markets" in note for note in dq["comparability"])
     # Each symbol's anomaly warning appears exactly once in top-level limitations
     assert len(dq["limitations"]) == 2
+
+
+def test_market_review_detects_legu_backup_without_explicit_flag(monkeypatch):
+    monkeypatch.setattr(market_review, "_cn_breadth_session", lambda: "2026-03-03")
+
+    def fake_run(script, args, timeout=60):
+        if script == "stock_data.py" and args[0] == "market_stats":
+            return {"trade_date": "2026-03-03", "source": "legu", "up_count": 3000, "down_count": 1500}
+        if script == "stock_data.py" and args[0] == "market_indices":
+            return [{"name": "上证指数", "change_pct": 0.5, "source": "eastmoney"}]
+        if script == "stock_data.py" and args[0] == "sector_rankings":
+            return {"top": [{"name": "AI"}], "bottom": [{"name": "煤炭"}]}
+        if script == "search_intel.py":
+            return {"results": [{"title": "news"}]}
+        if script == "market_regime.py":
+            return {"regime": "neutral"}
+        return None
+
+    res = market_review.review_market("A", run=fake_run)
+    dq = res["data_quality"]
+    assert dq["fallback_used"] is True
+    assert dq["fallback_reason"] and "legu" in dq["fallback_reason"]
+    assert "fallback_used" in dq["flags"]
+
+
+def test_watchlist_context_respects_risk_data_complete_and_kline_source(monkeypatch):
+    monkeypatch.setattr(
+        watchlist_context,
+        "analyze_watchlist",
+        lambda symbols, **kw: {
+            "results": {
+                "600519": {
+                    "quote": {"error": "quote down"},
+                    "kline": [{"date": "2026-03-03", "close": 1500, "source": "baostock"}],
+                    "technical": {"signal_score": 70, "trend": {"overall": "bullish"}},
+                    "risk": {
+                        "risk_level": "high",
+                        "veto_buy": True,
+                        "data_complete": False,
+                        "warnings": ["pledge risk data unavailable or incomplete"],
+                    },
+                }
+            }
+        },
+    )
+    monkeypatch.setattr(watchlist_context, "_run_json", lambda *a, **kw: {"anomalies": []})
+    monkeypatch.setattr(watchlist_context, "detect_anomalies", lambda *a, **kw: {"anomalies": []})
+
+    res = watchlist_context.build_context(["600519"])
+    item = res["items"][0]
+    assert item["risk_level"] == "high"
+    assert "pledge risk data unavailable or incomplete" in item["warnings"]
+    dq = item["data_quality"]
+    assert dq["source"] == "baostock"
+    assert "risk" in dq["missing"]
+    assert "quote" in dq["missing"]
+    assert "partial_data" in dq["flags"]
+    assert any("pledge risk data unavailable" in lim for lim in dq["limitations"])

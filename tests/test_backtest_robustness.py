@@ -170,3 +170,72 @@ def test_robustness_cli_exit_codes_and_error_json():
     )
     assert err.returncode != 0
     assert "error" in json.loads(err.stdout)
+
+
+def test_robustness_first_bar_baseline_sparse_benchmark_and_single_cost_multiplier():
+    # Flat prices with an immediate buy on bar 1: transaction costs produce a negative return.
+    flat_bars = []
+    cur = date(2024, 1, 2)
+    for _ in range(95):
+        while cur.weekday() >= 5:
+            cur += timedelta(days=1)
+        flat_bars.append(
+            {"date": cur.isoformat(), "open": 100.0, "high": 100.0, "low": 100.0, "close": 100.0, "volume": 1000}
+        )
+        cur += timedelta(days=1)
+
+    always_buy = {
+        "name": "buy_and_hold",
+        "strategy": {
+            "simulation": {"execution": "next_open", "slippage": 0.002, "commission": 0.001, "stamp_tax": 0.0},
+            "entry": {"logic": "all", "conditions": [{"indicator": "close", "operator": ">", "value": 0}]},
+            "exit": {"logic": "any", "conditions": []},
+            "position": {"size": 1.0},
+        },
+    }
+    # 1) Full daily benchmark: first-day purchase cost must show up in strategy_return_pct and regime_breakdown.
+    res_daily = stateless_analysis.robustness(
+        {
+            "datasets": [{"symbol": "TEST", "price_basis": "qfq", "bars": flat_bars}],
+            "benchmark_bars": flat_bars,
+            "benchmark_symbol": "BENCH",
+            "strategies": [always_buy],
+            "train_bars": 40,
+            "test_bars": 30,
+            "cost_multipliers": [1.0],
+        }
+    )
+    ds = res_daily["datasets"][0]
+    ba = ds["benchmark_attribution"]["buy_and_hold"]
+    assert ba["available"] is True
+    assert ba["daily_aligned"] is True
+    assert ba["strategy_return_pct"] < 0
+    assert ba["benchmark_return_pct"] == pytest.approx(0.0, abs=1e-6)
+    # Regime breakdown must also reflect the pre-trade initial_capital -> bar 1 close drop.
+    regimes = ds["regime_breakdown"]["buy_and_hold"]["regimes"]
+    assert any(r["strategy_return_pct"] < 0 for r in regimes.values())
+    # Single cost multiplier cannot verify cost fragility.
+    codes = {c["code"]: c for c in ds["bias_checks"]}
+    assert codes["cost_fragility"]["status"] == "unverifiable"
+
+    # 2) Sparse benchmark (only first and last dates): cumulative returns stay, annualized metrics are None.
+    sparse_bench = [flat_bars[1], {**flat_bars[-1], "open": 110.0, "high": 110.0, "low": 110.0, "close": 110.0}]
+    res_sparse = stateless_analysis.robustness(
+        {
+            "datasets": [{"symbol": "TEST", "price_basis": "qfq", "bars": flat_bars}],
+            "benchmark_bars": sparse_bench,
+            "benchmark_symbol": "SPARSE",
+            "strategies": [always_buy],
+            "train_bars": 40,
+            "test_bars": 30,
+        }
+    )
+    ba_sparse = res_sparse["datasets"][0]["benchmark_attribution"]["buy_and_hold"]
+    assert ba_sparse["available"] is True
+    assert ba_sparse["daily_aligned"] is False
+    assert ba_sparse["annualized_excess_return_pct"] is None
+    assert ba_sparse["tracking_error_pct"] is None
+    assert ba_sparse["information_ratio"] is None
+    assert ba_sparse["alpha_annualized_pct"] is None
+    assert ba_sparse["beta"] is None
+    assert ba_sparse["benchmark_return_pct"] == pytest.approx(10.0, abs=1e-4)
