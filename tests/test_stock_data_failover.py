@@ -814,8 +814,17 @@ class TestCmdSectorRankingsFailover:
         mock_ef.return_value = [{"name": "半导体", "change_pct": 3.5}]
         args = Namespace(top=5, direction="top")
         result = cmd_sector_rankings(args)
-        # efinance is a regular failover leg — rows get the same source/board_type tags
-        assert result == [{"name": "半导体", "change_pct": 3.5, "source": "efinance", "board_type": "industry"}]
+        assert len(result) == 1
+        row = result[0]
+        assert (row["name"], row["change_pct"], row["source"], row["board_type"]) == (
+            "半导体",
+            3.5,
+            "efinance",
+            "industry",
+        )
+        assert row["fallback_used"] is True
+        assert "efinance" in row["fallback_reason"]
+        assert "fetched_at" in row
 
     @patch("tools.stock_data._sector_rankings_efinance")
     @patch("tools.stock_data._akshare_retry")

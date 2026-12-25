@@ -191,3 +191,9 @@ def test_snapshot_top_level_trend_added_nested_gap_and_true_to_true_signal():
     assert any(c["path"] == "/AAPL/buy_signal/value" for c in res_sig["digest"]["thesis_changes"])
     assert res_sig["digest"]["evidence_gaps"] == []
     assert res_sig["data_quality"]["missing"] == []
+
+    # 4. Uppercase ticker META must be preserved as symbol="META" (not mistaken for lowercase "meta" root)
+    res_meta = stateless_analysis.snapshot({"previous": {"META": {"price": 100}}, "current": {"META": {"price": 90}}})
+    meta_change = res_meta["prioritized_changes"][0]
+    assert meta_change["path"] == "/META/price"
+    assert meta_change["symbol"] == "META"

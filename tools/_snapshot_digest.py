@@ -111,10 +111,7 @@ def _classify_change(change: dict[str, Any]) -> dict[str, Any]:
     path, status, prev, curr = change["path"], change["status"], change.get("previous"), change.get("current")
     parts = _pointer_parts(path)
     leaf = parts[-1].lower() if parts else ""
-    first_lower = parts[0].lower() if parts else ""
-    symbol = (
-        parts[0] if len(parts) >= 2 and first_lower not in _META_ROOTS and first_lower not in _ALL_FIELD_KEYS else None
-    )
+    symbol = parts[0] if len(parts) >= 2 and parts[0] not in _META_ROOTS and parts[0] not in _ALL_FIELD_KEYS else None
     field_parts = [p.lower() for p in (parts[1:] if symbol else parts)] or ([leaf] if leaf else [])
 
     if (
