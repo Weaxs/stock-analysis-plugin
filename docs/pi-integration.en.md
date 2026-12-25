@@ -43,7 +43,7 @@ npm install
 
 ## Verify
 
-Start Pi and type `/skills`. You should see 26 Skills, such as `stock-analysis`, `stock-screener` and `strategy-backtest`. Then ask:
+Start Pi and type `/skills`. You should see 27 Skills, such as `stock-analysis`, `stock-screener` and `strategy-backtest`. Then ask:
 
 ```
 Get the real-time quote for AAPL
@@ -125,7 +125,7 @@ git pull && npm install
 
 ```
 stock-analysis-plugin/
-├── pi/index.ts           # Pi extension entry: 83 tools and 26 Skills
+├── pi/index.ts           # Pi extension entry: 83 tools and 27 Skills
 ├── tools/                # shared Python CLIs
 ├── skills/               # SKILL.md files
 ├── schemas/ templates/ strategies/

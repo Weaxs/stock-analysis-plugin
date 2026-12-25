@@ -526,6 +526,214 @@ def valuation_facts(symbol):
     }
 
 
+PIT_FLOW_CONCEPTS = {
+    "revenue": ("Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet"),
+    "gross_profit": ("GrossProfit",),
+    "operating_income": ("OperatingIncomeLoss",),
+    "net_income": ("NetIncomeLoss",),
+    "operating_cash_flow": ("NetCashProvidedByUsedInOperatingActivities",),
+    "eps_diluted": ("EarningsPerShareDiluted",),
+    "diluted_shares": ("WeightedAverageNumberOfDilutedSharesOutstanding",),
+}
+PIT_INSTANT_CONCEPTS = {
+    "total_assets": ("Assets",),
+    "stockholders_equity": ("StockholdersEquity",),
+    "total_liabilities": ("Liabilities",),
+    "cash": ("CashAndCashEquivalentsAtCarryingValue",),
+}
+PIT_ALLOWED_FORMS_ANNUAL = {"10-K", "10-K/A", "20-F", "20-F/A", "40-F", "40-F/A"}
+PIT_ALLOWED_FORMS_ALL = PIT_ALLOWED_FORMS_ANNUAL | {"10-Q", "10-Q/A"}
+
+
+def _pit_unit_for(key: str) -> str:
+    if key == "diluted_shares":
+        return "shares"
+    if key == "eps_diluted":
+        return "USD/shares"
+    return "USD"
+
+
+def _pit_row_matches(row: dict, is_instant: bool, annual: bool) -> bool:
+    forms = PIT_ALLOWED_FORMS_ANNUAL if annual else PIT_ALLOWED_FORMS_ALL
+    if row.get("form") not in forms or not row.get("filed") or not row.get("end"):
+        return False
+    if is_instant:
+        return True
+    if "start" not in row:
+        return False
+    days = (date.fromisoformat(row["end"]) - date.fromisoformat(row["start"])).days
+    if annual:
+        return row.get("fp") == "FY" and 300 <= days <= 400
+    return (80 <= days <= 100) or (row.get("fp") == "FY" and 300 <= days <= 400)
+
+
+def _collect_pit_rows(gaap: dict, concepts: dict[str, tuple[str, ...]], is_instant: bool, annual: bool) -> dict:
+    """Collect candidate SEC rows per (period_key, metric) preserving tag priority across GAAP migrations."""
+    # by_period[(period_end, is_ann)][metric][tag_priority] -> list[row]
+    by_period: dict[tuple[str, bool], dict[str, dict[int, list[dict]]]] = {}
+    for metric, tag_names in concepts.items():
+        unit = _pit_unit_for(metric)
+        for prio, tag in enumerate(tag_names):
+            for row in gaap.get(tag, {}).get("units", {}).get(unit, []):
+                if not _pit_row_matches(row, is_instant, annual):
+                    continue
+                if is_instant:
+                    is_ann = row.get("fp") == "FY" or row.get("form") in PIT_ALLOWED_FORMS_ANNUAL
+                else:
+                    days = (date.fromisoformat(row["end"]) - date.fromisoformat(row["start"])).days
+                    is_ann = days >= 300
+                pkey = (row["end"], is_ann)
+                by_period.setdefault(pkey, {}).setdefault(metric, {}).setdefault(prio, []).append(row)
+    return by_period
+
+
+def pit_financials(symbol: str, as_of: str, periods: int = 4, annual: bool = False) -> dict:
+    """Reconstruct point-in-time US SEC financials visible on/before as_of, plus subsequent revisions."""
+    data = company_facts(symbol)
+    gaap = data.get("facts", {}).get("us-gaap", {})
+
+    by_period = _collect_pit_rows(gaap, PIT_FLOW_CONCEPTS, is_instant=False, annual=annual)
+    instant_periods = _collect_pit_rows(gaap, PIT_INSTANT_CONCEPTS, is_instant=True, annual=annual)
+    for pkey, metric_map in instant_periods.items():
+        by_period.setdefault(pkey, {}).update(metric_map)
+
+    pit_periods = []
+    subsequent_revisions = []
+    for (period_end, is_ann), metric_tags in sorted(
+        by_period.items(), key=lambda kv: (kv[0][0], kv[0][1]), reverse=True
+    ):
+        visible_metrics: dict[str, float | None] = {}
+        first_filed_dates = []
+        as_of_filed_dates = []
+        forms_seen = set()
+        revs_for_period = []
+
+        for metric, prio_rows in metric_tags.items():
+            chosen_rows = None
+            for prio in sorted(prio_rows):
+                ordered = sorted(prio_rows[prio], key=lambda r: (r["filed"], r.get("accn") or ""))
+                if any(r["filed"] <= as_of for r in ordered):
+                    chosen_rows = ordered
+                    break
+            if chosen_rows is None:
+                continue
+            visible = [r for r in chosen_rows if r["filed"] <= as_of]
+            latest_vis = visible[-1]
+            visible_metrics[metric] = latest_vis["val"]
+            first_filed_dates.append(visible[0]["filed"])
+            as_of_filed_dates.append(latest_vis["filed"])
+            if latest_vis.get("form"):
+                forms_seen.add(latest_vis["form"])
+
+            later = [r for r in chosen_rows if r["filed"] > as_of]
+            if later and later[-1]["val"] != latest_vis["val"]:
+                latest_after = later[-1]
+                revs_for_period.append(
+                    {
+                        "period_end": period_end,
+                        "report_type": "annual" if is_ann else "quarterly",
+                        "metric": metric,
+                        "as_of_value": latest_vis["val"],
+                        "as_of_filed": latest_vis["filed"],
+                        "as_of_form": latest_vis.get("form"),
+                        "revised_value": latest_after["val"],
+                        "revised_filed": latest_after["filed"],
+                        "revised_form": latest_after.get("form"),
+                        "delta": latest_after["val"] - latest_vis["val"],
+                    }
+                )
+
+        if not visible_metrics:
+            continue
+        pit_periods.append(
+            {
+                "report_date": period_end,
+                "report_type": "annual" if is_ann else "quarterly",
+                "first_filed": min(first_filed_dates),
+                "as_of_filed": max(as_of_filed_dates),
+                "forms": sorted(forms_seen),
+                "currency": "USD",
+                **visible_metrics,
+            }
+        )
+        subsequent_revisions.extend(revs_for_period)
+        if len(pit_periods) >= periods:
+            break
+
+    return {
+        "source": "sec_companyfacts",
+        "name": data.get("entityName"),
+        "as_of": as_of,
+        "pit_status": "sec_filing_date_reconstructed",
+        "currency": "USD",
+        "periods": pit_periods,
+        "subsequent_revisions": subsequent_revisions,
+        "warnings": [
+            "Point-in-time values reflect the latest SEC USD-unit filing on or before as_of; subsequent restatements are listed separately in subsequent_revisions."
+        ],
+    }
+
+
+def pit_factor_records(symbol: str) -> list[dict]:
+    """Build chronological first-filed annual fundamental records for look-ahead-free factor research."""
+    data = company_facts(symbol)
+    gaap = data.get("facts", {}).get("us-gaap", {})
+
+    by_period = _collect_pit_rows(gaap, PIT_FLOW_CONCEPTS, is_instant=False, annual=True)
+    instant_periods = _collect_pit_rows(gaap, PIT_INSTANT_CONCEPTS, is_instant=True, annual=True)
+    for pkey, metric_map in instant_periods.items():
+        by_period.setdefault(pkey, {}).update(metric_map)
+
+    # Use each period's earliest filing (first_filed) so comparative prior-year re-reports in later
+    # 10-K filings and 10-K/A restatements never push filed_date forward or leak restated numbers.
+    raw_periods = []
+    for (period_end, _is_ann), metric_tags in sorted(by_period.items()):
+        vals: dict[str, float] = {}
+        filed_dates = []
+        for metric, prio_rows in metric_tags.items():
+            # Pick the highest-priority tag; take its earliest filing for this fiscal year.
+            for prio in sorted(prio_rows):
+                ordered = sorted(prio_rows[prio], key=lambda r: (r["filed"], r.get("accn") or ""))
+                if ordered:
+                    vals[metric] = ordered[0]["val"]
+                    filed_dates.append(ordered[0]["filed"])
+                    break
+        if vals and filed_dates:
+            raw_periods.append({"report_date": period_end, "filed_date": max(filed_dates), **vals})
+
+    raw_periods.sort(key=lambda row: (row["filed_date"], row["report_date"]))
+    records = []
+    prev_by_end: dict[str, dict] = {}
+    for row in raw_periods:
+        metrics: dict[str, float] = {}
+        rev, ni, ocf = row.get("revenue"), row.get("net_income"), row.get("operating_cash_flow")
+        eq, liab, gp = row.get("stockholders_equity"), row.get("total_liabilities"), row.get("gross_profit")
+        if ni is not None and eq is not None and eq > 0:
+            metrics["roe"] = ni / eq
+        if gp is not None and rev is not None and rev > 0:
+            metrics["gross_margin"] = gp / rev
+        if ocf is not None and ni is not None and ni > 0:
+            metrics["cash_conversion"] = ocf / ni
+        if liab is not None and eq is not None and eq > 0:
+            metrics["debt_to_equity"] = liab / eq
+
+        prior_candidates = [
+            p
+            for end, p in prev_by_end.items()
+            if 300 <= (date.fromisoformat(row["report_date"]) - date.fromisoformat(end)).days <= 430
+        ]
+        if prior_candidates:
+            prior = prior_candidates[-1]
+            if rev is not None and prior.get("revenue") and prior["revenue"] > 0:
+                metrics["revenue_growth"] = rev / prior["revenue"] - 1.0
+            if ni is not None and prior.get("net_income") and prior["net_income"] > 0:
+                metrics["net_income_growth"] = ni / prior["net_income"] - 1.0
+        prev_by_end[row["report_date"]] = row
+        if metrics:
+            records.append({"filed_date": row["filed_date"], "period_end": row["report_date"], "metrics": metrics})
+    return records
+
+
 def filings(symbol, category, start, end, top):
     forms = FILING_FORMS.get(category)
     if forms is None:

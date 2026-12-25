@@ -77,7 +77,7 @@
 ## 进阶用法
 
 - <a id="可选配置"></a>[可选配置](REFERENCE.md#可选配置) · 增加备用数据源，启用新闻搜索、舆情或 SEC 数据。
-- <a id="skills-一览"></a>[26 个 Skills](REFERENCE.md#skills-一览) · 按分析方法选择工作流。
+- <a id="skills-一览"></a>[27 个 Skills](REFERENCE.md#skills-一览) · 按分析方法选择工作流。
 - <a id="工具列表"></a>[83 个工具](REFERENCE.md#工具列表) · 按用途查找工具名和功能说明。
 - <a id="策略回测"></a>[策略回测](REFERENCE.md#策略回测) · 从一个完整的 YAML 示例开始。
 - <a id="独立-cli-使用"></a>[独立 CLI 使用](REFERENCE.md#独立-cli-使用) · 在终端运行 Python 命令，读取 JSON 输出。

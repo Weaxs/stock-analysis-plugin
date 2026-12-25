@@ -106,7 +106,7 @@ def test_prompts_and_resources_expose_bundled_skills():
         },
     )
     prompts = got[2]["result"]["prompts"]
-    assert len(prompts) == 26
+    assert len(prompts) == 27
     assert any(p["name"] == "intraday-support-t0" for p in prompts)
     assert any(p["name"] == "stock-analysis" for p in prompts)
     msg_text = got[3]["result"]["messages"][0]["content"]["text"]
