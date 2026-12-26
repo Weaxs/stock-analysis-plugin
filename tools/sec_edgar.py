@@ -721,8 +721,10 @@ def pit_factor_records(symbol: str) -> list[dict]:
     # 10-K filings and 10-K/A restatements never push filed_date forward or leak restated numbers.
     raw_periods = []
     for (period_end, _is_ann), metric_tags in sorted(by_period.items()):
-        first_filed = min(rows[0]["filed"] for rows in metric_tags.values())
-        vals = {metric: rows[0]["val"] for metric, rows in metric_tags.items() if rows[0]["filed"] == first_filed}
+        # A comparative balance may predate the first filing identifying this fiscal year.
+        annual_flows = [rows[0]["filed"] for metric, rows in metric_tags.items() if metric in PIT_FLOW_CONCEPTS]
+        first_filed = min(annual_flows or [rows[0]["filed"] for rows in metric_tags.values()])
+        vals = {metric: rows[0]["val"] for metric, rows in metric_tags.items() if rows[0]["filed"] <= first_filed}
         raw_periods.append({"report_date": period_end, "filed_date": first_filed, **vals})
 
     raw_periods.sort(key=lambda row: (row["filed_date"], row["report_date"]))

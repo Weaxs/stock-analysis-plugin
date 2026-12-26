@@ -143,3 +143,23 @@ def test_explicit_metric_preserves_scoring(kind, metric):
     assert sa.factor(p)["periods"][0]["rank_ic"] == pytest.approx(-1)
     assert sa.factor(dict(p, metric=metric))["periods"] == sa.factor(p)["periods"]
     assert sa.factor(dict(p, metric=metric, direction=-1))["periods"][0]["rank_ic"] == pytest.approx(1)
+
+
+def test_mixed_period_metadata_rejected_within_symbol():
+    p = panel_input()
+    p["fundamental_panels"][0]["records"].append(
+        {"filed_date": "2023-11-02", "period_end": "2023-09-30", "metrics": {"roe": 0.5}}
+    )
+    with pytest.raises(ValueError, match="period_end"):
+        sa.factor(p)
+
+
+@pytest.mark.parametrize("scale", [1, 1e-16])
+def test_size_residual_roundoff_is_not_a_signal(scale):
+    def residuals(middle):
+        return neutralize_cross_section(
+            [0.1 * scale, middle * scale, 0.3 * scale], [None] * 3, [1e8, 2e8, 4e8], ["market_cap"]
+        )
+
+    assert residuals(0.2) == [0, 0, 0]
+    assert residuals(0.200001)[1] > 0

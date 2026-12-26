@@ -3668,7 +3668,7 @@
                     },
                     "period_end": {
                       "type": "string",
-                      "description": "可选报告期末YYYY-MM-DD，不得晚于披露日"
+                      "description": "可选报告期末YYYY-MM-DD，不得晚于披露日。同一标的所有记录须统一填写或全部省略"
                     },
                     "sector": {
                       "type": "string",

@@ -103,6 +103,8 @@ def parse_fundamental_panels(
                     "metrics": clean_metrics,
                 }
             )
+        if len({rec["period_end"] is None for rec in norm_recs}) > 1:
+            raise ValueError("period_end must be present for every record of a symbol or omitted for all")
         norm_recs.sort(key=lambda item: (item["filed_date"], item["period_end"] or ""))
         parsed[sym] = norm_recs
     return parsed
@@ -183,10 +185,11 @@ def neutralize_cross_section(
         return out
     sxx = math.fsum(sizes[i] ** 2 for i in valid)
     slope = math.fsum(sizes[i] * residuals[i] for i in valid) / sxx if sxx else 0.0
+    noise = 8 * math.ulp(max((abs(scores[i]) for i in valid), default=0.0))
     for i in valid:
         fitted = slope * sizes[i]
         # Do not rank floating point noise when size fully explains the scores.
-        out[i] = 0.0 if math.isclose(residuals[i], fitted, rel_tol=1e-12) else residuals[i] - fitted
+        out[i] = 0.0 if math.isclose(residuals[i], fitted, rel_tol=1e-12, abs_tol=noise) else residuals[i] - fitted
     return out
 
 

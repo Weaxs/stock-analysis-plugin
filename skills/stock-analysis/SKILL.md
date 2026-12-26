@@ -114,10 +114,10 @@ python3 scripts/gather.py <symbol>
    逐项对照 evidence 复核结论、风险、data_quality.limitations 和交易计划中的来源与时点。仅对同一指标、同一期间、同一口径且来源明确的多份证据比较异同。evidence 中的 null 是未知占位，不能当作一个来源。比如报价有来源而回测缺少来源时，正文只写“回测来源未知，无法交叉验证”，不判断同源、异源、来源数量或有无冲突。任一时间未知时不称同步。未返回的设置只能写“未知”，例如未披露滑点和费用时，不能写成“未模拟滑点与费用”。
    区分工具返回的事实、方法定义和分析推断。可依据工具说明解释模拟假设，例如 `next_open` 默认按前日收盘信号、次日开盘价模拟成交；这不保证实际成交。逐项说明回测的执行限制。若只知道未模拟排队优先级，说明实际成交可能不同；缺少成交、滑点和成本证据时，不判断收益偏高或偏低。
    同时填写 `data_quality.flags/limitations`：关键数据缺失用 `partial_data`，明确过期行情用 `stale_quote`，同期间同口径来源冲突用 `conflicting_data`，回测/信号样本不足用 `insufficient_sample`。出现这些限制时降低置信度，不能给出 strong_buy；没有有效现价时不编造数值交易计划。数据完整时 flags 为空数组，限制仍按实际模拟条件说明。
-3. 提交前逐项核对 `evidence.path`，以下字段只要本次工具已返回，就必须各有独立的 path/value 项：
+3. 提交前逐项核对 `evidence.path`。只引用本次实际返回的工具对象，未调用的工具不列任何路径，也不填 null 占位。以下字段只要本次工具已返回，就必须各有独立的 path/value 项：
    - 行情：`get_quote.price`、`get_quote.data_as_of`。
    - 财务：`get_financials.report_date`、`get_financials.roe`，以及历史 `periods` 中实际返回的 `report_date`、`roe`，路径含数字下标。
-   - 回测：`run_backtest.metrics.total_trades`、`run_backtest.metrics.win_rate`。按“本次回测共 N 笔卖出交易”写入 key_fact，禁止缩写为“N 笔回测”。其他段落只说明样本对判断的影响，不重复计数。胜率与总收益率按工具定义解释，证据保留原值。
+   - 回测：`run_backtest.metrics.total_trades`、`run_backtest.metrics.win_rate`。按“本次回测共 N 笔卖出交易”写入 key_fact，禁止缩写为“N 笔回测”。其他段落只说明样本对判断的影响，不重复计数。胜率和总收益率分别反映盈利交易占比和组合整体表现。两者均有返回时一并核对，避免把其中一项称作唯一证据，证据保留原值。
    每项保留原始 value，并按第 2 项填写 source/as_of；正文中的数字及其他证据的 as_of 元数据不替代独立引用。漏项先补齐再提交。
    全文（含风险和持仓建议）沿用证据口径。币种或单位未知时写“原值（单位未知）”，不能按市场补“元”或“%”。data_as_of 只表示报价时点，未经明确标注用“报价”，不能据时间推定收盘价或实时成交。单个 report_date 只说明本次返回的报告期，未经核实不称最新披露。
    报价过期时，历史价格仅在 evidence 列示；结论与风险说明均以报价的 data_as_of 为行情覆盖截止点，明确该时点至分析日及之后的行情变动未知，等待新报价后再制定当前数值交易计划。

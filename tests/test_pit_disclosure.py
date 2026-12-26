@@ -117,3 +117,12 @@ def test_future_annual_flow_cannot_replace_visible_quarter(monkeypatch):
 def test_no_supported_sec_facts_is_not_a_successful_reconstruction(monkeypatch):
     monkeypatch.setattr(sec_edgar, "company_facts", lambda symbol: {"facts": {"ifrs-full": {}}})
     assert sec_edgar.pit_financials("ABC", "2023-01-10")["pit_status"] == "unsupported_sec_facts"
+
+
+def test_annual_factor_waits_for_annual_evidence(monkeypatch):
+    q = dict(end="2022-12-31", filed="2023-01-05", form="10-Q", fp="Q3", val=10)
+    fy = dict(q, start="2022-01-01", filed="2023-02-05", form="10-K", fp="FY", val=50)
+    _facts(monkeypatch, Revenues=[fy], Liabilities=[q], StockholdersEquity=[dict(q, val=20)])
+    assert sec_edgar.pit_factor_records("ABC") == [
+        {"filed_date": "2023-02-05", "period_end": "2022-12-31", "metrics": {"debt_to_equity": 0.5}}
+    ]
