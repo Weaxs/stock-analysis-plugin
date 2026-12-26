@@ -157,7 +157,7 @@
 | `get_earnings_calendar` | A 股报告期披露与业绩预告；HK 董事会排期；US/JP yfinance 预计日期（provider_only，非官方确认） |
 | `get_shareholder_structure` | A 股股东户数/十大流通股东变化/报告期北向名义持股；HK 南向持股 |
 | `get_etf_details` | A 股 ETF 净值折溢价、规模变动、披露持仓、可选基准成分与跟踪误差 |
-| `get_dividends` | A/HK/US/JP/KR/TW 历史分红与除息日历、已实现 TTM 股息；排行仍仅 A/HK |
+| `get_dividends` | A/HK/US/JP/KR/TW 历史分红与除息日历（calendar 模式下 upcoming 含当日事件，数据源提供派息日时也含待派息记录，A 股当前仅有除息日）、已实现 TTM 股息；排行仍仅 A/HK |
 | `get_kline` | K 线数据（OHLCV），支持日/周/月线，`count` 为正整数，默认 60；A 股股票/ETF 前复权，每条记录 `adjusted=qfq`，指数 `adjusted=none` |
 | `get_quote` | 实时行情快照（非交易时段返回最近交易日收盘价并以 as_of/stale 标注；`pe_basis` 区分 dynamic/trailing/unknown；ETF 的 premium_discount_rate 为正=溢价、负=折价）；场外基金用 `get_fund_quote`，TIAAxxxxxx 返回投顾组合识别、`advisor_org` 与无统一净值提示；长钱/海外长钱/稳钱另有有知有行 `official_disclosures`（`partial=true`，非实时完整持仓）；其他组合搜索可用时为 `search_partial`，否则 `unsupported_provider` |
 | `get_fund_quote` | 6 位场外公募基金净值；`nav` 是 `nav_date` 对应的已披露日终净值而非实时价，`accumulated_nav` 为累计净值、`change_pct` 为日涨跌幅；`estimated_nav` 目前恒为 `null`（东方财富单只基金估值接口已下线），QDII 净值可能滞后 1-2 交易日 |
@@ -250,7 +250,7 @@
 | 工具 | 说明 |
 |------|------|
 | `compare_stocks` | 比较显式输入的同行指标；检查单位、期间和口径，仅对可比数值排序 |
-| `analyze_disclosure_changes` | 比较新旧公告正文与财务指标，可加 `financial_quality=true`、`periods`、`industry` 联查多期现金流/应收/存货/研发资本化/非经常损益异常与适用性 |
+| `analyze_disclosure_changes` | 比较新旧公告正文与财务指标，可加 `financial_quality=true`、`periods`、`industry` 联查多期现金流/应收/存货/研发资本化/非经常损益异常与适用性。支持独立传 `shareholder_return` 核对稀释与 EPS，或 `liquidity` 测算到期缺口 |
 | `analyze_portfolio_risk` | 一次性持仓的集中度、行业/币种敞口、价格盈亏、止损情景、相关性、滚动/下跌相关性、边际/成分风险贡献（MRC/CR）、风格敞口与压力测试 |
 | `plan_portfolio_rebalance` | 按目标权重、整手、费用和现金约束生成先卖后买的调仓计划，返回未满足数量与调后敞口 |
 | `calculate_position_size` | 按现金、风险预算、费用、滑点和交易单位计算本次可买数量 |
@@ -258,7 +258,7 @@
 | `analyze_event_study` | 事件前后窗口（含负窗口抢跑）股票/基准收益差、盘前/盘后对齐、超预期分组与分位数分布，标明缺失和重叠样本 |
 | `validate_backtest` | 复用现有引擎，滚动训练选候选、样本外验证，比较参数及多个标的 |
 | `compare_analysis_snapshots` | 比较调用方传入的快照，区分新增、删除、变化、数据失效和恢复 |
-| `attribute_portfolio_return` | 单期组合收益归因，分解基准、行业配置、选择、汇率、费用及残差 |
+| `attribute_portfolio_return` | 单期组合收益归因，分解基准、行业配置、选择、汇率、费用及残差。支持独立传 `decision_review` 复盘交易，或 `dividend_income` 计算月度税后股息 |
 | `analyze_portfolio_lookthrough` | ETF 与基金单层持仓穿透，汇总直接和间接持股、重叠来源与未披露权重 |
 | `analyze_earnings_revisions` | 同财年盈利预期变化，按先 EPS 后市盈率拆分股价收益；`mode=surprise` 比较公告前一致预期与实绩 |
 | `estimate_strategy_capacity` | 按日均成交金额和参与率测算策略资金容量及流动性瓶颈 |

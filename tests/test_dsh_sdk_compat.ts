@@ -82,7 +82,32 @@ const closedInputs: Record<string, Record<string, unknown>> = {
   ...rotationRequests,
   analyze_trend_strategy: { symbols: ["AAPL", "MSFT"] },
 };
-for (const [name, args] of Object.entries(closedInputs)) {
+const researchInputs: [string, Record<string, unknown>][] = [
+  ["analyze_disclosure_changes", {
+    shareholder_return: {
+      source: "Annual report", currency: "USD", opening_issued: 10, closing_issued: 10,
+      opening_treasury: 0, closing_treasury: 0, incentive_new: 0, incentive_treasury: 0,
+      issued: 0, repurchased: 0, cancelled: 0, dividends: 0, buyback_cash: 0,
+      common_income: 100, weighted_shares: 10, reported_eps: 10,
+    },
+    liquidity: {
+      source: "Note", currency: "USD", as_of: "2025-01-01", opening_cash: 10, delay_days: 2, financing_cut: 1,
+      flows: [{ date: "2025-01-02", receipts: 20, due: 22, financing: 0 }],
+    },
+  }],
+  ["attribute_portfolio_return", {
+    decision_review: {
+      symbol: "XYZ", entry_date: "2025-01-02", dca_interval: 1,
+      prices: ["2025-01-02", "2025-01-03"].map(date => ({ date, high: 5, low: 3, close: 4 })),
+    },
+    dividend_income: {
+      currency: "USD", start_month: "2025-01", months: 1, monthly_target: 1,
+      payments: [{ symbol: "XYZ", currency: "USD", shares: 1, per_share: 1, tax_rate: 0, fx: 1,
+        source: "IR", status: "announced", ex_date: "2025-01-02", payment_date: "2025-01-03" }],
+    },
+  }],
+];
+for (const [name, args] of [...Object.entries(closedInputs), ...researchInputs]) {
   for (const [host, registered] of Object.entries(hostTools)) {
     const schema = registered[name].parameters;
     if (host === "dsh") {

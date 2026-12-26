@@ -6,6 +6,10 @@ import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Context } from "@deepseek-ai/cordis";
 
+import { withJsonInput } from "../scripts/json-input.mjs";
+import { loadFundamentals } from "./fundamentals.js";
+import { hasComparableTrend } from "./web/types.js";
+
 export const DASHBOARD_BASE = "/stock-analysis";
 export type RunPy = (script: string, args: string[], timeoutMs?: number, signal?: AbortSignal) => Promise<string>;
 
@@ -21,6 +25,7 @@ const STATIC_FILES = new Map([
 ] as const);
 const MAX_WATCHLIST = 30;
 const MAX_PYTHON = 4;
+const INTERACTIVE = -1;
 const TICK_MS = 10_000;
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -292,14 +297,20 @@ interface Job {
 /** Small priority queue so a burst of trend/stat work never delays quotes. */
 function createPriorityLimiter(limit: number) {
   let active = 0;
+  let background = 0;
   let held = 0;
   const waiting: Array<{ priority: number; start: () => void; cancel: () => void }> = [];
   const next = () => {
     if (held > 0) return;
     while (active < limit && waiting.length) {
       waiting.sort((a, b) => a.priority - b.priority);
+      // Background refreshes leave one slot free for a new user request. When all
+      // workers are serving users, the first vacancy goes to any waiting refresh.
+      if (waiting[0].priority !== INTERACTIVE && background >= limit - 1) return;
+      const refresh = background === 0 && active === limit - 1
+        ? waiting.findIndex(job => job.priority !== INTERACTIVE) : -1;
       active++;
-      waiting.shift()!.start();
+      waiting.splice(Math.max(0, refresh), 1)[0].start();
     }
   };
   return {
@@ -315,7 +326,12 @@ function createPriorityLimiter(limit: number) {
           priority,
           start: () => {
             signal?.removeEventListener("abort", cancel);
-            fn().then(resolve, reject).finally(() => { active--; next(); });
+            if (priority !== INTERACTIVE) background++;
+            fn().then(resolve, reject).finally(() => {
+              if (priority !== INTERACTIVE) background--;
+              active--;
+              next();
+            });
           },
           cancel,
         };
@@ -709,6 +725,23 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
     return { region, code, quote, error: indices.error, loading: indices.loading, updatedAt: indices.updatedAt, trend: trend.value };
   }
 
+  function watchItem(symbol: string) {
+    const quote = slotView(`quote:${symbol}`);
+    const trend = slotView(`trend:${symbol}`);
+    const region = watchRegion(symbol);
+    const { trend: navTrend, ...quoteFields } = (quote.value ?? {}) as Record<string, unknown>;
+    const fundTrend = Array.isArray(navTrend) ? trendRows(navTrend) : null;
+    return {
+      symbol,
+      region,
+      quote: quote.value ? quoteFields : null,
+      quoteError: quote.error,
+      quoteLoading: quote.loading,
+      trend: region === "fund" ? fundTrend : trend.value,
+      trendError: region === "fund" ? null : trend.error,
+    };
+  }
+
   function snapshot(region: Region) {
     lastSeen = Date.now();
     viewedRegion = region;
@@ -717,22 +750,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
     void checkLatest();
     return {
       digest: options.digestFile ? readDigest(options.digestFile, symbols) : undefined,
-      watchlist: symbols.map(symbol => {
-        const quote = slotView(`quote:${symbol}`);
-        const trend = slotView(`trend:${symbol}`);
-        const region = watchRegion(symbol);
-        const { trend: navTrend, ...quoteFields } = (quote.value ?? {}) as Record<string, unknown>;
-        const fundTrend = Array.isArray(navTrend) ? trendRows(navTrend) : null;
-        return {
-          symbol,
-          region,
-          quote: quote.value ? quoteFields : null,
-          quoteError: quote.error,
-          quoteLoading: quote.loading,
-          trend: region === "fund" ? fundTrend : trend.value,
-          trendError: region === "fund" ? null : trend.error,
-        };
-      }),
+      watchlist: symbols.map(watchItem),
       ribbon: RIBBON.map(([item, code]) => indexRow(item, code)),
       phases: Object.fromEntries(REGIONS.map(item => {
         const phase = slotView(`phase:${item}`);
@@ -766,12 +784,27 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
   }
 
   const api: DashboardApi = async (rest, method, query, readBody, requestSignal) => {
-    const signal = requestSignal ? AbortSignal.any([abort.signal, requestSignal]) : abort.signal;
+    const signals = [abort.signal];
+    if (requestSignal) signals.push(requestSignal);
+    // The browser allows 15 s including queue time. Calendar subqueries share one budget.
+    const deadline = rest === "/api/comparison" || rest === "/api/fundamentals" ? AbortSignal.timeout(14_000) : undefined;
+    if (deadline) signals.push(deadline);
+    const signal = signals.length === 1 ? abort.signal : AbortSignal.any(signals);
     const reply = (status: number, value: unknown) => ({ status, value });
     try {
       if (rest === "/api/snapshot") {
         if (method !== "GET") return reply(405, { error: "Method not allowed" });
         return reply(200, snapshot(parseRegion(query.get("region"))));
+      }
+      if (rest === "/api/fundamentals") {
+        if (method !== "GET") return reply(405, { error: "Method not allowed" });
+        const symbol = normalizeSymbol(query.get("symbol"));
+        if (!cachedWatchlist().includes(symbol)) return reply(404, { error: "请先加入自选" });
+        const result = await loadFundamentals(symbol, query.get("view"), (script, args) =>
+          limiter.run(INTERACTIVE, () => runPy(script, args, 14_000, signal), signal));
+        // A calendar may still have useful partial results when one source times out.
+        if (result.status !== 200 || requestSignal?.aborted || abort.signal.aborted) signal.throwIfAborted();
+        return result;
       }
       if (rest === "/api/refresh") {
         if (method !== "POST") return reply(405, { error: "Method not allowed" });
@@ -795,12 +828,34 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         }
         return reply(405, { error: "Method not allowed" });
       }
+      if (rest === "/api/comparison") {
+        if (method !== "GET") return reply(405, { error: "Method not allowed" });
+        const symbols = query.getAll("symbol");
+        const watched = new Set(cachedWatchlist());
+        if (symbols.length < 2 || symbols.length > 6 || new Set(symbols).size !== symbols.length || symbols.some(s => !watched.has(s))) {
+          throw new HttpError(400, "请选择 2 至 6 只不同的自选标的");
+        }
+        const histories: Record<string, unknown> = {};
+        for (const symbol of symbols) {
+          const item = watchItem(symbol);
+          if (!hasComparableTrend(item)) {
+            throw new HttpError(409, `${symbol} 暂无可比走势`);
+          }
+          histories[symbol] = item.trend.slice(-30);
+        }
+        const raw = await limiter.run(INTERACTIVE, () => withJsonInput({ histories }, (path: string) =>
+          runPy("stateless_analysis.py", ["comparison", "--input", path], 10_000, signal)), signal);
+        signal.throwIfAborted();
+        const result = parseJson(raw);
+        if (!result || typeof result !== "object" || !("series" in result)) throw new HttpError(502, "走势对比暂不可用");
+        return reply(200, result);
+      }
       if (rest === "/api/search") {
         if (method !== "GET") return reply(405, { error: "Method not allowed" });
         const q = (query.get("q") ?? "").trim();
         if (!q) return reply(200, { query: "", results: [] });
         if (q.length > 64) throw new HttpError(400, "搜索关键词过长");
-        const raw = await limiter.run(0, () => runPy("name_resolver.py", ["resolve", q, "--top", "8"], 15_000, signal), signal);
+        const raw = await limiter.run(INTERACTIVE, () => runPy("name_resolver.py", ["resolve", q, "--top", "8"], 15_000, signal), signal);
         signal.throwIfAborted();
         const parsed = parseJson(raw);
         if (!Array.isArray(parsed)) {
@@ -819,6 +874,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
       }
       return reply(404, { error: "Not found" });
     } catch (error) {
+      if (deadline?.aborted) return reply(504, { error: "查询超时，请稍后重试" });
       if (signal.aborted) return reply(499, { error: "请求已取消" });
       if (error instanceof HttpError) return reply(error.status, { error: error.message });
       return reply(500, { error: "仪表盘服务暂时不可用" });
@@ -832,8 +888,11 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
       const rest = url.pathname.slice(DASHBOARD_BASE.length) || "/";
       if (rest.startsWith("/api/")) {
         assertApiAccess(req);
-        const { status, value } = await api(rest, req.method, url.searchParams, () => readBodyText(req));
-        return sendJson(res, status, value);
+        const client = rest === "/api/comparison" || rest === "/api/fundamentals" ? new AbortController() : undefined;
+        if (client) res.once("close", () => { if (!res.writableEnded) client.abort(); });
+        const { status, value } = await api(rest, req.method, url.searchParams, () => readBodyText(req), client?.signal);
+        if (!client?.signal.aborted) sendJson(res, status, value);
+        return;
       }
       if (req.method !== "GET" && req.method !== "HEAD") return sendJson(res, 404, { error: "Not found" });
 

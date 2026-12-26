@@ -29,6 +29,8 @@ description: 综合股票分析：联合技术、基本面、资金、消息和�
 
 当用户要求同行比较、组合风险/压力测试、目标权重调仓、仓位预算、DCF 估值（反推隐含营收增速加 `reverse=true`）或新旧分析比较时，MUST 读取[无状态研究工具](references/stateless-analysis.md)，分别使用 compare_stocks、analyze_portfolio_risk、plan_portfolio_rebalance、calculate_position_size、calculate_dcf_valuation、compare_analysis_snapshots。所有用户状态均由本次输入提供；调仓计划数量不等于成交，现金不足或整手差额必须读取 unfilled 说明。
 
+核对股东回报与稀释、偿债缺口用 `analyze_disclosure_changes`，复盘买卖决策、测算月度税后股息用 `attribute_portfolio_return`。先读[输入与口径](references/stateless-analysis.md#股本偿债交易与股息复盘)，核对原始证据与假设。
+
 组合收益归因、持仓穿透、盈利预期变化或财报预期差（`mode=surprise`）、交易容量、相似行情和因子有效性分别用 `attribute_portfolio_return`、`analyze_portfolio_lookthrough`、`analyze_earnings_revisions`、`estimate_strategy_capacity`、`find_similar_periods` 和 `evaluate_factor`。先查[输入和解释边界](references/stateless-analysis.md)。持续跟踪请让宿主调用 watchlist-digest、thesis-review、event-agenda 或 paper-trading。
 
 ## 意图路由表
@@ -158,7 +160,7 @@ python3 scripts/gather.py <symbol>
 - 大盘估值：`get_index_valuation(symbol="000300", years=5)`；中证近期 PE1 不冒充 PE-TTM、PB 或多年分位。
 - 信用风险偏好：`get_cds_index` 返回市场级 CDS 指数的窗口变化与分位，只作行业/大盘背景；不是个股 CDS，不能单独推出个股方向。按标的只取一个最贴近的指数和期限（如 `index="民企", tenor="1Y"`），不要无过滤拉全部：A 股民营企业用民企，央国企/高评级用高等级，科创板/硬科技用科创，长三角企业用长三角，新能源/环保用碳中和；美股投资级公司用 `source="global", index="CDX.NA.IG"`，高收益/高杠杆用 `CDX.NA.HY`（价格，下跌表示信用走弱），欧洲公司用 `ITRAXX EUROPE` 或 `CROSSOVER`。对应关系是代理，报告时说明。
 - ETF：`get_etf_details(symbol="510300", benchmark="sh000300")`。折溢价须看净值/行情日期；披露持仓不是完整实时申赎篮子，指数成分与基金持仓分别呈现。跟踪误差必须给出用户认可的基准。
-- 股息：`get_dividends` 区分历史、未来已公布除息日历和排行；history/calendar 支持 A/HK/US/JP/KR/TW，排行仍仅 A/HK。预案不计入已实现 TTM 股息。名义每股现金未重算送转股口径，遇送转股时不得据此精确比较持有收益。
+- 股息：`get_dividends` 区分历史、未来除息日历（upcoming 包含当日事件，只有数据源提供派息日时才保留除息后待派息记录。A 股当前只有除息日，须另查公告核实派息日）和排行；history/calendar 支持 A/HK/US/JP/KR/TW，排行仍仅 A/HK。预案不计入已实现 TTM 股息。名义每股现金未重算送转股口径，遇送转股时不得据此精确比较持有收益。
 - 两融：`get_margin_trading(include_ratio=true)` 的 `margin_buy_ratio_pct` 只使用同日成交额；null 表示不可计算。
 
 慢变数据存于 `~/.stock-analysis/cache`：财报、基本信息及新历史数据按天，板块映射按周；行情仍实时查询。输出中的报告期/数据日期决定能否用于判断，缓存命中不代表数据已更新。

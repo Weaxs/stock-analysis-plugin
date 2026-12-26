@@ -54,6 +54,12 @@ export interface WatchItem {
   trendError: string | null;
 }
 
+export function hasComparableTrend(item: { region: WatchRegion; trend: unknown; trendError: unknown; quoteError: unknown }):
+  item is typeof item & { trend: TrendRow[] } {
+  return !item.trendError && !(item.region === "fund" && item.quoteError)
+    && Array.isArray(item.trend) && item.trend.length >= 2;
+}
+
 export interface IndexRow {
   region: Region;
   code: string;

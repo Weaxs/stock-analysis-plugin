@@ -971,6 +971,15 @@ def dividends(args):
     today = market_now(market).date()
     no_cache = bool(getattr(args, "no_cache", False))
 
+    def calendar_dates(events):
+        # Keep the original future ex-date list for signal tracking. The dashboard also
+        # needs today's events and payments outstanding after the stock goes ex-dividend.
+        day = today.isoformat()
+        return {
+            "calendar": [r for r in events if (r.get("ex_date") or "") > day],
+            "upcoming": [r for r in events if max(r.get("ex_date") or "", r.get("payment_date") or "") >= day],
+        }
+
     def load_dataset(key, fetch):
         if no_cache:
             return records(fetch())
@@ -1016,7 +1025,7 @@ def dividends(args):
                 "market": market,
                 "source": "eastmoney",
                 "as_of": today.isoformat(),
-                "calendar": [r for r in events if r.get("ex_date") and r["ex_date"] > today.isoformat()],
+                **calendar_dates(events),
             }
         quote = run_tool("stock_data.py", ["quote", symbol]) or {}
         price = number(quote.get("price"))
@@ -1065,7 +1074,7 @@ def dividends(args):
                     "payment_date": iso(upcoming.get("Dividend Date")),
                 }
             ]
-            if not calendar[0]["ex_date"]:
+            if args.mode != "calendar" and not calendar[0]["ex_date"]:
                 calendar = []
         if args.mode == "calendar":
             if sources.get("warnings"):
@@ -1075,7 +1084,7 @@ def dividends(args):
                 "market": market,
                 "source": "eastmoney" if market == "HK" else "yfinance",
                 "as_of": today.isoformat(),
-                "calendar": [r for r in calendar if r.get("ex_date") and r["ex_date"] > today.isoformat()],
+                **calendar_dates(calendar),
             }
 
         def _series_to_rows(series, value_col):

@@ -2828,3 +2828,317 @@ def test_reverse_dcf_keeps_price_verified_double_root():
     # Below the local minimum only the simple root remains.
     code, result = invoke("dcf", dict(p, current_price=100.029))
     assert code == 0 and result["reverse_dcf"]["status"] == "unique"
+
+
+def test_comparison_common_dates_and_rebased_closes():
+    def history(values):
+        return [{"date": f"2026-06-{i:02}", "close": value} for i, value in enumerate(values, 1) if value]
+
+    payload = {
+        "histories": {
+            "A": history([20, 10, 99, 11, 10, 12]),
+            "B": history([None, 100, None, 110, 100, 120, 150]),
+            "C": history([4, 4, 4, 4, 4, 4]),
+        }
+    }
+    status, result = invoke("comparison", payload)
+    assert status == 0, result
+    assert result["dates"] == ["2026-06-02", "2026-06-04", "2026-06-05", "2026-06-06"]
+    assert result["series"]["A"] == pytest.approx([100, 110, 100, 120])
+    assert result["series"]["B"] == pytest.approx([100, 110, 100, 120])
+    assert result["series"]["C"] == [100] * 4
+    assert result["correlations"][0] == {"symbols": ["A", "B"], "correlation": pytest.approx(1), "samples": 3}
+    assert result["correlations"][1] == {"symbols": ["A", "C"], "correlation": None, "samples": 3}
+    # The price levels rise together, but the returns move in opposite directions.
+    payload["histories"] = {"A": history([100, 110, 132, 145.2]), "B": history([100, 120, 132, 158.4])}
+    status, result = invoke("comparison", payload)
+    assert status == 0
+    assert result["correlations"][0]["correlation"] == pytest.approx(-1)
+    payload["histories"]["C"] = history([None, 4, None, 2])
+    status, result = invoke("comparison", payload)
+    assert status == 0
+    assert result["correlations"][0] == {"symbols": ["A", "B"], "correlation": None, "samples": 1}
+    payload["histories"]["C"] = history([None, None, None, None, 4, None, 2])
+    status, result = invoke("comparison", payload)
+    assert status == 0 and result == {"dates": [], "series": {}, "correlations": []}
+    payload["histories"]["C"][0]["close"] = 0
+    status, result = invoke("comparison", payload)
+    assert status and result["error"]
+
+
+def test_equity_bridge_separates_cancellation_from_buybacks(stateless_fixtures):
+    equity = dict(
+        currency="USD",
+        source="FY25 note 8",
+        opening_issued=100,
+        opening_treasury=2,
+        closing_issued=101,
+        closing_treasury=4,
+        repurchased=6,
+        cancelled=4,
+        incentive_new=2,
+        incentive_treasury=0,
+        issued=3,
+        dividends=40,
+        buyback_cash=60,
+        common_income=196,
+        weighted_shares=98,
+        diluted_eps=1.9,
+        reported_eps=2,
+    )
+    code, result = invoke("disclosure", {"shareholder_return": equity})
+    assert code == 0
+    check_extension(stateless_fixtures, "analyze_disclosure_changes", "shareholder_return", equity, result)
+    bridge = result["shareholder_return"]
+    assert bridge["outstanding_change"] == -1
+    assert bridge["unexplained_issued"] == bridge["unexplained_treasury"] == 0
+    assert bridge["cash_returned"] == 100
+    assert bridge["calculated_eps"] == 2
+    assert bridge["eps_dilution"] == pytest.approx(0.05)
+    equity.update(incentive_treasury=1, closing_treasury=3)
+    code, result = invoke("disclosure", {"shareholder_return": equity})
+    assert code == 0 and result["shareholder_return"]["unexplained_treasury"] == 0
+    equity["issued"] = None
+    code, result = invoke("disclosure", {"shareholder_return": equity})
+    assert code and result["error"]
+
+
+def test_liquidity_distinguishes_receipts_and_funding_stress(stateless_fixtures):
+    schedule = dict(
+        as_of="2025-01-01",
+        currency="CNY",
+        opening_cash=20,
+        source="note 9",
+        flows=[
+            dict(date="2025-01-10", receipts=90, due=0, financing=0),
+            dict(date="2025-01-15", receipts=0, due=100, financing=30),
+        ],
+        delay_days=20,
+        financing_cut=1,
+    )
+    code, result = invoke("disclosure", {"liquidity": schedule})
+    assert code == 0
+    check_extension(stateless_fixtures, "analyze_disclosure_changes", "liquidity", schedule, result)
+    scenarios = result["liquidity"]["scenarios"]
+    assert scenarios["base"]["max_gap"] == 0
+    assert scenarios["receipts_delayed"]["max_gap"] == 50
+    assert scenarios["combined"]["max_gap"] == 80
+    assert scenarios["combined"]["first_gap"] == "2025-01-15"
+    assert scenarios["combined"]["schedule"][-1]["closing"] == 10
+    schedule["flows"][0]["receipts"] = None
+    code, result = invoke("disclosure", {"liquidity": schedule})
+    assert code and result["error"]
+
+
+def test_dividend_income_uses_payment_month_and_separates_estimates(stateless_fixtures):
+    event = dict(
+        symbol="ABC",
+        currency="USD",
+        shares=100,
+        per_share=1,
+        tax_rate=0.1,
+        fx=7,
+        status="announced",
+        payment_date="2026-01-30",
+        ex_date="2026-01-10",
+        reinvest_price=10,
+        source="IR",
+    )
+    income = dict(
+        currency="CNY",
+        start_month="2026-01",
+        months=3,
+        monthly_target=700,
+        payments=[event, dict(event, status="estimated", ex_date="2026-03-01", payment_date="2026-03-10")],
+    )
+    code, result = invoke("attribution", {"dividend_income": income})
+    assert code == 0
+    check_extension(stateless_fixtures, "attribute_portfolio_return", "dividend_income", income, result)
+    jan, feb, mar = result["dividend_income"]["months"]
+    assert jan["announced_net"] == 630 and jan["estimated_net"] == 0
+    assert jan["cash_available"] == 0 and jan["target_gap"] == 700
+    assert feb["net"] == 0 and feb["target_gap"] == 700
+    assert mar["estimated_net"] == pytest.approx(686.7)
+    assert mar["announced_net"] == 0
+    income["payments"].append(dict(event, status="estimated"))
+    code, result = invoke("attribution", {"dividend_income": income})
+    assert code and result["error"]
+
+
+def check_extension(fixtures, tool, key, payload, expected):
+    from hermes import tools
+
+    handler = getattr(tools, tool)
+    baseline = fixtures[tool]["args"]
+    original = json.loads(handler(baseline))
+    assert "error" not in original and key not in original
+    assert json.loads(handler({**baseline, key: payload})) == {**original, **expected}
+
+
+def test_exact_cash_does_not_create_a_false_shortfall():
+    data = dict(
+        as_of="2025-01-01",
+        source="note",
+        currency="USD",
+        opening_cash=0.3,
+        delay_days=0,
+        financing_cut=0,
+        flows=[
+            dict(date="2025-01-02", due=0.1, financing=0, receipts=0),
+            dict(date="2025-01-03", due=0.2, financing=0, receipts=0),
+        ],
+    )
+    code, result = invoke("disclosure", {"liquidity": data})
+    assert code == 0
+    assert result["liquidity"]["scenarios"]["base"]["first_gap"] is None
+
+
+def test_dividend_alias_cannot_duplicate_one_distribution():
+    payment = dict(
+        symbol="700.HK",
+        currency="HKD",
+        shares=10,
+        fx=1,
+        tax_rate=0,
+        status="announced",
+        payment_date="2026-05-13",
+        ex_date="2026-05-01",
+        per_share=2,
+        source="annual report",
+    )
+    income = dict(
+        currency="HKD",
+        monthly_target=10,
+        months=1,
+        start_month="2026-05",
+        payments=[payment, dict(payment, symbol="00700.HK")],
+    )
+    code, result = invoke("attribution", {"dividend_income": income})
+    assert code and result["error"]
+
+
+def test_reinvestment_assumptions_cannot_increase_announced_dividends():
+    first = dict(
+        symbol="ABC",
+        currency="USD",
+        shares=100,
+        per_share=1,
+        tax_rate=0,
+        fx=1,
+        status="announced",
+        ex_date="2026-01-05",
+        payment_date="2026-01-15",
+        source="IR",
+    )
+    second = dict(first, ex_date="2026-02-05", payment_date="2026-02-15")
+    data = dict(
+        currency="USD",
+        monthly_target=120,
+        start_month="2026-01",
+        months=2,
+        payments=[dict(first, reinvest_price=10), second],
+    )
+    code, result = invoke("attribution", {"dividend_income": data})
+    assert code == 0
+    month = result["dividend_income"]["months"][1]
+    assert month["announced_net"] == 100
+    assert month["estimated_net"] == 10
+    assert month["cash_available"] == 110 and month["target_gap"] == 10
+    assert month["payments"][0]["estimated_net"] == 10
+
+
+def test_dividend_cash_target_is_not_a_rounding_residue():
+    event = dict(
+        symbol="A",
+        currency="usd",
+        shares=1,
+        per_share=0.7,
+        tax_rate=0.1,
+        fx=1,
+        status="announced",
+        ex_date="2026-01-05",
+        payment_date="2026-01-15",
+        source="IR",
+    )
+    data = dict(currency="USD", monthly_target=0.63, start_month="2026-01", months=1, payments=[event])
+    event["fx"] = 7
+    code, result = invoke("attribution", {"dividend_income": data})
+    assert code and result["error"]
+    event.update(fx=1, per_share=0.30, shares=3, tax_rate=0)
+    data["monthly_target"] = 0.90
+    code, result = invoke("attribution", {"dividend_income": data})
+    assert code == 0
+    assert result["dividend_income"]["months"][0]["target_gap"] == 0
+
+
+def test_comparison_constant_growth_has_no_correlation():
+    def history(values):
+        return [{"date": f"2026-01-0{i}", "close": v} for i, v in enumerate(values, 1)]
+
+    code, result = invoke(
+        "comparison", {"histories": {"A": history([100, 110, 121, 133.1]), "B": history([100, 110, 121, 100])}}
+    )
+    assert code == 0
+    assert result["correlations"] == [{"symbols": ["A", "B"], "samples": 3, "correlation": None}]
+
+
+def test_empty_dividend_window_reports_every_month_and_full_gap():
+    payload = dict(currency="USD", monthly_target=25, start_month="2025-12", months=2, payments=[])
+    code, result = invoke("attribution", {"dividend_income": payload})
+    assert code == 0
+    months = result["dividend_income"]["months"]
+    assert [(m["month"], m["net"], m["target_gap"]) for m in months] == [("2025-12", 0, 25), ("2026-01", 0, 25)]
+    del payload["payments"]
+    code, result = invoke("attribution", {"dividend_income": payload})
+    assert code and result["error"]
+
+
+def test_dividend_window_filters_by_payment_date_before_reinvestment():
+    event = dict(
+        symbol="ABC",
+        currency="USD",
+        shares=10,
+        per_share=1,
+        tax_rate=0,
+        fx=1,
+        status="announced",
+        ex_date="2026-01-31",
+        payment_date="2026-02-01",
+        source="IR",
+    )
+    payments = [
+        dict(event, ex_date="2026-01-01", payment_date="2026-01-15", reinvest_price=1),
+        event,
+        dict(event, ex_date="2026-02-20", payment_date="2026-03-01"),
+    ]
+    data = dict(currency="USD", monthly_target=20, start_month="2026-02", months=1, payments=payments)
+    code, result = invoke("attribution", {"dividend_income": data})
+    assert code == 0
+    income = result["dividend_income"]
+    assert income["excluded_payments"] == 2
+    assert income["months"][0]["net"] == 10
+    assert income["months"][0]["target_gap"] == 10
+
+
+def test_prior_ex_date_uses_entitled_shares_separately_from_opening_shares():
+    prior = dict(
+        symbol="ABC",
+        currency="USD",
+        shares=100,
+        per_share=1,
+        tax_rate=0,
+        fx=1,
+        status="announced",
+        ex_date="2025-12-20",
+        payment_date="2026-01-05",
+        source="IR",
+        reinvest_price=10,
+    )
+    later = dict(prior, shares=110, ex_date="2026-01-10", payment_date="2026-02-05")
+    del later["reinvest_price"]
+    data = dict(currency="USD", monthly_target=110, start_month="2026-01", months=2, payments=[prior, later])
+    code, result = invoke("attribution", {"dividend_income": data})
+    assert code == 0
+    jan, feb = result["dividend_income"]["months"]
+    assert jan["announced_net"] == 100
+    assert feb["announced_net"] == 110 and feb["estimated_net"] == 10

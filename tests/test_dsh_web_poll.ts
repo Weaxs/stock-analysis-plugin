@@ -137,6 +137,13 @@ async function fetch(path: string, options: { method?: string; body?: string } =
     writeCalls.push(JSON.parse(options.body ?? "{}"));
     return { ok: true, status: 200, json: async () => ({ symbols: ["AAPL"] }) };
   }
+  if (path === "./api/comparison?symbol=018147&symbol=AAPL") {
+    return { ok: true, status: 200, json: async () => ({
+      dates: ["2026-11-13", "2026-11-16", "2026-11-17", "2026-11-18"],
+      series: { "018147": [100, 102, 101, 105], AAPL: [100, 102, 101, 105] },
+      correlations: [{ symbols: ["018147", "AAPL"], correlation: 1, samples: 3 }],
+    }) };
+  }
   if (path.startsWith("./api/search")) {
     searchCalls.push(path);
     const body = { query: path, results: [{ symbol: "600519", name: "贵州茅台", region: "cn", score: 1 }] };
@@ -537,6 +544,18 @@ for (const key of ["trend", "trend", "order"]) {
   const sorted = JSON.stringify(byId("rows").children);
   assert(sorted.includes("018147") && sorted.indexOf("018147") < sorted.indexOf("AAPL"), "failed trend sorts after valid data");
 }
+clickRow("button[data-select]", { select: "TIAA001001" });
+assert.match(JSON.stringify(byId("watch-compare").children), /AAPL 暂无可比走势/);
+const history = [100, 102, 101, 105].map((close, i) => ({ close, date: "2026-11-" + [13, 16, 17, 18][i] }));
+fundAndAdvisor[0].trend = history;
+Object.assign(apple, { trend: history, trendError: null });
+await refresh();
+const charts = JSON.stringify(byId("watch-compare").children);
+assert.match(charts, /首日 = 100/);
+assert.match(charts, /105.00/);
+assert.match(charts, /3 个收益区间/);
+assert.match(charts, /高相关.*018147.*AAPL/);
+assert.match(charts, /样本较少/);
 fundAndAdvisor[0].trend = origTrend;
 fundAndAdvisor.pop();
 
