@@ -599,11 +599,14 @@ def _collect_pit_rows(gaap: dict, annual: bool, as_of: str | None = None) -> dic
 
     for end, metrics in balances.items():
         is_annual = visible_flow(end, True)
-        # Factor snapshots can use a first annual balance even if the only
-        # flow in that filing covers Q4. Dated reports retain the flow horizon.
-        if not is_annual and (as_of is None or not visible_flow(end, False)):
-            # Balance-only periods follow their first disclosure, never a later comparison.
-            first = min((row for filings in metrics.values() for _, row in filings.values()), key=lambda r: r["filed"])
+        balance_rows = (row for filings in metrics.values() for _, row in filings.values())
+        if as_of is None:
+            # An annual filing can establish eligibility even after a quarterly balance.
+            # pit_factor_records dates the snapshot to the first such filing.
+            is_annual = is_annual or any(row["form"] in PIT_ALLOWED_FORMS_ANNUAL for row in balance_rows)
+        elif not is_annual and not visible_flow(end, False):
+            # Dated balance-only reports retain their original classification.
+            first = min(balance_rows, key=lambda r: r["filed"])
             is_annual = first["form"] in PIT_ALLOWED_FORMS_ANNUAL
         if is_annual or not annual:
             by_period.setdefault((end, is_annual), {}).update(metrics)

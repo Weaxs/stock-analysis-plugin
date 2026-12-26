@@ -153,3 +153,21 @@ def test_q4_only_10k_does_not_backfill_late_annual_flows(monkeypatch):
     assert sec_edgar.pit_factor_records("ABC") == original
     assert original == [{"filed_date": "2023-02-01", "period_end": "2022-12-31", "metrics": {"debt_to_equity": 0.5}}]
     assert sec_edgar.pit_financials("ABC", "2023-03-01", annual=True)["periods"][0]["gross_profit"] == 30
+
+
+def test_annual_repeat_of_quarterly_balances_is_stable_before_later_flow(monkeypatch):
+    quarter = dict(end="2022-12-31", filed="2023-01-05", form="10-Q", fp="Q3", val=10)
+    annual = dict(quarter, filed="2023-02-01", form="10-K", fp="FY")
+    facts = dict(Liabilities=[quarter], StockholdersEquity=[dict(quarter, val=20)])
+    _facts(monkeypatch, **facts)
+    assert sec_edgar.pit_factor_records("ABC") == []
+
+    facts["Liabilities"].append(annual)
+    facts["StockholdersEquity"].append(dict(annual, val=20))
+    _facts(monkeypatch, **facts)
+    before = sec_edgar.pit_factor_records("ABC")
+
+    flow = dict(annual, start="2022-01-01", filed="2023-03-01", form="10-K/A", val=100)
+    _facts(monkeypatch, **facts, Revenues=[flow])
+    assert sec_edgar.pit_factor_records("ABC") == before
+    assert before == [{"filed_date": "2023-02-01", "period_end": "2022-12-31", "metrics": {"debt_to_equity": 0.5}}]
