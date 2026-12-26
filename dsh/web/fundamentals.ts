@@ -129,12 +129,17 @@ function noticeChart(body: HTMLElement, data: Details) {
         row.append(link);
       } else row.append(el("strong", "", item.title));
       row.append(note((item.time?.replace("T", " ") || item.date + " · 时刻未知") +
-        (item.barDate ? "  →  " + item.barDate : " · 未匹配图内交易日")));
+        (item.barDate ? "  →  " + item.barDate : item.sessionDate ? " · " + item.sessionDate + " 无对应日 K" : " · 未匹配图内交易日")));
       list.append(row);
     }
     if (!list.childElementCount) list.append(note("查询范围内未返回公告"));
   }
   all.onclick = () => show();
+  show();
+  if (!bars.length) {
+    body.append(note((data.source || "公告") + " · 日 K 不可用"), range, list);
+    return;
+  }
   const low = Math.min(...bars.map(b => b.low));
   const high = Math.max(...bars.map(b => b.high));
   const y = (price: number) => high === low ? 80 : 146 - 131 * (price - low) / (high - low);
@@ -169,7 +174,6 @@ function noticeChart(body: HTMLElement, data: Details) {
     };
     plot.append(marker);
   });
-  show();
   body.append(note([data.priceSource, data.adjusted || "复权未知", data.source].filter(Boolean).join(" · ")), plot,
     note("点击圆点筛选，点击标题打开原文。按常规收盘时间对齐，盘后顺延。图内仅有日期的公告按当日或之后首根日 K 标注。图外公告仅列在「全部公告」。"), range, list);
 }

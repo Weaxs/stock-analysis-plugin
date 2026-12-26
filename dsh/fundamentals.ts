@@ -34,7 +34,7 @@ export interface AnnualRow {
 }
 
 export interface Candle { date: string; open: number; high: number; low: number; close: number }
-export interface Notice { date: string; title: string; time?: string; barDate: string | null; url: string | null }
+export interface Notice { date: string; title: string; time?: string; sessionDate?: string; barDate: string | null; url: string | null }
 
 interface ProviderData {
   sectors?: Array<{ name: string; board_type: string; source: string }>;
@@ -111,14 +111,16 @@ export async function loadFundamentals(code: string, view: string | null, run: R
       callTool("get_kline", { symbol, count: 60 }, run).then(JSON.parse).catch(() => null),
       read("get_announcements", { top: 200 }, "公告"),
     ]);
-    if (!Array.isArray(raw) || !raw.length || !data?.announcements) {
-      return { status: 502, value: { error: warnings.join(" · ") || "日 K 或公告数据不可用" } };
+    if (!Array.isArray(data?.announcements)) {
+      return { status: 502, value: { error: warnings.join(" · ") || "公告数据不可用" } };
     }
-    const bars: Candle[] = raw.map(({ date, open, high, low, close }) => ({ date, open, high, low, close }))
-      .sort((a, b) => String(a.date).localeCompare(String(b.date)));
-    if (bars.some((b, i) => !/^\d{4}-\d{2}-\d{2}$/.test(b.date) || b.date === bars[i-1]?.date ||
+    const bars: Candle[] = Array.isArray(raw) && raw.every(row => row && typeof row === "object")
+      ? raw.map(({ date, open, high, low, close }) => ({ date, open, high, low, close }))
+        .sort((a, b) => String(a.date).localeCompare(String(b.date))) : [];
+    if (!bars.length || bars.some((b, i) => !/^\d{4}-\d{2}-\d{2}$/.test(b.date) || b.date === bars[i-1]?.date ||
       ![b.open,b.high,b.low,b.close].every(Number.isFinite) || b.low > Math.min(b.open,b.close) || b.high < Math.max(b.open,b.close))) {
-      return { status: 502, value: { error: "日 K 数据不完整" } };
+      bars.length = 0;
+      warnings.push("日 K 不可用或数据不完整，仅显示公告列表");
     }
     if (data.truncated) warnings.push("公告列表已截断，部分事件可能未显示");
     if (data.announcements.some(row => (row.published_at || row.acceptance_datetime) && !row.session_date)) {
@@ -126,15 +128,17 @@ export async function loadFundamentals(code: string, view: string | null, run: R
     }
     const notices = data.announcements.map(row => {
       const time = row.published_at || row.acceptance_datetime;
-      const day = time ? row.session_date : row.date;
+      // A verified session must match exactly, even when the price feed skips a day.
+      const bar = row.session_date ? bars.find(b => b.date === row.session_date)
+        : !time && bars.length && row.date >= bars[0].date ? bars.find(b => b.date >= row.date) : undefined;
       const url = row.pdf_url || row.document_url || row.filing_url || "";
       return {
         date: row.date, title: row.title, time,
-        barDate: !day || day < bars[0].date ? null : bars.find(b => b.date >= day)?.date ?? null,
+        sessionDate: row.session_date, barDate: bar?.date ?? null,
         url: /^https:\/\/(?:www\.sec\.gov|static\.cninfo\.com\.cn|www1\.hkexnews\.hk)\//i.test(url) ? url : null,
       };
     });
-    return { status: 200, value: { warnings, bars, notices, source: data.source, priceSource: raw[0].source, adjusted: raw[0].adjusted } };
+    return { status: 200, value: { warnings, bars, notices, source: data.source, priceSource: bars.length ? raw[0].source : undefined, adjusted: bars.length ? raw[0].adjusted : undefined } };
   }
 
   if (view === "financials") {

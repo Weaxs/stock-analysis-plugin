@@ -7,11 +7,12 @@ import { createDashboardHandler, writeWatchlist } from "../dsh/dashboard.js";
 const home = mkdtempSync(join(tmpdir(), "dashboard-fundamentals-"));
 const watchlistFile = join(home, "watchlist.json");
 writeWatchlist(watchlistFile, ["AAPL", "sh600519", "sh000001", "005930.KS"]);
+let klineOverride: string | undefined;
 let mixedCurrencies = false;
 const handler = createDashboardHandler({
   watchlistFile, webDir: "dsh/web",
   async runPy(script, args) {
-    if (args[0] === "kline") return JSON.stringify(["2026-03-20","2026-03-23"].map(date =>
+    if (args[0] === "kline") return klineOverride ?? JSON.stringify(["2026-03-20","2026-03-23"].map(date =>
       ({date,open:10,high:11,low:9,close:10,adjusted:"none",source:"fixture"})));
     if (args[0] === "announcements") return JSON.stringify({source:"sec_edgar", truncated:true, announcements:[
       {date:"2026-03-20", title:"After hours", acceptance_datetime:"2026-03-20T20:15:00Z", session_date:"2026-03-23", document_url:"https://www.sec.gov/Archives/test.htm"},
@@ -84,6 +85,21 @@ try {
   assert.equal(notices[1].url,null);
   assert.match(warnings.join(" "),/截断/);
   assert.match(warnings.join(" "),/交易日历/);
+  klineOverride = JSON.stringify([bars[0], { ...bars[1], date:"2026-03-25" }]);
+  const gap = (await request("AAPL","notices")).value as any;
+  assert.equal(gap.notices[0].barDate, null, "a known session must not move to the next candle");
+  assert.equal(gap.notices[0].sessionDate, "2026-03-23");
+  assert.equal(gap.notices[1].barDate, "2026-03-25", "date-only fallback can use the next candle");
+  for (klineOverride of ["[]", "[null]", '[{"date":"2026-03-20"}]', '{"error":"private"}', "bad JSON"]) {
+    const partial = await request("AAPL","notices");
+    assert.equal(partial.status, 200);
+    const value = partial.value as any;
+    assert.deepEqual(value.bars, []);
+    assert.equal(value.notices[0].url, notices[0].url);
+    assert(value.notices.every((n: any) => n.barDate === null));
+    assert.match(value.warnings.join(" "), /日 K/);
+    assert.doesNotMatch(JSON.stringify(value), /private/);
+  }
   const calendar = await request("AAPL", "calendar");
   assert.equal(calendar.status, 200);
   assert.deepEqual((calendar.value as { events: {date:string}[] }).events.map(e => e.date), ["2027-02-14", "2027-02-15", "2027-02-20", "2027-03-01"]);
