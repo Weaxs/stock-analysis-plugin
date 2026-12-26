@@ -1054,7 +1054,82 @@ def metric_map(company):
     return result
 
 
+def listing_premium(data):
+    from bisect import bisect_right
+    from datetime import datetime, timedelta, timezone
+    from statistics import median
+
+    def series(name, field):
+        values = {}
+        for row in rows(data[name], name, maximum=5000):
+            raw = text(row["at"], "at")
+            at = datetime.fromisoformat(raw.removesuffix("Z") + ("+00:00" if raw.endswith("Z") else ""))
+            if at.tzinfo is None or "T" not in raw:
+                raise ValueError("timestamp needs an explicit offset")
+            at = at.astimezone(timezone.utc)
+            if at in values:
+                raise ValueError("duplicate timestamp")
+            values[at] = positive(row[field], field)
+            if name == "prices":
+                values[at] = (values[at], positive(row["ratio"], "ratio"))
+        return values
+
+    meta = {key: text(data[key], key) for key in ("symbol", "reference", "currency", "reference_currency", "source")}
+    if meta["symbol"].upper() == meta["reference"].upper():
+        raise ValueError("distinct listings required")
+    age = timedelta(hours=number(data["max_age_hours"], "max_age_hours", 0, 168))
+    prices = series("prices", "price")
+    refs = series("reference_prices", "price")
+    fx = series("fx", "rate")
+    if meta["currency"].upper() == meta["reference_currency"].upper() and any(rate != 1 for rate in fx.values()):
+        raise ValueError("same currency requires unit FX")
+    ref_times, fx_times = sorted(refs), sorted(fx)
+    history, excluded = [], []
+    for at, (price, ratio) in sorted(prices.items()):
+        i, j = bisect_right(ref_times, at) - 1, bisect_right(fx_times, at) - 1
+        if i < 0 or j < 0 or at - ref_times[i] > age or at - fx_times[j] > age:
+            excluded.append(at.isoformat())
+            continue
+        ref, rate = refs[ref_times[i]], fx[fx_times[j]]
+        # Round only the final ratio so equal premiums remain tied in the distribution.
+        converted = fraction_value(ref) * fraction_value(rate) * fraction_value(ratio)
+        fair = positive(float(converted), "converted")
+        history.append(
+            dict(
+                at=at.isoformat(),
+                price=price,
+                ratio=ratio,
+                reference_at=ref_times[i].isoformat(),
+                reference_price=ref,
+                fx_at=fx_times[j].isoformat(),
+                fx=rate,
+                converted=fair,
+                premium=number(float(fraction_value(price) / converted - 1), "premium"),
+            )
+        )
+    samples = [row["premium"] for row in history]
+    current = samples[-1] if history and history[-1]["at"] == max(prices).isoformat() else None
+    return {
+        **meta,
+        "history": history,
+        "excluded": excluded,
+        "max_age_hours": data["max_age_hours"],
+        "current": current,
+        "samples": len(samples),
+        "median": float(median([fraction_value(x) for x in samples])) if samples else None,
+        "minimum": min(samples, default=None),
+        "maximum": max(samples, default=None),
+        "percentile": 100 * sum(x <= current for x in samples) / len(samples) if current is not None else None,
+        "basis": "Raw listing price / (reference price x FX x shares per listing unit) - 1. UTC. Missing or stale inputs excluded. Percentile includes ties.",
+    }
+
+
 def peers(p):
+    extra = {}
+    if "listing_premium" in p:
+        extra["listing_premium"] = listing_premium(p["listing_premium"])
+        if len(p) == 1:
+            return extra
     companies = {}
     for row in rows(p["companies"], "companies", 2, 30):
         symbol = text(row["symbol"], "symbol")
@@ -1079,6 +1154,7 @@ def peers(p):
             "warning": None if comparable else "Need two values with identical unit, basis and period",
         }
     return {
+        **extra,
         "metrics": metrics,
         "warnings": [
             "Ascending order is not an investment ranking. Currency amounts require explicit currency in unit; no automatic currency or accounting conversion."
@@ -1101,8 +1177,48 @@ def financial_quality(before, after, industry=None):
     return out
 
 
+def supply_chain(data):
+    revenue = positive(data["revenue"], "revenue")
+    cost = positive(data["cost"], "cost")
+    links = []
+    for row in rows(data["links"], "links"):
+        direction = row["direction"]
+        if direction not in ("upstream", "downstream"):
+            raise ValueError("invalid relationship")
+        upstream = direction == "upstream"
+        basis = cost if upstream else revenue
+        amount = number(row["amount"], "amount", 0, basis)
+        link = {key: text(row[key], key) for key in ("party", "source", "evidence")}
+        link.update(
+            direction=direction, amount=amount, exposure=amount / basis, basis="cost" if upstream else "revenue"
+        )
+        if "shock" in row or "pass_through" in row:
+            if not upstream:
+                raise ValueError("cost shocks require an upstream link")
+            shock = number(row["shock"], "shock", -1)
+            rate = number(row["pass_through"], "pass_through", 0, 1)
+            delta = number(amount * shock, "cost_change")
+            link.update(
+                shock=shock,
+                pass_through=rate,
+                cost_change=delta,
+                price_recovery=delta * rate,
+                gross_profit_change=delta * rate - delta,
+            )
+        links.append(link)
+    return {
+        **{key: text(data[key], key) for key in ("symbol", "period", "currency")},
+        "revenue": revenue,
+        "cost": cost,
+        "links": links,
+        "basis": "Independent scenarios at fixed volume. Links may overlap. Evidence supplied by caller.",
+    }
+
+
 def disclosure(p):
     extra = {}
+    if "supply_chain" in p:
+        extra["supply_chain"] = supply_chain(p["supply_chain"])
     if "shareholder_return" in p:
         from _research_cashflows import shareholder_return
 

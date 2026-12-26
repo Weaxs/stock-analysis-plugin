@@ -241,7 +241,7 @@
   },
   {
     "name": "get_announcements",
-    "description": "查询A股巨潮公告、港股HKEXnews公告与美股SEC EDGAR申报标题、日期、类型和原文链接；按日期范围/类别筛选，默认近90天，top=1..500。A/HK返回PDF链接，美股返回document_url/filing_url并需SEC_USER_AGENT；正文用extract_article提取，truncated提示截断。美股category=all含8-K/6-K/DEF14A，不支持forecast/express/interim/dividend。港股支持all/forecast/annual/interim/quarterly/issuance/dividend，类别按HKEX标题与类型识别，筛选类别时total为已读取页内匹配数（total_basis标明）。",
+    "description": "查询A股巨潮公告、港股HKEXnews公告与美股SEC EDGAR申报标题、日期、类型和原文链接；按日期范围/类别筛选，默认近90天，top=1..500。A/HK返回PDF链接，美股返回document_url/filing_url并需SEC_USER_AGENT；有时刻时 published_at 或 acceptance_datetime 标明披露或接收时间，session_date 标明对应交易日。正文用extract_article提取，truncated提示截断。美股category=all含8-K/6-K/DEF14A，不支持forecast/express/interim/dividend。港股支持all/forecast/annual/interim/quarterly/issuance/dividend，类别按HKEX标题与类型识别，筛选类别时total为已读取页内匹配数（total_basis标明）。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -2029,7 +2029,7 @@
   },
   {
     "name": "compare_stocks",
-    "description": "无状态同行指标比较：先用现有财务/行情工具取数，再传companies；仅相同unit/basis/period可排序，缺失不填零，不生成买卖综合分。",
+    "description": "无状态同行指标比较：先用现有财务/行情工具取数，再传companies；仅相同unit/basis/period可排序，缺失不填零，不生成买卖综合分。 可独立传 listing_premium 计算 A/H 或 ADR 历史溢价和分位。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -2098,17 +2098,114 @@
             "additionalProperties": false
           },
           "description": "2..30家公司，调用方确认可比性"
+        },
+        "listing_premium": {
+          "type": "object",
+          "description": "同一公司 A/H 或 ADR 两地未复权价格。source 列明行情、换股及汇率依据。时间 at 用含时区 ISO 8601，按主报价回看不超过 max_age_hours（0..168）小时。",
+          "properties": {
+            "symbol": {
+              "type": "string"
+            },
+            "reference": {
+              "type": "string"
+            },
+            "currency": {
+              "type": "string"
+            },
+            "reference_currency": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            },
+            "max_age_hours": {
+              "type": "number"
+            },
+            "prices": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "description": "主报价及当时每单位代表的参考股数。",
+                "properties": {
+                  "at": {
+                    "type": "string"
+                  },
+                  "price": {
+                    "type": "number"
+                  },
+                  "ratio": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "at",
+                  "price",
+                  "ratio"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "reference_prices": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "description": "参考市场未复权报价。",
+                "properties": {
+                  "at": {
+                    "type": "string"
+                  },
+                  "price": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "at",
+                  "price"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "fx": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "description": "每单位参考币折合多少主报价币。",
+                "properties": {
+                  "at": {
+                    "type": "string"
+                  },
+                  "rate": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "at",
+                  "rate"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "symbol",
+            "reference",
+            "currency",
+            "reference_currency",
+            "source",
+            "max_age_hours",
+            "prices",
+            "reference_prices",
+            "fx"
+          ],
+          "additionalProperties": false
         }
       },
-      "required": [
-        "companies"
-      ],
       "additionalProperties": false
     }
   },
   {
     "name": "analyze_disclosure_changes",
-    "description": "无状态公告财报比较：传新旧正文及指标，返回变更行号、来源与财务变化；负/零基数增长率为null。不下载PDF、不代替经济解读。可检查现金转化、应计利润、应收增速与短债覆盖。比较时传 previous 和 current。也可独立传 shareholder_return 核对股东回报与稀释、liquidity 测算偿债缺口。",
+    "description": "无状态公告财报比较：传新旧正文及指标，返回变更行号、来源与财务变化；负/零基数增长率为null。不下载PDF、不代替经济解读。可检查现金转化、应计利润、应收增速与短债覆盖。比较时传 previous 和 current。也可独立传 shareholder_return 核对股东回报与稀释、liquidity 测算偿债缺口。 可单独传 supply_chain 计算产业链敞口及成本传导。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -2454,6 +2551,74 @@
             "delay_days",
             "financing_cut",
             "flows"
+          ],
+          "additionalProperties": false
+        },
+        "supply_chain": {
+          "type": "object",
+          "description": "同期间同币种的营业收入 revenue 与营业成本 cost。各关系独立测算，不相加。",
+          "properties": {
+            "symbol": {
+              "type": "string"
+            },
+            "period": {
+              "type": "string"
+            },
+            "currency": {
+              "type": "string"
+            },
+            "revenue": {
+              "type": "number"
+            },
+            "cost": {
+              "type": "number"
+            },
+            "links": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "description": "upstream 填计入成本的金额，downstream 填客户收入。给出对方、来源与原文证据。上游可同时传成本涨跌幅 shock 和转嫁比例 pass_through（0..1），均用小数。",
+                "properties": {
+                  "direction": {
+                    "type": "string"
+                  },
+                  "party": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "evidence": {
+                    "type": "string"
+                  },
+                  "amount": {
+                    "type": "number"
+                  },
+                  "shock": {
+                    "type": "number"
+                  },
+                  "pass_through": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "direction",
+                  "party",
+                  "source",
+                  "evidence",
+                  "amount"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "symbol",
+            "period",
+            "currency",
+            "revenue",
+            "cost",
+            "links"
           ],
           "additionalProperties": false
         }

@@ -249,8 +249,8 @@
 
 | 工具 | 说明 |
 |------|------|
-| `compare_stocks` | 比较显式输入的同行指标；检查单位、期间和口径，仅对可比数值排序 |
-| `analyze_disclosure_changes` | 比较新旧公告正文与财务指标，可加 `financial_quality=true`、`periods`、`industry` 联查多期现金流/应收/存货/研发资本化/非经常损益异常与适用性。支持独立传 `shareholder_return` 核对稀释与 EPS，或 `liquidity` 测算到期缺口 |
+| `compare_stocks` | 比较显式输入的同行指标；检查单位、期间和口径，仅对可比数值排序。可独立传 `listing_premium` 按历史汇率、换股比例和交易时点计算 A/H、ADR 溢价 |
+| `analyze_disclosure_changes` | 比较新旧公告正文与财务指标，可加 `financial_quality=true`、`periods`、`industry` 联查多期现金流/应收/存货/研发资本化/非经常损益异常与适用性。支持独立传 `shareholder_return` 核对稀释与 EPS，`liquidity` 测算到期缺口，或 `supply_chain` 测算产业链敞口和成本传导 |
 | `analyze_portfolio_risk` | 一次性持仓的集中度、行业/币种敞口、价格盈亏、止损情景、相关性、滚动/下跌相关性、边际/成分风险贡献（MRC/CR）、风格敞口与压力测试 |
 | `plan_portfolio_rebalance` | 按目标权重、整手、费用和现金约束生成先卖后买的调仓计划，返回未满足数量与调后敞口 |
 | `calculate_position_size` | 按现金、风险预算、费用、滑点和交易单位计算本次可买数量 |

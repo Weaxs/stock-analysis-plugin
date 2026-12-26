@@ -6,7 +6,7 @@ import json
 import os
 import re
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from html import unescape
 from io import BytesIO, StringIO
 from pathlib import Path
@@ -1514,10 +1514,12 @@ def hk_announcements(args, symbol):
         path = row.get("FILE_LINK") or ""
         if args.category != "all" and inferred != args.category or not path.startswith("/listedco/"):
             continue
+        published = datetime.strptime(row["DATE_TIME"], "%d/%m/%Y %H:%M").replace(tzinfo=timezone(timedelta(hours=8)))
         rows.append(
             {
                 "title": title,
-                "date": datetime.strptime(row["DATE_TIME"], "%d/%m/%Y %H:%M").date().isoformat(),
+                "date": published.date().isoformat(),
+                "published_at": published.isoformat(),
                 "category": inferred,
                 "pdf_url": f"https://www1.hkexnews.hk{path}",
                 "type": kind,
@@ -1539,6 +1541,32 @@ def hk_announcements(args, symbol):
     }
 
 
+def _with_sessions(result, market):
+    """First regular session whose close follows release. Preserve date-only notices."""
+    import exchange_calendars as xcals
+
+    calendar = None
+    for item in result.get("announcements", []):
+        stamp = item.get("published_at") or item.get("acceptance_datetime")
+        if not stamp:
+            continue
+        try:
+            instant = pd.Timestamp(stamp)
+            if instant.tzinfo is None:
+                continue
+            if calendar is None:
+                calendar = xcals.get_calendar({"CN": "XSHG", "HK": "XHKG", "US": "XNYS"}[market])
+            local_day = instant.tz_convert(_MARKET_TZ[market]).date()
+            session = calendar.date_to_session(local_day.isoformat(), direction="next")
+            if instant >= calendar.session_close(session):
+                session = calendar.next_session(session)
+            item["session_date"] = session.date().isoformat()
+        except (ValueError, TypeError, OverflowError):
+            # Calendar coverage may be shorter than the archive.
+            continue
+    return result
+
+
 def announcements(args):
 
     if detect_market(args.symbol) == "US":
@@ -1556,10 +1584,10 @@ def announcements(args):
             if re.fullmatch(r"(?i)CIK[0-9]{1,10}", args.symbol)
             else args.symbol
         )
-        return sec_edgar.filings(symbol, args.category, start, end, args.top)
+        return _with_sessions(sec_edgar.filings(symbol, args.category, start, end, args.top), "US")
     market, symbol = stock_identity(args.symbol)
     if market == "HK":
-        return hk_announcements(args, symbol)
+        return _with_sessions(hk_announcements(args, symbol), "HK")
     if market != "A" or not 1 <= args.top <= 500 or args.category not in ANNOUNCEMENT_CATEGORIES:
         raise ValueError("announcements require an A-share or US stock, valid category and top in 1..500")
     end = date.fromisoformat(args.end_date) if args.end_date else _cn_now().date()
@@ -1611,12 +1639,14 @@ def announcements(args):
         for row in items:
             if row.get("secCode") != symbol:
                 continue
-            stamp = iso(pd.to_datetime(row.get("announcementTime"), unit="ms", utc=True))
+            published = pd.to_datetime(row.get("announcementTime"), unit="ms", utc=True)
+            stamp = iso(published)
             path = row.get("adjunctUrl") or ""
             if not stamp or not start.isoformat() <= stamp <= end.isoformat() or path in seen:
                 continue
             if not re.fullmatch(r"finalpage/[\d-]+/[\w.-]+\.pdf", path, re.I):
                 continue
+            published = published.tz_convert("Asia/Shanghai")
             seen.add(path)
             title = unescape(re.sub(r"<[^>]+>", "", row.get("announcementTitle") or ""))
             inferred = next(
@@ -1641,24 +1671,28 @@ def announcements(args):
                 {
                     "title": title,
                     "date": stamp,
+                    **({"published_at": published.isoformat()} if published != published.normalize() else {}),
                     "category": inferred,
                     "pdf_url": f"https://static.cninfo.com.cn/{path}",
                 }
             )
         if not items or page * 30 >= total or len(rows) >= args.top:
             break
-    return {
-        "symbol": args.symbol,
-        "market": "A",
-        "source": "cninfo",
-        "start_date": start.isoformat(),
-        "end_date": end.isoformat(),
-        "total": total,
-        "announcements": rows[: args.top],
-        "truncated": total > len(rows[: args.top]),
-        "body_extracted": False,
-        "requested_category": args.category,
-    }
+    return _with_sessions(
+        {
+            "symbol": args.symbol,
+            "market": "A",
+            "source": "cninfo",
+            "start_date": start.isoformat(),
+            "end_date": end.isoformat(),
+            "total": total,
+            "announcements": rows[: args.top],
+            "truncated": total > len(rows[: args.top]),
+            "body_extracted": False,
+            "requested_category": args.category,
+        },
+        "CN",
+    )
 
 
 def main():

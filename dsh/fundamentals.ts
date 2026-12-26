@@ -33,7 +33,16 @@ export interface AnnualRow {
   debt_ratio: number | null;
 }
 
+export interface Candle { date: string; open: number; high: number; low: number; close: number }
+export interface Notice { date: string; title: string; time?: string; barDate: string | null; url: string | null }
+
 interface ProviderData {
+  sectors?: Array<{ name: string; board_type: string; source: string }>;
+  industry?: string;
+  sector?: string;
+  announcements?: Array<{ title: string; date: string; session_date?: string; published_at?: string; acceptance_datetime?: string;
+    pdf_url?: string; document_url?: string; filing_url?: string }>;
+  truncated?: boolean;
   currency?: string;
   periods?: Array<Partial<AnnualRow> & { currency?: string; report_date?: string; period_end?: string }>;
   metrics?: Partial<Record<"pe_ttm" | "pb", ValuationMetric>>;
@@ -74,7 +83,7 @@ export async function loadFundamentals(code: string, view: string | null, run: R
     try {
       const data = JSON.parse(await callTool(tool, { symbol, ...params }, run));
       if (typeof data?.error === "string" && data.error.startsWith("Set SEC_USER_AGENT")) {
-        warnings.push("美股估值需要配置 SEC_USER_AGENT");
+        warnings.push(label + "需要配置 SEC_USER_AGENT");
         return null;
       }
       if (data && typeof data === "object" && !Array.isArray(data) && !data.error) {
@@ -84,6 +93,48 @@ export async function loadFundamentals(code: string, view: string | null, run: R
     } catch { /* Never forward Python errors, provider details or local paths. */ }
     warnings.push(label + "暂不可用");
     return null;
+  }
+
+  if (view === "sector") {
+    const domestic = /^\d{6}$/.test(symbol);
+    const info = await read(domestic ? "resolve_stock_sectors" : "get_stock_info", {}, "行业");
+    const board = info?.sectors?.find(b => b.board_type === "industry")
+      ?? info?.sectors?.find(b => b.board_type === "concept");
+    const name = domestic ? board?.name : info?.sector || info?.industry;
+    if (!name) return { status: 502, value: { error: "缺少板块信息" } };
+    return { status: 200, value: { name, kind: board?.board_type === "concept" ? "概念" : "行业", source: board?.source || "yfinance" } };
+  }
+
+  if (view === "notices") {
+    if (/\.(T|KS|KQ|TW|TWO)$/.test(symbol)) return { status: 400, value: { error: "公告仅支持 A 股、港股和美股" } };
+    const [raw, data] = await Promise.all([
+      callTool("get_kline", { symbol, count: 60 }, run).then(JSON.parse).catch(() => null),
+      read("get_announcements", { top: 200 }, "公告"),
+    ]);
+    if (!Array.isArray(raw) || !raw.length || !data?.announcements) {
+      return { status: 502, value: { error: warnings.join(" · ") || "日 K 或公告数据不可用" } };
+    }
+    const bars: Candle[] = raw.map(({ date, open, high, low, close }) => ({ date, open, high, low, close }))
+      .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    if (bars.some((b, i) => !/^\d{4}-\d{2}-\d{2}$/.test(b.date) || b.date === bars[i-1]?.date ||
+      ![b.open,b.high,b.low,b.close].every(Number.isFinite) || b.low > Math.min(b.open,b.close) || b.high < Math.max(b.open,b.close))) {
+      return { status: 502, value: { error: "日 K 数据不完整" } };
+    }
+    if (data.truncated) warnings.push("公告列表已截断，部分事件可能未显示");
+    if (data.announcements.some(row => (row.published_at || row.acceptance_datetime) && !row.session_date)) {
+      warnings.push("部分公告的披露时刻无法与交易日历对齐，仅列出原文");
+    }
+    const notices = data.announcements.map(row => {
+      const time = row.published_at || row.acceptance_datetime;
+      const day = time ? row.session_date : row.date;
+      const url = row.pdf_url || row.document_url || row.filing_url || "";
+      return {
+        date: row.date, title: row.title, time,
+        barDate: !day || day < bars[0].date ? null : bars.find(b => b.date >= day)?.date ?? null,
+        url: /^https:\/\/(?:www\.sec\.gov|static\.cninfo\.com\.cn|www1\.hkexnews\.hk)\//i.test(url) ? url : null,
+      };
+    });
+    return { status: 200, value: { warnings, bars, notices, source: data.source, priceSource: raw[0].source, adjusted: raw[0].adjusted } };
   }
 
   if (view === "financials") {

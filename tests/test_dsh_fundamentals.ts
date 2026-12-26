@@ -11,6 +11,19 @@ let mixedCurrencies = false;
 const handler = createDashboardHandler({
   watchlistFile, webDir: "dsh/web",
   async runPy(script, args) {
+    if (args[0] === "kline") return JSON.stringify(["2026-03-20","2026-03-23"].map(date =>
+      ({date,open:10,high:11,low:9,close:10,adjusted:"none",source:"fixture"})));
+    if (args[0] === "announcements") return JSON.stringify({source:"sec_edgar", truncated:true, announcements:[
+      {date:"2026-03-20", title:"After hours", acceptance_datetime:"2026-03-20T20:15:00Z", session_date:"2026-03-23", document_url:"https://www.sec.gov/Archives/test.htm"},
+      {date:"2026-03-21", title:"Weekend", filing_url:"javascript:alert(1)"},
+      {date:"2026-03-24", title:"Pending"},
+      {date:"2026-03-23", title:"Beyond calendar", published_at:"2026-03-23T17:30:00+08:00"},
+    ]});
+    if (args[0] === "stock_info") return JSON.stringify({ sector:"Technology", industry:"Consumer Electronics", description:"private" });
+    if (args[0] === "resolve_stock_sectors" && args[1] === "600519") return JSON.stringify({ sectors:[
+      {board_type:"concept",name:"贵州板块",source:"efinance"},
+      {board_type:"industry",name:"食品饮料",source:"eastmoney"},
+    ]});
     const flag = (name: string) => args[args.indexOf(name) + 1];
     if (args[0] === "earnings_calendar") {
       assert.equal(script, "value_data.py");
@@ -59,6 +72,18 @@ const handler = createDashboardHandler({
 });
 const request = (symbol: string, view: string, method = "GET") => handler.api("/api/fundamentals", method, new URLSearchParams({ symbol, view }), async () => "");
 try {
+  assert.deepEqual((await request("sh600519","sector")).value, {name:"食品饮料", kind:"行业", source:"eastmoney"});
+  assert.deepEqual((await request("AAPL","sector")).value, {name:"Technology", kind:"行业", source:"yfinance"});
+  assert.equal((await request("MSFT","sector")).status,404);
+  const chart = await request("AAPL","notices");
+  assert.equal(chart.status,200);
+  const { notices, bars, warnings } = chart.value as any;
+  assert.equal(bars.length,2);
+  assert.deepEqual(notices.map((n:any)=>n.barDate),["2026-03-23","2026-03-23",null,null]);
+  assert.equal(notices[0].url,"https://www.sec.gov/Archives/test.htm");
+  assert.equal(notices[1].url,null);
+  assert.match(warnings.join(" "),/截断/);
+  assert.match(warnings.join(" "),/交易日历/);
   const calendar = await request("AAPL", "calendar");
   assert.equal(calendar.status, 200);
   assert.deepEqual((calendar.value as { events: {date:string}[] }).events.map(e => e.date), ["2027-02-14", "2027-02-15", "2027-02-20", "2027-03-01"]);

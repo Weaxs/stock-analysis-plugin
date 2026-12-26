@@ -48,6 +48,7 @@ const byId = (id: string) => {
 };
 const storage = new Map<string, string>();
 const document = {
+  body: element(),
   visibilityState: "visible",
   documentElement: element(),
   getElementById: byId,
@@ -137,6 +138,7 @@ async function fetch(path: string, options: { method?: string; body?: string } =
     writeCalls.push(JSON.parse(options.body ?? "{}"));
     return { ok: true, status: 200, json: async () => ({ symbols: ["AAPL"] }) };
   }
+  if (path.endsWith("&view=sector")) return { ok:true, status:200, json: async () => ({ name:"科技",kind:"行业",source:"test" }) };
   if (path === "./api/comparison?symbol=018147&symbol=AAPL") {
     return { ok: true, status: 200, json: async () => ({
       dates: ["2026-11-13", "2026-11-16", "2026-11-17", "2026-11-18"],
@@ -177,7 +179,7 @@ const sandbox = {
     setItem: (key: string, value: string) => storage.set(key, value),
   },
   fetch,
-  AbortController,
+  AbortController, AbortSignal,
   URLSearchParams,
   Intl,
   console,
@@ -440,10 +442,21 @@ const apple = {
   trend: null,
 } as unknown as (typeof fundAndAdvisor)[number];
 assert(byId("rhythm-action").hidden, "funds and advisory products have no exchange session action");
-fundAndAdvisor.push({ ...apple, symbol: "600519", region: "cn" }, apple);
+fundAndAdvisor.push({ ...apple, quote: { ...apple.quote, change_pct: -4 }, symbol: "600519", region: "cn" } as typeof apple, apple);
 currentPhases = { cn: { phase: "closed" } };
 await refresh();
 assert.match(JSON.stringify(byId("rhythm-action").children), /美股 · 时段未知/);
+Object.assign(apple.quote, { change_pct: 4, stale: true, as_of: "2026-03-06" });
+await refresh();
+for (const listener of byId("heatmap").listeners.get("click") ?? []) listener({});
+await new Promise(resolve => setTimeout(resolve, 0));
+const heat = JSON.stringify(document.body.children.at(-1));
+assert.match(heat, /美股 · 科技/);
+assert.match(heat, /历史.*2026-03-06/);
+assert.match(heat, /[+]4.00%/);
+assert(!heat.includes("AAPL · 异动"));
+assert(heat.includes("600519 · 异动"));
+Object.assign(apple.quote, { change_pct: 0.5, stale: false });
 currentPhases = { cn: { phase: "post_market" }, us: { phase: "pre_market" } };
 await refresh();
 const markets = JSON.stringify(byId("rhythm-action").children);
