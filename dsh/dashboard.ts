@@ -304,12 +304,13 @@ function createPriorityLimiter(limit: number) {
     if (held > 0) return;
     while (active < limit && waiting.length) {
       waiting.sort((a, b) => a.priority - b.priority);
-      // Leave one slot for the other class, skipping queued jobs at their cap.
-      const index = waiting.findIndex(job =>
-        (job.priority === INTERACTIVE ? active - background : background) < limit - 1);
-      if (index < 0) return;
+      // Background refreshes leave one slot free for a new user request. When all
+      // workers are serving users, the first vacancy goes to any waiting refresh.
+      if (waiting[0].priority !== INTERACTIVE && background >= limit - 1) return;
+      const refresh = background === 0 && active === limit - 1
+        ? waiting.findIndex(job => job.priority !== INTERACTIVE) : -1;
       active++;
-      waiting.splice(index, 1)[0].start();
+      waiting.splice(Math.max(0, refresh), 1)[0].start();
     }
   };
   return {

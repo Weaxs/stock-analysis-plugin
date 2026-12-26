@@ -228,11 +228,18 @@ try {
         return new Promise<string>((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));
       },
     });
-    const requests = Array.from({ length: 6 }, () => dashboard.api("/api/fundamentals", "GET",
-      new URLSearchParams("symbol=AAPL&view=valuation"), async () => ""));
+    const clients = Array.from({ length: 6 }, () => new AbortController());
+    const requests = clients.map(client => dashboard.api("/api/fundamentals", "GET",
+      new URLSearchParams("symbol=AAPL&view=valuation"), async () => "", client.signal));
     try {
-      assert.equal(started, 3);
-      await dashboard.tick();
+      assert.equal(started, 4, "all slots available without a waiting refresh");
+      const refresh = dashboard.tick();
+      clients[0].abort();
+      await requests[0];
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(started, 4, "next vacancy goes to the waiting refresh");
+      assert.ok(py.calls.length);
+      await refresh;
       assert.equal(quoted(py.calls, "AAPL"), 1);
     } finally {
       dashboard.dispose();
