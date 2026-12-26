@@ -4,7 +4,6 @@
 import json
 import math
 import sys
-from bisect import bisect_left
 from copy import deepcopy
 from datetime import date
 from decimal import ROUND_DOWN, Decimal, localcontext
@@ -201,6 +200,13 @@ def text(value, name):
 
 
 def dcf(p):
+    mode = p.get("mode", "dcf")
+    if mode == "sotp":
+        from _research_valuation_quality import compute_sotp
+
+        return compute_sotp(p, text, number, positive)
+    if mode != "dcf":
+        raise ValueError("mode must be 'dcf' or 'sotp'")
     growth = p["revenue_growth"]
     years = len(growth) if isinstance(growth, list) else 0
     if not 1 <= years <= 10:
@@ -737,6 +743,45 @@ def portfolio(p):
         "correlations": correlations,
         "warnings": warnings,
     }
+    rolling_win = (
+        integer(p["rolling_window"], "rolling_window", 5, 252) if p.get("rolling_window") is not None else None
+    )
+    down_thresh = (
+        number(p["downside_threshold"], "downside_threshold", -0.5, 0.0)
+        if p.get("downside_threshold") is not None
+        else 0.0
+    )
+    bench_prices = None
+    if p.get("benchmark_history") is not None:
+        bh = p["benchmark_history"]
+        if not isinstance(bh, dict) or "prices" not in bh:
+            raise ValueError("benchmark_history must be an object with prices")
+        bench_prices = prices(bh["prices"], valid_dates)
+
+    if len(symbols) > 1:
+        from _research_events_risk import (
+            compute_downside_correlations,
+            compute_risk_contribution,
+            compute_rolling_correlations,
+        )
+
+        risk_contrib = compute_risk_contribution(histories, positions)
+        if risk_contrib is not None:
+            result["risk_contribution"] = risk_contrib
+            if risk_contrib["missing_symbols"]:
+                warnings.append(
+                    "Risk contribution covers only positions with histories on common dates; uncovered positions are listed in risk_contribution.missing_symbols."
+                )
+        if rolling_win is not None:
+            result["rolling_correlations"] = compute_rolling_correlations(histories, rolling_win)
+        if p.get("downside_threshold") is not None or bench_prices is not None or rolling_win is not None:
+            result["downside_correlations"] = compute_downside_correlations(
+                histories, positions, threshold=down_thresh, benchmark_prices=bench_prices
+            )
+    if p.get("style_exposures") is not None:
+        from _research_events_risk import compute_style_exposure
+
+        result["style_exposure"] = compute_style_exposure(p["style_exposures"], positions, text, number)
     if "stress_scenarios" in p:
         result["stress_tests"] = stress(p["stress_scenarios"], positions, cash, base)
         warnings.append(
@@ -1041,33 +1086,19 @@ def peers(p):
     }
 
 
-def financial_quality(before, after, changes):
-    def amounts(*items):
-        if any(not item or item["value"] is None for item in items):
-            return None
-        if len({(item["unit"], item["basis"]) for item in items}) != 1:
-            return None
-        return [item["value"] for item in items]
+def financial_quality(before, after, industry=None):
+    from _research_valuation_quality import build_industry_applicability, compute_extended_quality_metrics
 
-    income = amounts(after.get("net_income"), after.get("operating_cash_flow"))
-    debt = amounts(after.get("unrestricted_cash"), after.get("debt_due_12m"))
-    accruals = gap = None
-    assets = amounts(before.get("total_assets"), after.get("total_assets"), after.get("net_income"))
-    if income and assets and min(assets[:2]) > 0:
-        accruals = (income[0] - income[1]) / (assets[0] / 2 + assets[1] / 2)
-    if amounts(after.get("accounts_receivable"), after.get("revenue")):
-        ar, sales = (changes[key]["growth_pct"] for key in ("accounts_receivable", "revenue"))
-        if ar is not None and sales is not None:
-            gap = ar - sales
-    return {
-        "cash_conversion": income[1] / income[0] if income and income[0] > 0 else None,
-        "accruals_to_avg_assets": accruals,
-        "receivables_growth_minus_revenue_pp": gap,
-        "cash_to_debt_due_12m": debt[0] / debt[1] if debt and debt[0] >= 0 and debt[1] > 0 else None,
+    extended = compute_extended_quality_metrics(before, after)
+    out = {
+        **extended,
         "limitations": [
             "Null means missing, incompatible or undefined. Verify consecutive periods. Cash coverage excludes other payments and inflows. These indicators cannot establish fraud or solvency."
         ],
     }
+    if industry is not None:
+        out["applicability"] = build_industry_applicability(industry, text)
+    return out
 
 
 def disclosure(p):
@@ -1117,8 +1148,22 @@ def disclosure(p):
         raise ValueError("financial_quality must be boolean")
     if quality and text(previous["period"], "period") == text(current["period"], "period"):
         raise ValueError("financial quality requires distinct periods")
+    industry = p.get("industry")
+    multi_period_result = None
+    if p.get("periods") is not None:
+        from _research_valuation_quality import evaluate_multi_period_anomalies
+
+        multi_period_result = evaluate_multi_period_anomalies(p["periods"], metric_map, text, industry=industry)
+    fq_payload = financial_quality(before, after, industry=industry) if quality else None
+    if fq_payload is not None and multi_period_result is not None:
+        fq_payload["multi_period"] = multi_period_result
     return {
-        **({"financial_quality": financial_quality(before, after, metric_changes)} if quality else {}),
+        **({"financial_quality": fq_payload} if fq_payload is not None else {}),
+        **(
+            {"multi_period_anomalies": multi_period_result}
+            if fq_payload is None and multi_period_result is not None
+            else {}
+        ),
         "text_changes": changes[:limit],
         "total_changes": len(changes),
         "truncated": len(changes) > limit,
@@ -1233,23 +1278,31 @@ def event_study(p):
     horizons = p.get("horizons", [0, 1, 5, 10, 20])
     if not isinstance(horizons, list) or not 1 <= len(horizons) <= 20:
         raise ValueError("horizons must contain 1..20 integers")
-    horizons = sorted({integer(h, "horizon", 0, 250) for h in horizons})
+    horizons = sorted({integer(h, "horizon", -250, 250) for h in horizons})
     dates = list(stock)
-    event_dates = p["event_dates"]
-    if (
-        not isinstance(event_dates, list)
-        or not 1 <= len(event_dates) <= 100
-        or len(set(event_dates)) != len(event_dates)
-    ):
-        raise ValueError("event_dates must be unique, 1..100 dates")
+    from _research_events_risk import (
+        build_pead_summary,
+        normalize_event_specs,
+        resolve_event_index,
+        summarize_excess_values,
+    )
+
+    event_specs, has_details = normalize_event_specs(p, text, number)
     events, intervals = [], []
-    for event_date in sorted(event_dates):
-        if date.fromisoformat(event_date).isoformat() != event_date:
-            raise ValueError("event date must be YYYY-MM-DD")
-        idx = bisect_left(dates, event_date)
-        event = {"event_date": event_date, "effective_date": dates[idx] if idx < len(dates) else None, "windows": []}
+    for spec in event_specs:
+        event_date = spec["event_date"]
+        release_session = spec.get("release_session")
+        idx = resolve_event_index(dates, event_date, release_session)
+        event = {
+            "event_date": event_date,
+            "effective_date": dates[idx] if idx < len(dates) else None,
+            "windows": [],
+        }
+        for extra_key in ("release_session", "surprise_bucket", "surprise_pct", "label"):
+            if extra_key in spec:
+                event[extra_key] = spec[extra_key]
+        valid_spans = []
         for horizon in horizons:
-            end = idx + horizon
             window = {
                 "horizon": horizon,
                 "return_pct": None,
@@ -1257,10 +1310,14 @@ def event_study(p):
                 "excess_return_pct": None,
                 "reason": None,
             }
-            if idx == 0 or end >= len(dates):
+            if horizon >= 0:
+                start_idx, end_idx = idx - 1, idx + horizon
+            else:
+                start_idx, end_idx = idx - 1 + horizon, idx - 1
+            if start_idx < 0 or end_idx >= len(dates) or idx >= len(dates):
                 window["reason"] = "insufficient_stock_window"
             else:
-                start_date, end_date = dates[idx - 1], dates[end]
+                start_date, end_date = dates[start_idx], dates[end_idx]
                 window.update(
                     {
                         "start_date": start_date,
@@ -1273,9 +1330,9 @@ def event_study(p):
                 else:
                     window["benchmark_return_pct"] = (benchmark[end_date] / benchmark[start_date] - 1) * 100
                     window["excess_return_pct"] = window["return_pct"] - window["benchmark_return_pct"]
+                    valid_spans.append((start_idx, end_idx))
             event["windows"].append(window)
-        valid_horizons = [window["horizon"] for window in event["windows"] if window["excess_return_pct"] is not None]
-        intervals.append((idx - 1, idx + max(valid_horizons)) if valid_horizons else None)
+        intervals.append((min(s for s, _ in valid_spans), max(e for _, e in valid_spans)) if valid_spans else None)
         events.append(event)
     for i, event in enumerate(events):
         interval = intervals[i]
@@ -1294,20 +1351,19 @@ def event_study(p):
             for w in e["windows"]
             if w["horizon"] == horizon and w["excess_return_pct"] is not None
         ]
-        summary[str(horizon)] = {
-            "samples": len(values),
-            "mean_excess_return_pct": sum(values) / len(values) if values else None,
-            "positive_fraction": sum(v > 0 for v in values) / len(values) if values else None,
-        }
-    return {
+        summary[str(horizon)] = summarize_excess_values(values)
+    result = {
         "price_basis": p["price_basis"],
         "data_coverage": coverage,
         "events": events,
         "summary": summary,
         "warnings": [
-            "Event day is the first supplied stock trading date on/after the date; use the next session for after-close releases. Baseline is its prior close. Verify complete, consistently adjusted same-market series; missing rows are not detected as holidays. Excess return is stock minus benchmark buy-and-hold return, not causal attribution. Overlapping events are not independent samples."
+            "Event day is the first supplied stock trading date on/after the date (after_close shifts to the next trading session). Baseline is its prior close; negative horizons measure pre-event drift ending on the prior close. Verify complete, consistently adjusted same-market series; missing rows are not detected as holidays. Excess return is stock minus benchmark buy-and-hold return, not causal attribution. Overlapping events are not independent samples."
         ],
     }
+    if has_details or any(h < 0 for h in horizons):
+        result["pead_summary"] = build_pead_summary(events, horizons)
+    return result
 
 
 def robustness(p):
@@ -1841,15 +1897,70 @@ def price_return(start, end):
     return float(fraction_value(end) / fraction_value(start) - 1)
 
 
+class UnsupportedSecMetric(ValueError):
+    """Only the static SEC metric catalog may be exposed in CLI diagnostics."""
+
+
 def factor(p):
     from statistics import correlation, fmean, pstdev
 
+    from _research_factors import (
+        ALL_FACTORS,
+        FUNDAMENTAL_FACTORS,
+        FUNDAMENTAL_METRIC_CANDIDATES,
+        build_subperiod_comparison,
+        fundamental_scores,
+        latest_pit_record,
+        neutralize_cross_section,
+        parse_fundamental_panels,
+    )
+
     kind = p["factor"]
-    if kind not in ("momentum", "reversal", "volatility"):
+    if kind not in ALL_FACTORS:
         raise ValueError("unsupported factor")
-    lookback = integer(p["lookback"], "lookback", 2 if kind == "volatility" else 1)
+    is_fundamental = kind in FUNDAMENTAL_FACTORS
+    if is_fundamental:
+        raw_lb = 0 if p.get("lookback") is None else p["lookback"]
+        lookback = integer(raw_lb, "lookback", 0)
+    else:
+        lookback = integer(p["lookback"], "lookback", 2 if kind == "volatility" else 1)
     horizon = integer(p["horizon"], "horizon", 1)
     groups = integer(p["groups"], "groups", 2)
+
+    neutralize_by = p.get("neutralize_by") or []
+    if not isinstance(neutralize_by, list) or any(item not in ("sector", "market_cap") for item in neutralize_by):
+        raise ValueError("neutralize_by must be a list of 'sector' and/or 'market_cap'")
+    neutralize_by = list(dict.fromkeys(neutralize_by))
+
+    explicit_metric = text(p["metric"], "metric") if p.get("metric") is not None else None
+    direction = p.get("direction")
+    if direction is not None and (isinstance(direction, bool) or direction not in (1, -1)):
+        raise ValueError("direction must be 1 or -1")
+
+    subperiods = p.get("subperiods")
+    subperiod_mode = p.get("subperiod_mode")
+    if subperiods is not None and subperiod_mode is not None:
+        raise ValueError("choose subperiods or subperiod_mode, not both")
+    if subperiod_mode is not None and subperiod_mode != "yearly":
+        raise ValueError("subperiod_mode must be 'yearly'")
+    if subperiods is not None:
+        if not isinstance(subperiods, list) or not subperiods:
+            raise ValueError("subperiods must be a non-empty array")
+        for sp in subperiods:
+            if not isinstance(sp, dict):
+                raise ValueError("subperiods items must be objects")
+            text(sp.get("label"), "subperiods.label")
+            s_d = sp.get("start_date")
+            e_d = sp.get("end_date")
+            if (
+                not isinstance(s_d, str)
+                or not isinstance(e_d, str)
+                or date.fromisoformat(s_d).isoformat() != s_d
+                or date.fromisoformat(e_d).isoformat() != e_d
+                or s_d > e_d
+            ):
+                raise ValueError("subperiods start_date/end_date must be ordered YYYY-MM-DD")
+
     if "symbols" in p:
         if "datasets" in p or not isinstance(p["symbols"], list):
             raise ValueError("conflicting sources")
@@ -1861,6 +1972,32 @@ def factor(p):
     universe = keyed(datasets, "symbol")
     if len(universe) < groups or len({research_market(s) for s in universe}) != 1:
         raise ValueError("invalid universe")
+    market = research_market(next(iter(universe)))
+    panels = None
+    pit_source = None
+    if p.get("fundamental_panels") is not None:
+        panels = parse_fundamental_panels(p["fundamental_panels"], set(universe), text, number, research_symbol)
+        pit_source = "caller_pit_panels"
+    elif is_fundamental:
+        if "symbols" in p and market == "US":
+            if neutralize_by:
+                raise ValueError("neutralize_by requires fundamental_panels containing sector and/or market_cap")
+            from sec_edgar import SEC_FACTOR_METRICS, pit_factor_records
+
+            candidates = [explicit_metric] if explicit_metric else [m for m, _ in FUNDAMENTAL_METRIC_CANDIDATES[kind]]
+            if SEC_FACTOR_METRICS.isdisjoint(candidates):
+                raise UnsupportedSecMetric(
+                    "This factor requires fundamental_panels or an explicit SEC metric: "
+                    + ", ".join(sorted(SEC_FACTOR_METRICS))
+                )
+            pit_source = "sec_companyfacts_pit"
+        else:
+            raise ValueError(
+                "fundamental factors require fundamental_panels with filed_date (or US symbols for SEC PIT data)"
+            )
+    elif neutralize_by:
+        raise ValueError("neutralize_by requires fundamental_panels containing sector and/or market_cap")
+
     if "symbols" in p:
         universe = {s: fetch_dataset(s, p) for s in universe}
     bases = {text(d["price_basis"], "price_basis") for d in universe.values()}
@@ -1868,22 +2005,62 @@ def factor(p):
         raise ValueError("incompatible universe")
     basis = bases.pop()
     histories = {s: research_prices(d["bars"], basis) for s, d in universe.items()}
+
+    if pit_source == "sec_companyfacts_pit":
+        panels = {s: pit_factor_records(s) for s in universe}
+
     dates = sorted(set().union(*histories.values()))
     periods = []
+    metrics_used: set[str] = set()
     for i in range(lookback, len(dates) - horizon, horizon):
         day, end = dates[i], dates[i + horizon]
-        scores, forward = [], []
-        for history in histories.values():
-            try:
-                past = [history[d] for d in dates[i - lookback : i + 1]]
-            except KeyError:
-                continue
-            if kind == "volatility":
-                score = pstdev(price_return(a, b) for a, b in zip(past, past[1:]))
-            else:
-                score = price_return(past[0], past[-1]) * (1 if kind == "momentum" else -1)
-            scores.append(score)
-            forward.append(price_return(past[-1], history[end]) if end in history else None)
+        raw_scores, forward, sectors, market_caps = [], [], [], []
+        if is_fundamental:
+            records = {
+                sym: rec
+                for sym, history in histories.items()
+                if day in history and (rec := latest_pit_record(panels.get(sym, []), day)) is not None
+            }
+            used_metric, selected = fundamental_scores(records, kind, explicit_metric, direction)
+            if used_metric:
+                metrics_used.add(used_metric)
+            for sym, score in selected.items():
+                history = histories[sym]
+                rec = records[sym]
+                raw_scores.append(score)
+                forward.append(price_return(history[day], history[end]) if end in history else None)
+                sectors.append(rec.get("sector"))
+                market_caps.append(rec.get("market_cap"))
+        else:
+            for sym, history in histories.items():
+                try:
+                    past = [history[d] for d in dates[i - lookback : i + 1]]
+                except KeyError:
+                    continue
+                if kind == "volatility":
+                    score = pstdev(price_return(a, b) for a, b in zip(past, past[1:]))
+                else:
+                    score = price_return(past[0], past[-1]) * (1 if kind == "momentum" else -1)
+                if direction == -1:
+                    score = -score
+                raw_scores.append(score)
+                forward.append(price_return(past[-1], history[end]) if end in history else None)
+                if panels is not None:
+                    rec = latest_pit_record(panels.get(sym, []), day)
+                    sectors.append(rec.get("sector") if rec else None)
+                    market_caps.append(rec.get("market_cap") if rec else None)
+                else:
+                    sectors.append(None)
+                    market_caps.append(None)
+
+        if neutralize_by and raw_scores:
+            neutralized = neutralize_cross_section(raw_scores, sectors, market_caps, neutralize_by)
+            paired = [(s, f) for s, f in zip(neutralized, forward) if s is not None]
+            scores = [s for s, _ in paired]
+            forward = [f for _, f in paired]
+        else:
+            scores = raw_scores
+
         n = len(scores)
         row = {
             "date": day,
@@ -1894,6 +2071,8 @@ def factor(p):
             "rank_ic": None,
             "spread": None,
         }
+        if is_fundamental:
+            row["metric"] = used_metric
         periods.append(row)
         if n < groups:
             continue
@@ -1920,7 +2099,7 @@ def factor(p):
         valid = [row[key] for row in periods if row[key] is not None]
         summary["mean_" + key] = fmean(valid) if valid else None
         summary[key + "_samples"] = len(valid)
-    return {
+    result = {
         "factor": kind,
         "price_basis": basis,
         "periods": periods,
@@ -1932,6 +2111,19 @@ def factor(p):
             "Non-overlapping forward windows on union of dates. Missing future returns suppress affected groups and period correlations. Check price basis, survivorship and missing returns. Spreads exclude costs."
         ],
     }
+    if is_fundamental:
+        result["pit_source"] = pit_source
+        result["metrics_used"] = sorted(metrics_used)
+        result["limitations"].append(
+            "Fundamental observations strictly require filed_date <= rebalance date; verify point-in-time provenance and accounting comparability."
+        )
+    if neutralize_by:
+        result["neutralize_by"] = neutralize_by
+    if subperiods is not None or subperiod_mode is not None:
+        result["subperiod_comparison"] = build_subperiod_comparison(
+            periods, groups, subperiods=subperiods, subperiod_mode=subperiod_mode
+        )
+    return result
 
 
 RESEARCH_COMMANDS = {
@@ -1988,6 +2180,9 @@ def main():
             else json.dumps(result, ensure_ascii=False, allow_nan=False)
         )
         output.encode("utf-8")
+    except UnsupportedSecMetric as exc:
+        result = {"error": str(exc)}
+        output = json.dumps(result)
     except (ValueError, TypeError, KeyError, IndexError, OverflowError, OSError):
         result = {
             "error": "Invalid input: check required fields, types, finite values, dates and documented constraints"

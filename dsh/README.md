@@ -1,6 +1,6 @@
 # Stock Analysis — DeepSeek Harness (dsh) Plugin
 
-A 股 / 港股 / 美股 / 日股 / 韩股 / 台股的行情、技术分析、选股与回测。作为 dsh bundle 安装到 profile 后，对话中可调用 83 个工具，并自动注册 26 个工作流和策略方法论 Skill；dsh Web / Desktop 侧栏还会多出一个「股票仪表盘」。
+A 股 / 港股 / 美股 / 日股 / 韩股 / 台股的行情、技术分析、选股与回测。作为 dsh bundle 安装到 profile 后，对话中可调用 83 个工具，并自动注册 27 个工作流和策略方法论 Skill；dsh Web / Desktop 侧栏还会多出一个「股票仪表盘」。
 
 ![dsh 股票仪表盘：六市场自选股行情、指数带、A 股涨跌分布与行业涨跌榜（深色主题）](https://raw.githubusercontent.com/Weaxs/stock-analysis-plugin/main/docs/images/dsh-dashboard-dark.png)
 

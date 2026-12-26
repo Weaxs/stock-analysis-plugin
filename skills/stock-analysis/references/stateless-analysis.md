@@ -17,6 +17,7 @@
 - `accruals_to_avg_assets` = (net_income − operating_cash_flow) / 两期 total_assets 均值。使用合并净利润，避免混用归母口径。
 - `receivables_growth_minus_revenue_pp` = accounts_receivable 增速减 revenue 增速，单位为百分点，两项基期均需为正。结合账期和季节性解释。
 - `cash_to_debt_due_12m` = unrestricted_cash / debt_due_12m，分母为未来十二个月到期的有息债务本金，须为正。不可拿货币资金和总债务代填。结合 [支付时间表](mehrling.md) 核对期内缺口。以上比值均为小数，指标异常只提示进一步核查。
+- 扩展多期异常联查可传 `periods`（2..20期 `{period,metrics}`，从早到晚，标签统一用 2024、FY2024、2024Q1 或 YYYY-MM-DD 格式）和 `industry`（如 `bank/insurance/financial/real_estate/software/general`），补充计算 `inventory_growth_minus_revenue_pp`、`rd_capitalization_ratio`、`capex_to_depreciation`、`non_recurring_to_net_income`，并输出 `flags` 与 `applicability` 适用性边界（金融/轻资产等豁免项不机械打分）。
 
 传 `previous/current`，每项 `{text, source, period, metrics}`；正文上限200000字符，metrics 形状同上（可为空），`max_changes` 默认30、上限100。
 
@@ -38,6 +39,8 @@
 
 `stress_tests` 返回每个情景的 `equity_before/equity_after/pnl_base/return_pct` 和逐持仓 `asset_shock/fx_shock/value_before/value_after/pnl_base`。这些是用户指定冲击下的 what-if 结果，不是预测、VaR 或最大亏损保证。
 
+存在至少 2 个带历史收盘的持仓且共同交易日充足时，自动输出 `risk_contribution`（组合日/年化波动率、各持仓边际风险贡献 `mrc_daily`、成分风险贡献 `component_risk_daily` 与占比 `risk_contribution_pct`）。现金按零收益计，未覆盖持仓不重新分配权重，结果只反映已覆盖部分。下跌样本须匹配收益区间两端。可选 `rolling_window`（5..252）计算 `rolling_correlations`，可选 `downside_threshold` / `benchmark_history` 计算下跌日相关性 `downside_correlations`，可选 `style_exposures` 汇总组合加权风格敞口 `style_exposure`。
+
 ## 目标权重调仓：plan_portfolio_rebalance
 
 输入 `base_currency`、基准币种 `cash>=0`、当前 `positions`（0..100项，纯现金可为空）和 `targets`（1..100项），汇率格式同上。当前持仓字段与组合风险一致，cost/stop_price 可保留但不参与调仓。
@@ -58,6 +61,8 @@ lot_size 来自用户或可核实交易规则，尤其港股不能统一猜100�
 
 ## DCF 估值：calculate_dcf_valuation
 
+历史查询用 `get_financials(as_of="YYYY-MM-DD")`，与 DCF 输入互斥。附加预期默认沿用该日，可指定更早的 `consensus_as_of`。美股按 SEC 披露日还原，后续修订仅供核对。A/港股仅按可得披露日过滤，无法排除重述，无披露日则不返回快照。
+
 A/港/美股可先调用 `get_financials(symbol, annual=true, periods=5, include_dcf_inputs=true)` 取年度收入、营业利润、税、现金流、资本开支、现金、债务、少数股东权益和股本。美股优先 SEC companyfacts，A 股和港股配置 `LIXINGER_TOKEN` 时优先理杏仁；主源缺失字段按同财年同币种用 Yahoo 补齐（租赁口径不同，不跨源补），并在 `field_sources` 标注。A 股 `operating_income` 是营业利润（含投资收益和公允价值变动），不等于 EBIT，用作经营利润率前需剔除。仍缺的字段列在 `missing_fields` 且为 null，MUST 向用户索取或另行核实，不能补默认值。`total_debt` 不含租赁；租赁负债在 `lease_liabilities`，是否计入 `debt` 由调用方明确。传给 `calculate_dcf_valuation` 时 `minority_interest` 对应 `minority_interests`，`total_debt`（加上选定的租赁）对应 `debt`。
 
 必需 `currency,units,base_revenue,revenue_growth,operating_margin,tax_rate,sales_to_capital,wacc,terminal_growth,terminal_wacc,terminal_roic,diluted_shares`。逐年数组长度相同且为1..10年；比例均为小数。可选 `cash,debt,minority_interests,nonoperating_assets,other_claims,current_price`。所有金额和股数口径一致。
@@ -66,13 +71,15 @@ A/港/美股可先调用 `get_financials(symbol, annual=true, periods=5, include
 
 工具按达摩达兰 FCFF 口径计算：税后营业利润减去收入增量/销售资本比得到FCFF，终值再投资率为 `terminal_growth/terminal_roic`。输出企业价值、股权价值、每股价值、终值占比和 3x3 终值 WACC/增长敏感性。它不估计 WACC、ERP、国家风险、β或行业销售资本比，也不处理期权、租赁、金融企业和失败概率。结果是假设驱动估值，MUST NOT 当作买卖信号。
 
+分部估值传 `mode="sotp"` 与 `segments`（1..30 项，支持 `ev_ebitda/ev_sales/pe/pb/explicit_ev/explicit_equity` 及 `ownership_pct`、`consolidated`、`is_nonoperating`），可选 `corporate_overhead` 与 `conglomerate_discount`。顶层 `cash/debt` 仅传母公司自身余额加 EV 分部按持股比例归属的金额，不含权益估值已反映的部分。例：持股 60% 的 EV 分部债务 40，只计入 24。若分部已按 `ownership_pct < 1` 扣减少数权益而顶层又传 `minority_interests > 0`，默认报错防止重复扣减（除非显式 `allow_additional_minority_deduction=true`），并输出 `double_counting_audit`。
+
 ## 事件研究：analyze_event_study
 
 通常直接传 `symbol,benchmark,start_date,end_date,event_dates`，由共享 Python 核心取数，避免模型复述整段K线。股票与基准应属于同一市场；代码模式输出实际覆盖区间和提供方复权标记，没有标记时明确未指定，不用调用方猜测覆盖。开始日期须覆盖事件前一交易日、结束日期须覆盖最长事件窗口。也可使用下面的显式价格模式，两种模式互斥。
 
-传 `prices,benchmark_prices`（各2..20000条 `{date:"YYYY-MM-DD",close}`）、`event_dates`（1..100个唯一日期）、`price_basis`（明确股票与基准各自复权口径）。可选 `horizons`（1..20个0..250整数，默认0/1/5/10/20）。复用 get_kline，先核实数据覆盖事件前一交易日至最大窗口结束。
+传 `prices,benchmark_prices`（各2..20000条 `{date:"YYYY-MM-DD",close}`）、`event_dates`（1..100个唯一日期，或传结构化 `event_details`）、`price_basis`（明确股票与基准各自复权口径）。可选 `horizons`（1..20个 `-250..250` 整数，默认0/1/5/10/20；负数衡量截至事件前一日收盘的抢跑漂移）。`event_details` 支持 `release_session`（`after_close` 自动顺延至下一交易日）与 `surprise_bucket`（`beat/miss/inline/unknown`），汇总输出分位数及 `pead_summary`。复用 get_kline，先核实数据覆盖事件前一交易日至最大窗口结束。
 
-事件日映射到股票序列中不早于指定日期的首日；盘后事件应显式使用下一交易日。基点是该日前一个股票交易日收盘；horizon=0表示事件当日收盘。基准必须同市场，并在两个端点都有数据，缺失时不移动事件日期。收益差是股票与基准各自买入持有收益的差（百分点），不等于因果影响。
+事件日映射到股票序列中不早于指定日期的首日；使用纯 `event_dates` 时盘后事件应显式传下一交易日，使用 `event_details` 且 `release_session="after_close"` 时工具自动顺延至下一交易日。基点是该日前一个股票交易日收盘；horizon=0表示事件当日收盘，负 horizon 衡量截至该基点前的抢跑收益。基准必须同市场，并在两个端点都有数据，缺失时不移动事件日期。收益差是股票与基准各自买入持有收益的差（百分点），不等于因果影响。
 
 MUST 核实完整交易日、复权、币种和股息处理。工具无法从缺行判断是停牌、节假日还是数据故障。重叠事件标识意味着样本不独立；完全没有有效超额收益样本（包括股票窗口不足或基准端点缺失）的事件不参与重叠计算，不应误标相邻有效事件；部分 horizon 无效时，重叠区间只覆盖有效 horizon。少样本均值不能作为稳定预测。
 
@@ -144,7 +151,11 @@ A 股按来源分列。米筐 rqdata 提供年度预测，snapshot_date 是交�
 
 ### 横截面因子 evaluate_factor（factor）
 
-传 factor（momentum、reversal 或 volatility）、lookback、horizon、groups。离线传同市场 datasets，每项 symbol、price_basis、bars（每行 date、close），先裁剪到研究区间。在线改传同市场 symbols、start_date、end_date。保留足够回看和未来样本。两种输入互斥。复权口径不明时先核实。
+传 factor（价格类 `momentum/reversal/volatility` 或基本面类 `value/quality/growth/expectation/return/risk`）、lookback（基本面因子可省略）、horizon、groups。离线传同市场 datasets，每项 symbol、price_basis、bars（每行 date、close），先裁剪到研究区间。在线改传同市场 symbols、start_date、end_date。基本面因子传带 `filed_date` 的 `fundamental_panels`（严格按 `filed_date <= 观察日` 对齐防未来函数；美股在线模式自动使用 SEC 年报首披数据时支持 quality（roe/gross_margin/cash_conversion）、growth（revenue_growth/net_income_growth）、risk（debt_to_equity），其他因子须传面板或明确指定上述指标），可选 `metric`、`direction`、`neutralize_by`（`sector` 需同行业至少 2 只 / `market_cap` 需截面至少 3 只有效标的）及 `subperiods` / `subperiod_mode="yearly"` 做分期对比。每个截面只使用一个指标，默认选有效覆盖最多的候选，同数按候选顺序选。跨分期边界的收益窗口不计入分期结果。保留足够回看和未来样本。两种行情输入互斥。复权口径不明时先核实。
+
+美股自动因子每财年只保留一份首披快照。若首份 10-K 披露了年末负债和权益，但营收和毛利润仅覆盖第四季度，可计算负债权益比，不能计算全年毛利率。后来首次披露的全年指标不回填该财年的因子快照。
+
+查询历史时点财报时调用 `get_financials(symbol, as_of="YYYY-MM-DD")`：美股按 SEC `companyfacts` 实际 `filed <= as_of` 还原当时可见数据并在 `pit.subsequent_revisions` 单列后续修订；A/港股在提供方含 `disclosure_date` 时按披露日过滤（明示无重述历史），无披露日时扣留最新重述与顶层快照并返回 `pit_status="restated_only_unavailable"`，不与 `include_dcf_inputs=true` 混用。
 
 按日期并集每隔 horizon 根观察一次，使用截至当天的区间收益、相反数或日收益总体标准差。历史窗口不完整的股票当期不参与。按得分从低到高分组，并列用平均秩。IC 为因子与后续收益的 Pearson 相关，RankIC 对秩计算。任一入组股票缺少期末价时，该组收益与当期相关性为空。空组或常量导致的未定义项保留 null。报告各期 n、missing_forward、有效期数及覆盖范围。spread 为最高组减最低组，未扣费。注意幸存者偏差、停牌和样本选择，不能直接当成可交易策略。
 

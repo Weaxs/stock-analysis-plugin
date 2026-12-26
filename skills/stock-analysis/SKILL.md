@@ -112,14 +112,15 @@ python3 scripts/gather.py <symbol>
 1. 按 [报告 schema](../../schemas/report_schema.json) 构建结构化报告。
 2. 每个结论只使用成功返回的数据；缺失维度在 `risk_warning` 中说明影响。必须填写 `evidence`，每项使用原始工具结果路径（如 `get_quote.price`）、读者可理解的 `label`、原始 `value`、实际 `source` 和数据时间 `as_of`；未知来源或时间填 null，不用采集时间替代。历史财报与顶层快照分别引用日期、币种和单位，不把不同期间的数值拼成同一结论。 来源与时间沿证据 path 继承最近父对象的 source（该键缺失时用 snapshot_source）和 data_as_of，子对象的对应值（包括显式 null）覆盖祖先；数组项及 warnings 字符串同样继承，不能仅因叶子字段没有来源就填 null。整条路径均未提供对应元数据时才填 null，不能用工具名或策略方法名代替来源；as_of 保留完整数据时间及其时区。report_date 是财报报告期，应单独引用 value，不能当成披露日期或 data_as_of。证据 path 不含调用参数，例如 get_financials.periods.0.roe；股票名称未返回时 stock_name 填“未知”，不能凭常识补名；已知返回对象中未提供的末级字段可用 value=null 表示未知，其 source/as_of 可填 null，若填写则必须来自已知父对象；不能编成空数组、字符串或数值，不能跨缺失对象或数组编造路径；错误 value 保留原始字符串，不加 error: 前缀。请求的期间或文件路径不证明实际数据覆盖期或文件内容，需与实际返回数据区分。
    逐项对照 evidence 复核结论、风险、data_quality.limitations 和交易计划中的来源与时点。仅对同一指标、同一期间、同一口径且来源明确的多份证据比较异同。evidence 中的 null 是未知占位，不能当作一个来源。比如报价有来源而回测缺少来源时，正文只写“回测来源未知，无法交叉验证”，不判断同源、异源、来源数量或有无冲突。任一时间未知时不称同步。未返回的设置只能写“未知”，例如未披露滑点和费用时，不能写成“未模拟滑点与费用”。
+   说明证据缺口时，先写已有事实，再指出缺少什么、影响哪个判断。单次报价不足以判断趋势，少量盈利交易不足以支持方向性决策，均不能概括为“没有证据”。结论、评分理由与风险提示须一致。区分业务指标与代码、来源、时间等元数据，使用“仅有”“唯一”前核对全部返回字段。
    区分工具返回的事实、方法定义和分析推断。可依据工具说明解释模拟假设，例如 `next_open` 默认按前日收盘信号、次日开盘价模拟成交；这不保证实际成交。逐项说明回测的执行限制。若只知道未模拟排队优先级，说明实际成交可能不同；缺少成交、滑点和成本证据时，不判断收益偏高或偏低。
    同时填写 `data_quality.flags/limitations`：关键数据缺失用 `partial_data`，明确过期行情用 `stale_quote`，同期间同口径来源冲突用 `conflicting_data`，回测/信号样本不足用 `insufficient_sample`。出现这些限制时降低置信度，不能给出 strong_buy；没有有效现价时不编造数值交易计划。数据完整时 flags 为空数组，限制仍按实际模拟条件说明。
-3. 提交前逐项核对 `evidence.path`，以下字段只要本次工具已返回，就必须各有独立的 path/value 项：
+3. 提交前逐项核对 `evidence.path`。使用 `gather.py` 时，将实际返回的 `quote.*`、`financials.*` 分别映射为 `get_quote.*`、`get_financials.*`，按同一清单核对。未通过直接调用或批量采集取得的工具对象不列路径，也不填 null 占位。以下字段只要本次工具已返回，就必须各有独立的 path/value 项：
    - 行情：`get_quote.price`、`get_quote.data_as_of`。
    - 财务：`get_financials.report_date`、`get_financials.roe`，以及历史 `periods` 中实际返回的 `report_date`、`roe`，路径含数字下标。
-   - 回测：`run_backtest.metrics.total_trades`、`run_backtest.metrics.win_rate`。按“本次回测共 N 笔卖出交易”写入 key_fact，禁止缩写为“N 笔回测”。其他段落只说明样本对判断的影响，不重复计数。胜率与总收益率按工具定义解释，证据保留原值。
+   - 回测：`run_backtest.metrics.total_trades`、`run_backtest.metrics.win_rate`。按“本次回测共 N 笔卖出交易”写入 key_fact，禁止缩写为“N 笔回测”。其他段落只说明样本对判断的影响，不重复计数。若 `total_trades=0`，证据保留 `win_rate=0` 原值，正文写“无卖出交易，胜率不可用”。有卖出交易时，胜率反映盈利交易占比。另行核对组合总收益率，避免把其中一项称作唯一证据。
    每项保留原始 value，并按第 2 项填写 source/as_of；正文中的数字及其他证据的 as_of 元数据不替代独立引用。漏项先补齐再提交。
-   全文（含风险和持仓建议）沿用证据口径。币种或单位未知时写“原值（单位未知）”，不能按市场补“元”或“%”。data_as_of 只表示报价时点，未经明确标注用“报价”，不能据时间推定收盘价或实时成交。单个 report_date 只说明本次返回的报告期，未经核实不称最新披露。
+   全文（含风险和持仓建议）沿用证据口径。按字段核对返回值和工具定义。回测的 `total_trades/winning_trades` 单位为笔，`win_rate/total_return` 为小数比例。报价币种未知只限制对该报价的解释。仅对确实无法确定单位的字段写“原值（单位未知）”，不能按市场补“元”或“%”。data_as_of 只表示报价时点，未经明确标注用“报价”，不能据时间推定收盘价或实时成交。单个 report_date 只说明本次返回的报告期，未经核实不称最新披露。
    报价过期时，历史价格仅在 evidence 列示；结论与风险说明均以报价的 data_as_of 为行情覆盖截止点，明确该时点至分析日及之后的行情变动未知，等待新报价后再制定当前数值交易计划。
 4. 调用 `render_stock_report`：快速问答用 `brief`，完整研判用 `full`。
 5. 输出渲染后的 Markdown；只在用户要求机器可读数据时附加结构化 JSON。

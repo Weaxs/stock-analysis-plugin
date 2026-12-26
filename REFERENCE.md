@@ -90,7 +90,7 @@
 | 全市场选股 | `/skill:stock-screener` | L1 多因子硬筛（市场情绪调节，可选 `--l2` 量化增强）→ L2 LLM 智能排序 → 输出推荐列表 |
 | 策略回测 | `/skill:strategy-backtest` | YAML 策略定义 → 回测 → 诊断；按需进行最多 3 轮参数优化 |
 
-### 策略、复盘与研究（19 个）
+### 策略、复盘与研究（20 个）
 
 | Skill | 调用方式 | 方法论 |
 |-------|----------|--------|
@@ -112,6 +112,7 @@
 | 行业 ETF 轮动研究 | `/skill:sector-rotation` | 确定性集中度/配权计算、跨市场分组的配权分项回测；完整深度模型尚未实现 |
 | 热点题材 | `/skill:hot-theme` | 板块强度、扩散度、关联度与节奏 |
 | 市场复盘 | `/skill:market-review` | 指数、宽度、板块、温度与次日策略 |
+| 反方研究 | `/skill:bear-case` | 逐条寻找看多逻辑反证、竞争压力、历史失败案例与可观察证伪条件 |
 | Wisburg 投研 | `/skill:wisburg-research` | 检索机构研报、公告、电话会纪要和市场日报 |
 
 ### 宿主调用的持续跟踪（4 个）
@@ -162,7 +163,7 @@
 | `get_fund_quote` | 6 位场外公募基金净值；`nav` 是 `nav_date` 对应的已披露日终净值而非实时价，`accumulated_nav` 为累计净值、`change_pct` 为日涨跌幅；`estimated_nav` 目前恒为 `null`（东方财富单只基金估值接口已下线），QDII 净值可能滞后 1-2 交易日 |
 | `get_capital_flow` | 资金流向（仅 A 股） |
 | `get_news` | 个股相关新闻 |
-| `get_financials` | 财务指标、可选年度 DCF 输入；`include_consensus=true` 查一致预期，`consensus_as_of=YYYY-MM-DD` 查 A 股及美股历史预期。[来源与限制](docs/tool-behavior.md#一致预期) |
+| `get_financials` | 财务指标，传 `as_of` 按披露日截取历史财报（不兼容年度 DCF 输入），省略时可追加年度 DCF 输入；`include_consensus=true` 查一致预期，`consensus_as_of=YYYY-MM-DD` 查 A 股及美股历史预期。[来源与限制](docs/tool-behavior.md#一致预期) |
 | `get_stock_info` | 股票基本信息 |
 | `get_chip_distribution` | 筹码分布 |
 | `get_market_indices` | 主要指数行情 |
@@ -249,12 +250,12 @@
 | 工具 | 说明 |
 |------|------|
 | `compare_stocks` | 比较显式输入的同行指标；检查单位、期间和口径，仅对可比数值排序 |
-| `analyze_disclosure_changes` | 比较新旧公告正文与财务指标，可加 `financial_quality=true` 检查现金转化、应计利润、应收增速差和短债覆盖 |
-| `analyze_portfolio_risk` | 一次性持仓的集中度、行业/币种敞口、价格盈亏、止损情景、可选相关性与市场/行业/个股/汇率压力测试 |
+| `analyze_disclosure_changes` | 比较新旧公告正文与财务指标，可加 `financial_quality=true`、`periods`、`industry` 联查多期现金流/应收/存货/研发资本化/非经常损益异常与适用性 |
+| `analyze_portfolio_risk` | 一次性持仓的集中度、行业/币种敞口、价格盈亏、止损情景、相关性、滚动/下跌相关性、边际/成分风险贡献（MRC/CR）、风格敞口与压力测试 |
 | `plan_portfolio_rebalance` | 按目标权重、整手、费用和现金约束生成先卖后买的调仓计划，返回未满足数量与调后敞口 |
 | `calculate_position_size` | 按现金、风险预算、费用、滑点和交易单位计算本次可买数量 |
-| `calculate_dcf_valuation` | 按显式假设计算达摩达兰式 FCFF DCF、股权价值、每股价值与敏感性；`reverse=true` 配合现价反推隐含营收增速 |
-| `analyze_event_study` | 事件前一交易日收盘至各窗口的股票/基准收益差，标明缺失和重叠样本 |
+| `calculate_dcf_valuation` | 按显式假设计算达摩达兰式 FCFF DCF（含 `reverse=true` 反向求隐含增速）；或 `mode="sotp"` 分部估值并校验防重复计价 |
+| `analyze_event_study` | 事件前后窗口（含负窗口抢跑）股票/基准收益差、盘前/盘后对齐、超预期分组与分位数分布，标明缺失和重叠样本 |
 | `validate_backtest` | 复用现有引擎，滚动训练选候选、样本外验证，比较参数及多个标的 |
 | `compare_analysis_snapshots` | 比较调用方传入的快照，区分新增、删除、变化、数据失效和恢复 |
 | `attribute_portfolio_return` | 单期组合收益归因，分解基准、行业配置、选择、汇率、费用及残差 |
@@ -262,7 +263,7 @@
 | `analyze_earnings_revisions` | 同财年盈利预期变化，按先 EPS 后市盈率拆分股价收益；`mode=surprise` 比较公告前一致预期与实绩 |
 | `estimate_strategy_capacity` | 按日均成交金额和参与率测算策略资金容量及流动性瓶颈 |
 | `find_similar_periods` | 按日收益路径检索历史相似行情，匹配和后续收益均早于查询窗口 |
-| `evaluate_factor` | 横截面因子评估，输出非重叠窗口 IC、RankIC、分层收益和覆盖 |
+| `evaluate_factor` | 横截面因子评估（动量/反转/波动率及价值/质量/成长/预期/回报/风险基本面 PIT 因子），支持行业/市值中性化与分期 IC/RankIC/分层收益比较 |
 
 输入口径和计算限制见[无状态研究说明](skills/stock-analysis/references/stateless-analysis.md)，可运行的请求见[离线样例](tests/fixtures/stateless_analysis.json)。这些工具不保存自选股、账户或分析历史，也不提供调度/通知。输入格式、仓位预算示例与解读边界见 [工具行为与可靠性 · 无状态研究](docs/tool-behavior.md#无状态研究与风险计算)。
 
@@ -443,7 +444,7 @@ npm run build:openclaw && npm run build:dsh   # 构建 OpenClaw / dsh bundle
 ```
 stock-analysis/
 ├── pi/                              # Pi Agent Extension
-│   └── index.ts                     #   注册 83 个工具 + 26 个 skill
+│   └── index.ts                     #   注册 83 个工具 + 27 个 skill
 ├── hermes/                          # Hermes Agent Plugin
 │   ├── plugin.yaml                  #   插件清单
 │   ├── __init__.py                  #   register(ctx) 入口
@@ -480,7 +481,7 @@ stock-analysis/
 │   ├── trading_calendar.py          #   交易日历
 │   └── requirements.txt
 │
-├── skills/                          # 共享 SKILL.md（26 个）
+├── skills/                          # 共享 SKILL.md（27 个）
 │   ├── stock-analysis/              #   综合分析 workflow
 │   ├── stock-screener/              #   选股 workflow
 │   ├── strategy-backtest/           #   回测 + 进化 workflow

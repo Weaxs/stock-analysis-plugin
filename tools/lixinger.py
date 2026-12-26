@@ -97,6 +97,9 @@ def financials_hk(code, periods, annual):
             history.append(entry)
     if not history:
         raise ValueError("Lixinger returned no matching financial periods")
+    # Historical callers need the full provider window before filtering by disclosure date.
+    if periods is None:
+        periods = len(history)
     history = history[:periods]
     latest = history[0]
     result = {

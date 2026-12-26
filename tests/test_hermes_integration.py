@@ -216,6 +216,7 @@ EXPECTED_SKILLS = sorted(
         "wisburg-research",
         "watchlist-digest",
         "thesis-review",
+        "bear-case",
         "event-agenda",
         "paper-trading",
     ]
@@ -655,7 +656,13 @@ def test_run_failure_contract(monkeypatch, code, stdout, error):
 def test_research_symbol_inputs_via_hermes(tmp_path, monkeypatch):
     import shutil
 
-    for file in ("stateless_analysis.py", "_subproc.py", "_stock_codes.py", "cli_budgets.json"):
+    for file in (
+        "stateless_analysis.py",
+        "_research_factors.py",
+        "_subproc.py",
+        "_stock_codes.py",
+        "cli_budgets.json",
+    ):
         shutil.copy(hermes_tools.TOOLS_DIR / file, tmp_path)
     (tmp_path / "backtest.py").write_text(
         """import pandas as pd

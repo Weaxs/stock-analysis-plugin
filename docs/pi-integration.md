@@ -43,7 +43,7 @@ npm install
 
 ## 验证
 
-启动 Pi 后输入 `/skills`，应能看到 26 个 Skill（如 `stock-analysis`、`stock-screener`、`strategy-backtest`）。再问一句：
+启动 Pi 后输入 `/skills`，应能看到 27 个 Skill（如 `stock-analysis`、`stock-screener`、`strategy-backtest`）。再问一句：
 
 ```
 帮我查一下贵州茅台的实时行情
@@ -126,7 +126,7 @@ git pull && npm install
 ```
 stock-analysis-plugin/
 ├── pi/roam/dist/         # 打包时生成的 Roam 看板
-├── pi/index.ts           # Pi Extension 入口，注册 83 个工具和 26 个 Skill
+├── pi/index.ts           # Pi Extension 入口，注册 83 个工具和 27 个 Skill
 ├── tools/                # 共享 Python CLI
 ├── skills/               # SKILL.md
 ├── schemas/ templates/ strategies/

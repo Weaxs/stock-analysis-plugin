@@ -2389,6 +2389,14 @@ def _financials(args):
         return {"error": f"periods must be between 1 and 40, got {periods}"}
     annual = getattr(args, "annual", False)
     market = detect_market(args.symbol)
+    as_of = getattr(args, "as_of", None)
+    if as_of is not None:
+        try:
+            as_of_day = date.fromisoformat(as_of)
+            if as_of_day.isoformat() != as_of or as_of_day > datetime.now(timezone.utc).date():
+                raise ValueError
+        except (TypeError, ValueError):
+            return {"error": "as_of must be YYYY-MM-DD, no later than today (UTC)"}
     cutoff = getattr(args, "consensus_as_of", None)
     if cutoff is not None:
         try:
@@ -2397,14 +2405,92 @@ def _financials(args):
                 raise ValueError
         except (TypeError, ValueError):
             return {"error": "consensus_as_of must be YYYY-MM-DD, no later than today (UTC)"}
-    result = _financials_without_dcf(args, periods, annual, market)
+    if as_of is not None and cutoff is not None and cutoff > as_of:
+        return {"error": "consensus_as_of cannot be later than as_of"}
+    if as_of is not None and getattr(args, "include_dcf_inputs", False):
+        return {"error": "include_dcf_inputs is not supported with as_of (DCF inputs are not point-in-time)"}
+    if as_of is not None and market == "US":
+        try:
+            from sec_edgar import pit_financials
+
+            pit = pit_financials(args.symbol, as_of=as_of, periods=periods, annual=annual)
+            result = {
+                "symbol": args.symbol,
+                "name": pit.get("name"),
+                "source": pit["source"],
+                "currency": pit["currency"],
+                "as_of": as_of,
+                "report_date": pit["periods"][0]["report_date"] if pit["periods"] else None,
+                "periods": pit["periods"],
+                "available_periods": len(pit["periods"]),
+                "pit": pit,
+                "warnings": list(pit.get("warnings", [])),
+            }
+        except Exception as e:
+            result = {"error": error_message(e)}
+    else:
+        raw_result = _financials_without_dcf(args, periods, annual, market)
+        if as_of is not None and "error" not in raw_result:
+            raw_periods = raw_result.get("periods")
+            if raw_periods is None:
+                raw_periods = [raw_result] if raw_result.get("report_date") else []
+            has_disclosure_dates = any(isinstance(row, dict) and row.get("disclosure_date") for row in raw_periods)
+            base_warnings = list(raw_result.get("warnings") or [])
+            if has_disclosure_dates:
+                filtered = [
+                    row
+                    for row in raw_periods
+                    if isinstance(row, dict) and row.get("disclosure_date") and row["disclosure_date"] <= as_of
+                ][:periods]
+                pit_info = {
+                    "as_of": as_of,
+                    "pit_status": "disclosure_date_filtered_no_revision_history",
+                    "periods_before_filter": len(raw_periods),
+                    "periods_after_filter": len(filtered),
+                    "subsequent_revisions": [],
+                    "warnings": [
+                        "Filtered by disclosure_date <= as_of; provider returns latest restated figures and does not expose pre-restatement filing history."
+                    ],
+                }
+            else:
+                filtered = []
+                pit_info = {
+                    "as_of": as_of,
+                    "pit_status": "restated_only_unavailable",
+                    "periods_before_filter": len(raw_periods),
+                    "periods_after_filter": 0,
+                    "subsequent_revisions": [],
+                    "warnings": [
+                        f"Point-in-time financials as of {as_of} are unavailable for market {market} from current free provider (no disclosure_date or filing revision history); restated latest periods and top-level snapshot fields were withheld to prevent look-ahead bias."
+                    ],
+                }
+            # Rebuild a clean dict so latest top-level snapshot metrics never leak past as_of.
+            result = {
+                "symbol": raw_result.get("symbol", args.symbol),
+                **({"name": raw_result["name"]} if raw_result.get("name") is not None else {}),
+                **({"source": raw_result["source"]} if raw_result.get("source") is not None else {}),
+                **({"currency": filtered[0]["currency"]} if filtered and filtered[0].get("currency") else {}),
+                **{
+                    key: raw_result[key]
+                    for key in ("history_units", "accounting_basis")
+                    if filtered and key in raw_result
+                },
+                "as_of": as_of,
+                "report_date": filtered[0].get("report_date") if filtered else None,
+                "periods": filtered,
+                "available_periods": len(filtered),
+                "pit": pit_info,
+                "warnings": base_warnings + pit_info["warnings"],
+            }
+        else:
+            result = raw_result
     if getattr(args, "include_dcf_inputs", False) and "error" not in result:
         result["dcf_inputs"] = _dcf_inputs(args.symbol, periods)
     if cutoff or getattr(args, "include_consensus", False):
         from _consensus import consensus
 
         symbol = _cn_code(args.symbol) if market == "A" else args.symbol
-        result["consensus"] = consensus(symbol, market, _yf_financial_symbol, cutoff, _tushare)
+        result["consensus"] = consensus(symbol, market, _yf_financial_symbol, cutoff or as_of, _tushare)
         if "error" in result and "error" not in result["consensus"]:
             result["financials_error"] = result.pop("error")
             result["symbol"] = args.symbol
@@ -2418,10 +2504,13 @@ def _financials_without_dcf(args, periods, annual, market):
                 try:
                     from lixinger import financials_hk
 
+                    historical = getattr(args, "as_of", None) is not None
                     result = {
                         "symbol": args.symbol,
-                        **financials_hk(args.symbol.split(".")[0].zfill(5), periods, annual),
+                        **financials_hk(args.symbol.split(".")[0].zfill(5), None if historical else periods, annual),
                     }
+                    if historical:
+                        return result
                     snapshot = financials_yf(args.symbol, 1, False)
                     result.update(
                         {
@@ -4332,6 +4421,7 @@ def _build_parser(*, exit_on_error: bool = True) -> argparse.ArgumentParser:
     p_fin.add_argument("symbol")
     p_fin.add_argument("--periods", type=int, default=1)
     p_fin.add_argument("--annual", action="store_true", help="Select annual reports; periods=10 requests ten years")
+    p_fin.add_argument("--as-of", help="Point-in-time financials cutoff YYYY-MM-DD (no look-ahead)")
     p_fin.add_argument("--consensus-as-of", help="Historical analyst estimates through YYYY-MM-DD")
     p_fin.add_argument("--include-consensus", action="store_true", help="Add analyst estimates")
     p_fin.add_argument("--include-dcf-inputs", action="store_true", help="Add annual A/HK/US DCF input fields")

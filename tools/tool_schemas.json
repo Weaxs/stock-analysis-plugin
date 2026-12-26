@@ -612,10 +612,17 @@
           "type": "object",
           "description": "分析模式使用当日实际涨跌停价；缺失时仍可观察承接，配对数量留空。回放在每个 session 提供。",
           "properties": {
-            "lower": { "type": "number" },
-            "upper": { "type": "number" }
+            "lower": {
+              "type": "number"
+            },
+            "upper": {
+              "type": "number"
+            }
           },
-          "required": ["lower", "upper"],
+          "required": [
+            "lower",
+            "upper"
+          ],
           "additionalProperties": false
         },
         "target_price": {
@@ -916,7 +923,7 @@
         },
         "consensus_as_of": {
           "type": "string",
-          "description": "A 股及美股预期截止日 YYYY-MM-DD（含）。A 股用 RQDATAC_CONF 或 TUSHARE_TOKEN（研报重建），美国用 FISCAL_API_KEY。自动开启预期查询，仅限制 consensus，不回填当前预期。财报超预期须用公告日前一天或更早。"
+          "description": "A 股及美股预期截止日 YYYY-MM-DD（含）。A 股用 RQDATAC_CONF 或 TUSHARE_TOKEN（研报重建），美国用 FISCAL_API_KEY。与 as_of 同用时不得晚于 as_of。自动开启预期查询，仅限制 consensus，不回填当前预期。财报超预期须用公告日前一天或更早。"
         },
         "include_consensus": {
           "type": "boolean",
@@ -925,6 +932,10 @@
         "include_dcf_inputs": {
           "type": "boolean",
           "description": "追加A/港/美股年度DCF输入（收入/EBIT/税/现金流/资本开支/现金/债务/租赁负债/少数股东/股本），默认false"
+        },
+        "as_of": {
+          "type": "string",
+          "description": "时点财务截止日 YYYY-MM-DD（含）。不可同时请求 DCF 输入，附加一致预期默认沿用该截止日。美股按 SEC companyfacts 实际披露日还原当时可见数据并列后续修订；A/港股按披露日过滤或明示仅最新重述口径不可用，防止未来函数。"
         }
       },
       "required": [
@@ -2242,6 +2253,71 @@
         "financial_quality": {
           "type": "boolean",
           "description": "默认 false。相邻两期同口径 metrics 使用 net_income、operating_cash_flow、total_assets、revenue、accounts_receivable、unrestricted_cash、debt_due_12m。unit 含币种和数量级，缺失不填零。"
+        },
+        "periods": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "period": {
+                "type": "string",
+                "description": "报告期标识，如FY2023"
+              },
+              "metrics": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "description": "指标名，如pe/roe/net_income"
+                    },
+                    "value": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "有限数值；缺失为null"
+                    },
+                    "unit": {
+                      "type": "string",
+                      "description": "精确单位，如multiple/percent/fraction/CNY/USD"
+                    },
+                    "basis": {
+                      "type": "string",
+                      "description": "口径，如TTM/annual/consolidated；区分累计与单季"
+                    },
+                    "source": {
+                      "type": "string",
+                      "description": "原始证据URL或字段路径"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "value",
+                    "unit",
+                    "basis"
+                  ],
+                  "additionalProperties": false
+                },
+                "description": "结构化指标，单位、口径明确，缺失不填零"
+              }
+            },
+            "required": [
+              "period",
+              "metrics"
+            ],
+            "additionalProperties": false
+          },
+          "description": "可选2..20期连续财务指标序列（从早到晚，统一使用 YYYY、FY2024、2024Q1 或 YYYY-MM-DD 格式），用于多期现金流、应收、存货、研发资本化与非经常损益异常联查"
+        },
+        "industry": {
+          "type": "string",
+          "description": "可选行业类别（如bank/insurance/financial/real_estate/software/general），用于说明财务异常指标的适用性与豁免边界"
         }
       },
       "required": [
@@ -2253,7 +2329,7 @@
   },
   {
     "name": "analyze_portfolio_risk",
-    "description": "无状态现货多头组合风险与压力测试：输入持仓、基准币种现金与汇率，返回集中度、币种/行业敞口、价格盈亏、止损情景及可选市场/行业/个股/汇率冲击损益。缺汇率报错；不保存账户。",
+    "description": "无状态组合风险分析：按持仓、现金、汇率和可选历史收盘价计算总权益、敞口、HHI、两两/滚动/下跌相关性、边际与成分风险贡献(MRC/CR)、风格敞口及压力测试。不访问券商账户。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -2461,6 +2537,73 @@
             "additionalProperties": false
           },
           "description": "可选压力情景；所有冲击均为比例，由共享核心计算"
+        },
+        "rolling_window": {
+          "type": "integer",
+          "description": "可选滚动相关性窗口（交易日数5..252）"
+        },
+        "downside_threshold": {
+          "type": "number",
+          "description": "可选下跌日日收益阈值（-0.5..0，默认0），按基准或组合总权益权重计算下跌相关性，现金和缺失持仓收益按零计"
+        },
+        "benchmark_history": {
+          "type": "object",
+          "properties": {
+            "symbol": {
+              "type": "string",
+              "description": "基准代码"
+            },
+            "prices": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "date": {
+                    "type": "string",
+                    "description": "YYYY-MM-DD，唯一日期"
+                  },
+                  "close": {
+                    "type": "number",
+                    "description": "正有限收盘价"
+                  }
+                },
+                "required": [
+                  "date",
+                  "close"
+                ],
+                "additionalProperties": false
+              },
+              "description": "完整日K收盘序列，2..20000条，不得跨股票或混用复权口径"
+            }
+          },
+          "required": [
+            "prices"
+          ],
+          "additionalProperties": false,
+          "description": "可选基准日线收盘序列，用于定义下跌相关性基准日"
+        },
+        "style_exposures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "symbol": {
+                "type": "string",
+                "description": "持仓标的代码"
+              },
+              "factors": {
+                "type": "object",
+                "additionalProperties": true,
+                "description": "风格因子暴露映射（如size/value/momentum/volatility等）"
+              }
+            },
+            "required": [
+              "symbol",
+              "factors"
+            ],
+            "additionalProperties": false
+          },
+          "description": "可选持仓风格因子暴露，汇总组合加权风格敞口"
         }
       },
       "required": [
@@ -2675,7 +2818,7 @@
   },
   {
     "name": "calculate_dcf_valuation",
-    "description": "无状态达摩达兰式FCFF DCF：输入收入、增长、营业利润率、税率、销售资本比、逐年WACC、永续增长与ROIC及股权桥，输出企业价值、股权价值、每股价值、终值占比和3x3敏感性；不取数、不估WACC、不生成买卖信号。可反推市价隐含的恒定营收增速。",
+    "description": "无状态DCF/SOTP估值：默认mode='dcf'按达摩达兰FCFF模型估值（支持reverse=true反向求隐含增速）；mode='sotp'按业务分部（EV/EBITDA、EV/Sales、P/E、P/B或显式值）估值，扣除总部费用与少数权益并校验防重复计价。所有假设由调用方提供，不作为买卖信号。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -2737,11 +2880,11 @@
         },
         "cash": {
           "type": "number",
-          "description": "现金，默认0"
+          "description": "现金，默认0。SOTP 仅传母公司及 EV 分部按持股比例归属的金额，排除权益估值已涵盖的部分"
         },
         "debt": {
           "type": "number",
-          "description": "有息债务，默认0"
+          "description": "有息债务，默认0。SOTP 仅传母公司及 EV 分部按持股比例归属的金额，排除权益估值已涵盖的部分"
         },
         "minority_interests": {
           "type": "number",
@@ -2766,20 +2909,104 @@
         "reverse": {
           "type": "boolean",
           "description": "默认 false。true 需 current_price，按预测年数求恒定增长率，保留正向估值。"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "dcf",
+            "sotp"
+          ],
+          "description": "估值模式：dcf（默认）或 sotp（分部估值）"
+        },
+        "segments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "业务分部名称（唯一）"
+              },
+              "method": {
+                "type": "string",
+                "enum": [
+                  "ev_ebitda",
+                  "ev_sales",
+                  "pe",
+                  "pb",
+                  "explicit_ev",
+                  "explicit_equity"
+                ],
+                "description": "分部估值法"
+              },
+              "metric_value": {
+                "type": "number",
+                "description": "倍数法基数（如EBITDA/营收/净利润/净资产，非负）"
+              },
+              "multiple": {
+                "type": "number",
+                "description": "正估值倍数"
+              },
+              "value": {
+                "type": "number",
+                "description": "explicit_ev/explicit_equity模式下的显式估值金额"
+              },
+              "ownership_pct": {
+                "type": "number",
+                "description": "归属母公司持股比例0..1，默认1"
+              },
+              "consolidated": {
+                "type": "boolean",
+                "description": "是否并表，默认true"
+              },
+              "is_nonoperating": {
+                "type": "boolean",
+                "description": "是否属于非经营/投资类分部，默认false"
+              },
+              "notes": {
+                "type": "string",
+                "description": "可选估值依据说明"
+              }
+            },
+            "required": [
+              "name",
+              "method"
+            ],
+            "additionalProperties": false
+          },
+          "description": "mode='sotp'必需，1..30个业务分部"
+        },
+        "corporate_overhead": {
+          "type": "object",
+          "properties": {
+            "annual_cost": {
+              "type": "number",
+              "description": "年度未分配总部费用（非负）"
+            },
+            "multiple": {
+              "type": "number",
+              "description": "总部费用资本化倍数（正数）"
+            },
+            "value": {
+              "type": "number",
+              "description": "或直接传入总部费用扣减现值（非负）"
+            }
+          },
+          "additionalProperties": false,
+          "description": "可选总部未分配费用扣减"
+        },
+        "conglomerate_discount": {
+          "type": "number",
+          "description": "可选多元化折价比例0..0.5，默认0"
+        },
+        "allow_additional_minority_deduction": {
+          "type": "boolean",
+          "description": "默认false；当分部已按ownership_pct<1扣减少数权益且顶层仍传minority_interests>0时须显式确认无重复扣减"
         }
       },
       "required": [
         "currency",
         "units",
-        "base_revenue",
-        "revenue_growth",
-        "operating_margin",
-        "tax_rate",
-        "sales_to_capital",
-        "wacc",
-        "terminal_growth",
-        "terminal_wacc",
-        "terminal_roic",
         "diluted_shares"
       ],
       "additionalProperties": false
@@ -2787,7 +3014,7 @@
   },
   {
     "name": "analyze_event_study",
-    "description": "无状态事件研究：提供同市场股票及基准完整价格、事件日期；事件前一交易日收盘为基点，计算交易日窗口收益差。缺窗口/基准为null，标注重叠，不推断因果。",
+    "description": "无状态事件研究与PEAD漂移：支持正负窗口（负窗口衡量事件前抢跑）、盘前/盘后交易日对齐、超预期分组与超额收益分布统计。缺窗口/基准为null，标注重叠，不推断因果。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -2851,7 +3078,7 @@
           "type": "array",
           "items": {
             "type": "number",
-            "description": "0=事件日，1=下一交易日；整数0..250"
+            "description": "0=事件日，1=下一交易日，负数=事件前抢跑窗口；整数-250..250"
           },
           "description": "1..20个窗口，默认0/1/5/10/20"
         },
@@ -2870,11 +3097,60 @@
         "benchmark": {
           "type": "string",
           "description": "同市场基准代码；与symbol一起使用"
+        },
+        "event_details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "date": {
+                "type": "string",
+                "description": "公告日期YYYY-MM-DD"
+              },
+              "release_session": {
+                "type": "string",
+                "enum": [
+                  "before_open",
+                  "after_close",
+                  "intraday"
+                ],
+                "description": "发布时段：after_close自动对齐到下一个交易日"
+              },
+              "surprise_bucket": {
+                "type": "string",
+                "enum": [
+                  "beat",
+                  "miss",
+                  "inline",
+                  "unknown"
+                ],
+                "description": "超预期分组"
+              },
+              "surprise_pct": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "可选超预期幅度(%)"
+              },
+              "label": {
+                "type": "string",
+                "description": "可选事件标签，如2025Q4"
+              }
+            },
+            "required": [
+              "date"
+            ],
+            "additionalProperties": false
+          },
+          "description": "可选1..100条结构化事件（支持盘前盘后对齐与超预期分组）；可替代或补充event_dates"
         }
       },
-      "required": [
-        "event_dates"
-      ],
+      "required": [],
       "additionalProperties": false
     }
   },
@@ -3318,7 +3594,7 @@
   },
   {
     "name": "evaluate_factor",
-    "description": "横截面因子评估，输出非重叠窗口 IC、RankIC、分层收益和覆盖。传 datasets 或 symbols + start_date + end_date。",
+    "description": "横截面因子评估：支持动量/反转/波动率及价值/质量/成长/预期/回报/风险基本面因子（严格按filed_date时点对齐），支持行业/市值中性化与分期IC/RankIC/分层收益比较。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -3327,9 +3603,15 @@
           "enum": [
             "momentum",
             "reversal",
-            "volatility"
+            "volatility",
+            "value",
+            "quality",
+            "growth",
+            "expectation",
+            "return",
+            "risk"
           ],
-          "description": "动量、反转或波动率"
+          "description": "价格因子（momentum/reversal/volatility）或基本面因子（value/quality/growth/expectation/return/risk）"
         },
         "lookback": {
           "type": "integer",
@@ -3365,11 +3647,119 @@
         "end_date": {
           "type": "string",
           "description": "YYYY-MM-DD"
+        },
+        "fundamental_panels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "symbol": {
+                "type": "string",
+                "description": "标的代码"
+              },
+              "records": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "filed_date": {
+                      "type": "string",
+                      "description": "实际披露日YYYY-MM-DD（严格<=观察日）"
+                    },
+                    "period_end": {
+                      "type": "string",
+                      "description": "可选报告期末YYYY-MM-DD，不得晚于披露日。同一标的所有记录须统一填写或全部省略"
+                    },
+                    "sector": {
+                      "type": "string",
+                      "description": "可选行业分类（用于行业中性化）"
+                    },
+                    "market_cap": {
+                      "type": "number",
+                      "description": "可选总市值（正数，用于市值中性化）"
+                    },
+                    "metrics": {
+                      "type": "object",
+                      "additionalProperties": true,
+                      "description": "时点基本面指标字典（如roe/pe/revenue_growth/debt_to_equity等）"
+                    }
+                  },
+                  "required": [
+                    "filed_date",
+                    "metrics"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "symbol",
+              "records"
+            ],
+            "additionalProperties": false
+          },
+          "description": "可选时点基本面面板（含filed_date、指标、行业及市值）；基本面因子与中性化使用"
+        },
+        "metric": {
+          "type": "string",
+          "description": "可显式指定面板指标。美股自动 SEC 支持 quality（roe/gross_margin/cash_conversion）、growth（revenue_growth/net_income_growth）、risk（debt_to_equity）。其他因子需传面板或显式指定上述指标"
+        },
+        "direction": {
+          "type": "integer",
+          "enum": [
+            1,
+            -1
+          ],
+          "description": "1 保留因子原始评分，-1 反转评分。显式指定同一候选指标时仍沿用其变换，如价值因子取正市盈率的倒数"
+        },
+        "neutralize_by": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "sector",
+              "market_cap"
+            ]
+          },
+          "description": "可选截面中性化维度：sector（行业去均值）和/或 market_cap（对数市值OLS残差）"
+        },
+        "subperiods": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string",
+                "description": "分期标签，如train/oos"
+              },
+              "start_date": {
+                "type": "string",
+                "description": "YYYY-MM-DD"
+              },
+              "end_date": {
+                "type": "string",
+                "description": "YYYY-MM-DD"
+              }
+            },
+            "required": [
+              "label",
+              "start_date",
+              "end_date"
+            ],
+            "additionalProperties": false
+          },
+          "description": "可选显式分期比较区间（与subperiod_mode互斥）"
+        },
+        "subperiod_mode": {
+          "type": "string",
+          "enum": [
+            "yearly"
+          ],
+          "description": "可选自动按自然年分期比较（与subperiods互斥）"
         }
       },
       "required": [
         "factor",
-        "lookback",
         "horizon",
         "groups"
       ],
