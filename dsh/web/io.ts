@@ -20,7 +20,8 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   try {
     let response: Response;
     try {
-      response = await fetch(path, { ...options, signal: controller.signal });
+      const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
+      response = await fetch(path, { ...options, signal });
     } catch (error) {
       throw new Error((error as Error).name === "AbortError" ? "行情服务响应超时" : "无法连接行情服务，请检查连接后重试");
     }

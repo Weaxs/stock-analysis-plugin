@@ -104,6 +104,7 @@ function annualCharts(body: HTMLElement, data: Details) {
 
 export function showFundamentals(symbol: string) {
   const dialog = el("dialog", "fin-dialog");
+  const controller = new AbortController();
   dialog.setAttribute("aria-label", symbol + " 财务与日历");
   const head = el("div", "fin-head");
   const close = el("button", "", "关闭");
@@ -124,11 +125,12 @@ export function showFundamentals(symbol: string) {
       if (panel.childElementCount) return;
       panel.replaceChildren(note("正在查询" + label + "…"));
       try {
-        const data = await api<Details>("./api/fundamentals?symbol=" + encodeURIComponent(symbol) + "&view=" + view);
+        const data = await api<Details>("./api/fundamentals?symbol=" + encodeURIComponent(symbol) + "&view=" + view, { signal: controller.signal });
         panel.replaceChildren();
         render(panel, data);
         for (const warning of data.warnings) panel.append(el("p", "fin-warning", warning));
       } catch (error) {
+        if (controller.signal.aborted) return;
         const retry = el("button", "", "重试");
         retry.onclick = () => { panel.replaceChildren(); tab.click(); };
         panel.replaceChildren(el("p", "fin-warning", (error as Error).message), retry);
@@ -138,7 +140,7 @@ export function showFundamentals(symbol: string) {
     body.append(panel);
   }
   dialog.append(head, tabs, body);
-  dialog.onclose = () => dialog.remove();
+  dialog.onclose = () => { controller.abort(); dialog.remove(); };
   document.body.append(dialog);
   dialog.showModal();
   tabs.querySelector("button")!.click();

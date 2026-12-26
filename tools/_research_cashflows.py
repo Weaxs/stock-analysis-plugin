@@ -127,7 +127,7 @@ def dividend_income(data, number, positive, integer, text, rows, iso_day):
         key = date(start.year + year, month + 1, 1).isoformat()[:7]
         months[key] = {"month": key, "announced_net": 0, "estimated_net": 0, "reinvested": 0, "payments": []}
 
-    seen, holdings, purchases = set(), {}, {}
+    seen, holdings, currencies, purchases = set(), {}, {}, {}
     payments = rows(data["payments"], "payments", minimum=0, maximum=2000)
     excluded = 0
     for row in sorted(payments, key=lambda r: iso_day(r["payment_date"])):
@@ -138,9 +138,12 @@ def dividend_income(data, number, positive, integer, text, rows, iso_day):
         symbol = _canonical_symbol(text(row["symbol"], "symbol"))
         base = Decimal(str(positive(row["shares"], "shares")))
         local = text(row["currency"], "currency").upper()
-        if holdings.setdefault(symbol, (base, local)) != (base, local):
-            raise ValueError("inconsistent opening shares or currency")
         ex = iso_day(row["ex_date"])
+        if currencies.setdefault(symbol, local) != local:
+            raise ValueError("inconsistent currency")
+        # Pre-window entitlements may predate changes already included in opening shares.
+        if ex >= start.isoformat() and holdings.setdefault(symbol, base) != base:
+            raise ValueError("inconsistent opening shares")
         status = row["status"]
         if status not in ("announced", "estimated") or ex > paid or (symbol, ex) in seen:
             raise ValueError("invalid or duplicate payment")

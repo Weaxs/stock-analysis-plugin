@@ -885,8 +885,11 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
       const rest = url.pathname.slice(DASHBOARD_BASE.length) || "/";
       if (rest.startsWith("/api/")) {
         assertApiAccess(req);
-        const { status, value } = await api(rest, req.method, url.searchParams, () => readBodyText(req));
-        return sendJson(res, status, value);
+        const client = rest === "/api/comparison" || rest === "/api/fundamentals" ? new AbortController() : undefined;
+        if (client) res.once("close", () => { if (!res.writableEnded) client.abort(); });
+        const { status, value } = await api(rest, req.method, url.searchParams, () => readBodyText(req), client?.signal);
+        if (!client?.signal.aborted) sendJson(res, status, value);
+        return;
       }
       if (req.method !== "GET" && req.method !== "HEAD") return sendJson(res, 404, { error: "Not found" });
 

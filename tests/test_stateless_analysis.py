@@ -3118,3 +3118,27 @@ def test_dividend_window_filters_by_payment_date_before_reinvestment():
     assert income["excluded_payments"] == 2
     assert income["months"][0]["net"] == 10
     assert income["months"][0]["target_gap"] == 10
+
+
+def test_prior_ex_date_uses_entitled_shares_separately_from_opening_shares():
+    prior = dict(
+        symbol="ABC",
+        currency="USD",
+        shares=100,
+        per_share=1,
+        tax_rate=0,
+        fx=1,
+        status="announced",
+        ex_date="2025-12-20",
+        payment_date="2026-01-05",
+        source="IR",
+        reinvest_price=10,
+    )
+    later = dict(prior, shares=110, ex_date="2026-01-10", payment_date="2026-02-05")
+    del later["reinvest_price"]
+    data = dict(currency="USD", monthly_target=110, start_month="2026-01", months=2, payments=[prior, later])
+    code, result = invoke("attribution", {"dividend_income": data})
+    assert code == 0
+    jan, feb = result["dividend_income"]["months"]
+    assert jan["announced_net"] == 100
+    assert feb["announced_net"] == 110 and feb["estimated_net"] == 10

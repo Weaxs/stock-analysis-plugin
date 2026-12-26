@@ -3646,7 +3646,7 @@
               "type": "array",
               "items": {
                 "type": "object",
-                "description": "每标的每除息日一行。status 为 announced 或 estimated。shares 为固定初始股数，per_share 原币税前股息，tax_rate 小数，fx 每原币折合目标币金额。可传原币 reinvest_price 将税后金额全额再投资。",
+                "description": "每标的每除息日一行。status 为 announced 或 estimated。shares 为窗口期初股数，若窗口前已除息则填该次享有分红的实际股数，per_share 原币税前股息，tax_rate 小数，fx 每原币折合目标币金额。可传原币 reinvest_price 将税后金额全额再投资。",
                 "properties": {
                   "symbol": {
                     "type": "string"

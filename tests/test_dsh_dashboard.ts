@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolvePython } from "../scripts/venv-python.mjs";
+import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
 import { execFileSync, spawn } from "node:child_process";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -39,7 +40,7 @@ function mockResponse() {
   let status = 0;
   let headers: Record<string, unknown> = {};
   let body = "";
-  const res = {
+  const res = Object.assign(new EventEmitter(), {
     writeHead(code: number, value?: Record<string, unknown>) {
       status = code;
       headers = value ?? {};
@@ -49,7 +50,7 @@ function mockResponse() {
       if (chunk !== undefined) body += String(chunk);
       return this;
     },
-  } as ServerResponse;
+  }) as ServerResponse;
   return { res, status: () => status, headers: () => headers, body: () => body, json: () => JSON.parse(body) };
 }
 
@@ -218,16 +219,26 @@ try {
     const file = join(temp, "busy.json");
     writeWatchlist(file, ["AAPL"]);
     let blocked = 0;
+    const calendarSignals: AbortSignal[] = [];
     const dashboard = createDashboardHandler({
       webDir, watchlistFile: file,
       runPy: async (_script, args, _timeout, signal) => {
         if (args[0] === "valuation_history") return '{"metrics":{"pb":{"current":3}}}';
-        blocked++;
+        if (args[0] === "dividends" || args[0] === "earnings_calendar") calendarSignals.push(signal!);
+        else blocked++;
         return new Promise<string>((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));
       },
     });
     try {
       await call(dashboard, get("/stock-analysis/api/snapshot?region=cn"));
+      const client = mockResponse();
+      const calendar = dashboard(get("/stock-analysis/api/fundamentals?symbol=AAPL&view=calendar"), client.res);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(calendarSignals.length, 1);
+      client.res.emit("close");
+      assert(calendarSignals[0].aborted, "disconnect cancels running calendar request");
+      await calendar;
+      assert.equal(calendarSignals.length, 1, "cancelled queued requests must never reach Python");
       const controller = new AbortController();
       const pending = dashboard.api("/api/fundamentals", "GET", new URLSearchParams("symbol=AAPL&view=valuation"),
         async () => "", controller.signal);
