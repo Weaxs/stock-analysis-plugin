@@ -68,6 +68,7 @@ def test_hk_cutoff_precedes_limit(monkeypatch):
     args.as_of = "2024-05-01"
     result = stock_data.cmd_financials(args)
     assert [r["report_date"] for r in result["periods"]] == ["2023-12-31"]
+    assert result["history_units"]["roe"] == "percent"
     assert "market_cap" not in result and result.get("currency") != "USD"
     rows[:] = [rows[1]]
     assert stock_data.cmd_financials(args)["report_date"] == "2023-12-31"
@@ -101,3 +102,18 @@ def test_annual_report_preferred_and_revision_reversion_retained(monkeypatch):
     pit = sec_edgar.pit_financials("ABC", "2024-03-01")
     assert [r["revised_value"] for r in pit["subsequent_revisions"]] == [580, 600]
     assert [r["revenue"] for r in pit["periods"]] == [600]
+
+
+def test_future_annual_flow_cannot_replace_visible_quarter(monkeypatch):
+    q = dict(start="2022-10-01", end="2022-12-31", filed="2023-01-05", form="10-K", fp="FY", val=10)
+    fy = dict(q, start="2022-01-01", filed="2023-02-05", val=50)
+    _facts(monkeypatch, Revenues=[q, fy], Assets=[dict(q, val=100)])
+    row = sec_edgar.pit_financials("ABC", "2023-01-10")["periods"][0]
+    assert (row["report_type"], row["revenue"], row["total_assets"]) == ("quarterly", 10, 100)
+    assert sec_edgar.pit_financials("ABC", "2023-01-10", annual=True)["periods"] == []
+    assert sec_edgar.pit_financials("ABC", "2023-02-06")["periods"][0]["revenue"] == 50
+
+
+def test_no_supported_sec_facts_is_not_a_successful_reconstruction(monkeypatch):
+    monkeypatch.setattr(sec_edgar, "company_facts", lambda symbol: {"facts": {"ifrs-full": {}}})
+    assert sec_edgar.pit_financials("ABC", "2023-01-10")["pit_status"] == "unsupported_sec_facts"

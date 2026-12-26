@@ -132,3 +132,14 @@ def test_unsupported_sec_metric_cli_returns_safe_actionable_error():
     error = json.loads(proc.stdout)["error"]
     assert "fundamental_panels" in error and "roe" in error
     assert "private_metric" not in error
+
+
+@pytest.mark.parametrize("kind,metric", [("value", "pe"), ("risk", "debt_to_equity")])
+def test_explicit_metric_preserves_scoring(kind, metric):
+    p = panel_input()
+    p["factor"] = kind
+    for i, panel in enumerate(p["fundamental_panels"], 1):
+        panel["records"][0]["metrics"] = {metric: i * 10}
+    assert sa.factor(p)["periods"][0]["rank_ic"] == pytest.approx(-1)
+    assert sa.factor(dict(p, metric=metric))["periods"] == sa.factor(p)["periods"]
+    assert sa.factor(dict(p, metric=metric, direction=-1))["periods"][0]["rank_ic"] == pytest.approx(1)

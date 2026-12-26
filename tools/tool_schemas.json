@@ -2261,7 +2261,7 @@
             "properties": {
               "period": {
                 "type": "string",
-                "description": "报告期标识，如2023年度"
+                "description": "报告期标识，如FY2023"
               },
               "metrics": {
                 "type": "array",
@@ -3710,7 +3710,7 @@
             1,
             -1
           ],
-          "description": "可选因子方向覆盖：1正向，-1反向"
+          "description": "1 保留因子原始评分，-1 反转评分。显式指定同一候选指标时仍沿用其变换，如价值因子取正市盈率的倒数"
         },
         "neutralize_by": {
           "type": "array",

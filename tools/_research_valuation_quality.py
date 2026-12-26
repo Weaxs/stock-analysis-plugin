@@ -237,12 +237,15 @@ def evaluate_multi_period_anomalies(
                 {"code": code, "metric": metric, "severity": severity, "periods": periods_hit, "detail": detail}
             )
 
+    def same_basis(labels, metric):
+        return len({row["metrics"][metric]["basis"] for row in norm_periods if row["period"] in labels}) == 1
+
     low_cc = [
         s["period"]
         for s in series
         if s["metrics"]["cash_conversion"] is not None and s["metrics"]["cash_conversion"] < 0.7
     ]
-    if len(low_cc) >= 2:
+    if len(low_cc) >= 2 and same_basis(low_cc, "net_income"):
         _add_flag(
             "persistent_low_cash_conversion",
             "cash_conversion",
@@ -300,7 +303,11 @@ def evaluate_multi_period_anomalies(
         for s in series
         if s["metrics"]["rd_capitalization_ratio"] is not None
     ]
-    if len(rd_caps) >= 2 and (rd_caps[-1][1] - rd_caps[0][1]) > 0.10:
+    if (
+        len(rd_caps) >= 2
+        and same_basis([rd_caps[0][0], rd_caps[-1][0]], "capitalized_rd")
+        and (rd_caps[-1][1] - rd_caps[0][1]) > 0.10
+    ):
         _add_flag(
             "rising_rd_capitalization",
             "rd_capitalization_ratio",

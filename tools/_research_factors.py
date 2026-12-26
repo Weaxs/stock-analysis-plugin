@@ -124,7 +124,9 @@ def latest_pit_record(records: list[dict], as_of_day: str) -> dict | None:
 
 def fundamental_scores(records: dict[str, dict], kind: str, metric: str | None, direction: int | None):
     """Choose by current coverage only, breaking ties by declared candidate priority."""
-    candidates = [(metric, "pos")] if metric else FUNDAMENTAL_METRIC_CANDIDATES[kind]
+    candidates = FUNDAMENTAL_METRIC_CANDIDATES[kind]
+    if metric:
+        candidates = [(metric, dict(candidates).get(metric, "pos"))]
     best_key, best_scores = None, {}
     for key, mode in candidates:
         scores = {}

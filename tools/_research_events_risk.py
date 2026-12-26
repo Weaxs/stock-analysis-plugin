@@ -365,6 +365,8 @@ def compute_risk_contribution(histories: dict[str, dict[str, float]], positions:
     if mat.shape[1] < 3 or not np.isfinite(mat).all():
         return None
 
+    # Mean rounding can give a constant series a spurious share of risk.
+    mat[np.all(mat == mat[:, :1], axis=1)] = 0.0
     cov = np.cov(mat, ddof=1)
     if cov.ndim == 0 or not np.isfinite(cov).all():
         return None

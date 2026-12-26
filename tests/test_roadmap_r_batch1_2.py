@@ -265,6 +265,10 @@ def test_r2_multi_period_financial_anomalies_and_industry_applicability():
     assert "rising_rd_capitalization" in flag_codes
     assert "high_non_recurring_share" in flag_codes
 
+    parent = dict(p2022, metrics=[dict(m, basis="parent") for m in p2022["metrics"]])
+    mixed = sa.disclosure({**payload, "periods": [parent, p2024]})["financial_quality"]["multi_period"]
+    assert not {"persistent_low_cash_conversion", "rising_rd_capitalization"} & {f["code"] for f in mixed["flags"]}
+
     # Bank industry exempts industrial working-capital anomaly flags
     bank_res = sa.disclosure({**payload, "industry": "bank"})
     bank_mp = bank_res["financial_quality"]["multi_period"]
@@ -823,3 +827,20 @@ def test_constant_rolling_and_mismatched_downside_intervals():
     down = compute_downside_correlations(histories, [], benchmark_prices={0: 10, 2: 8})
     assert down[0]["downside_samples"] == 0
     assert compute_rolling_correlations(histories, 7)[0]["rolling_points"] == 0
+
+
+def test_constant_histories_have_no_risk_to_allocate():
+    prices = _make_price_series(
+        "2025-01-02", [10000000, 13000000, 16900000, 21970000, 28561000, 37129300, 48268090, 62748517]
+    )
+    p = {
+        "base_currency": "USD",
+        "cash": 0,
+        "positions": [{"symbol": s, "quantity": 1, "price": 10, "currency": "USD"} for s in ("AAA", "BBB")],
+        "histories": [{"symbol": s, "prices": prices} for s in ("AAA", "BBB")],
+    }
+    assert "risk_contribution" not in sa.portfolio(p)
+    p["histories"][1]["prices"] = _make_price_series("2025-01-02", [100, 102, 98, 101, 96, 99, 103, 97])
+    risk = sa.portfolio(p)["risk_contribution"]
+    assert risk["positions"][0]["standalone_daily_vol"] == 0
+    assert risk["positions"][0]["risk_contribution_pct"] == 0

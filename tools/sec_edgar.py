@@ -553,21 +553,20 @@ def _pit_unit_for(key: str) -> str:
     return "USD"
 
 
-def _pit_row_matches(row: dict, is_instant: bool, annual: bool) -> bool:
-    forms = PIT_ALLOWED_FORMS_ANNUAL if annual else PIT_ALLOWED_FORMS_ALL
-    if row.get("form") not in forms or not row.get("filed") or not row.get("end"):
+def _pit_row_matches(row: dict, is_instant: bool) -> bool:
+    if row.get("form") not in PIT_ALLOWED_FORMS_ALL or not row.get("filed") or not row.get("end"):
         return False
     if is_instant:
         return True
     if "start" not in row:
         return False
     days = (date.fromisoformat(row["end"]) - date.fromisoformat(row["start"])).days
-    if annual:
-        return row.get("fp") == "FY" and 300 <= days <= 400
-    return (80 <= days <= 100) or (row.get("fp") == "FY" and 300 <= days <= 400)
+    return (80 <= days <= 100) or (
+        row["form"] in PIT_ALLOWED_FORMS_ANNUAL and row.get("fp") == "FY" and 300 <= days <= 400
+    )
 
 
-def _collect_pit_rows(gaap: dict, annual: bool) -> dict:
+def _collect_pit_rows(gaap: dict, annual: bool, as_of: str | None = None) -> dict:
     """Group disclosures by reporting period, resolving competing tags within each filing date."""
     by_period = {}
     balances = {}
@@ -577,7 +576,7 @@ def _collect_pit_rows(gaap: dict, annual: bool) -> dict:
             for tag in tags:
                 for row in gaap.get(tag, {}).get("units", {}).get(unit, []):
                     # Quarterly filings can revise an annual balance.
-                    if not _pit_row_matches(row, instant, annual and not instant):
+                    if not _pit_row_matches(row, instant):
                         continue
                     end = row["end"]
                     if instant:
@@ -594,10 +593,13 @@ def _collect_pit_rows(gaap: dict, annual: bool) -> dict:
                     ):
                         filings[row["filed"]] = (tag, row)
 
+    def visible_flow(end, yearly):
+        flows = by_period.get((end, yearly), {})
+        return any(as_of is None or day <= as_of for filings in flows.values() for day in filings)
+
     for end, metrics in balances.items():
-        if (end, True) in by_period or (end, False) in by_period:
-            is_annual = (end, True) in by_period
-        else:
+        is_annual = visible_flow(end, True)
+        if not is_annual and not visible_flow(end, False):
             # Balance-only periods follow their first disclosure, never a later comparison.
             first = min((row for filings in metrics.values() for _, row in filings.values()), key=lambda r: r["filed"])
             is_annual = first["form"] in PIT_ALLOWED_FORMS_ANNUAL
@@ -607,6 +609,7 @@ def _collect_pit_rows(gaap: dict, annual: bool) -> dict:
     return {
         period: {metric: [filings[day][1] for day in sorted(filings)] for metric, filings in metrics.items()}
         for period, metrics in by_period.items()
+        if not annual or period[1]
     }
 
 
@@ -615,7 +618,18 @@ def pit_financials(symbol: str, as_of: str, periods: int = 4, annual: bool = Fal
     data = company_facts(symbol)
     gaap = data.get("facts", {}).get("us-gaap", {})
 
-    by_period = _collect_pit_rows(gaap, annual=annual)
+    by_period = _collect_pit_rows(gaap, annual=annual, as_of=as_of)
+    if not by_period:
+        return {
+            "source": "sec_companyfacts",
+            "name": data.get("entityName"),
+            "as_of": as_of,
+            "pit_status": "unsupported_sec_facts",
+            "currency": None,
+            "periods": [],
+            "subsequent_revisions": [],
+            "warnings": ["No supported US GAAP facts for the requested reporting frequency and units."],
+        }
 
     pit_periods = []
     subsequent_revisions = []

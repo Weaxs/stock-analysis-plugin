@@ -2470,6 +2470,11 @@ def _financials(args):
                 **({"name": raw_result["name"]} if raw_result.get("name") is not None else {}),
                 **({"source": raw_result["source"]} if raw_result.get("source") is not None else {}),
                 **({"currency": filtered[0]["currency"]} if filtered and filtered[0].get("currency") else {}),
+                **{
+                    key: raw_result[key]
+                    for key in ("history_units", "accounting_basis")
+                    if filtered and key in raw_result
+                },
                 "as_of": as_of,
                 "report_date": filtered[0].get("report_date") if filtered else None,
                 "periods": filtered,
