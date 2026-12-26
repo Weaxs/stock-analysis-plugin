@@ -237,22 +237,25 @@ def evaluate_multi_period_anomalies(
                 {"code": code, "metric": metric, "severity": severity, "periods": periods_hit, "detail": detail}
             )
 
-    def same_basis(labels, metric):
-        return len({row["metrics"][metric]["basis"] for row in norm_periods if row["period"] in labels}) == 1
+    def comparable_ratios(ratio, source_metric):
+        groups = {}
+        for row, observation in zip(norm_periods, series):
+            value = observation["metrics"][ratio]
+            if value is not None:
+                basis = row["metrics"][source_metric]["basis"]
+                groups.setdefault(basis, []).append((row["period"], value))
+        return groups.values()
 
-    low_cc = [
-        s["period"]
-        for s in series
-        if s["metrics"]["cash_conversion"] is not None and s["metrics"]["cash_conversion"] < 0.7
-    ]
-    if len(low_cc) >= 2 and same_basis(low_cc, "net_income"):
-        _add_flag(
-            "persistent_low_cash_conversion",
-            "cash_conversion",
-            "warning",
-            low_cc,
-            f"Operating cash flow / net income stayed below 0.7 in {len(low_cc)} periods.",
-        )
+    for group in comparable_ratios("cash_conversion", "net_income"):
+        low_cc = [period for period, value in group if value < 0.7]
+        if len(low_cc) >= 2:
+            _add_flag(
+                "persistent_low_cash_conversion",
+                "cash_conversion",
+                "warning",
+                low_cc,
+                f"Operating cash flow / net income was below 0.7 in {len(low_cc)} comparable periods.",
+            )
 
     high_acc = [
         s["period"]
@@ -298,23 +301,17 @@ def evaluate_multi_period_anomalies(
             "Inventory growth outpaced revenue growth by > 15 percentage points.",
         )
 
-    rd_caps = [
-        (s["period"], s["metrics"]["rd_capitalization_ratio"])
-        for s in series
-        if s["metrics"]["rd_capitalization_ratio"] is not None
-    ]
-    if (
-        len(rd_caps) >= 2
-        and same_basis([rd_caps[0][0], rd_caps[-1][0]], "capitalized_rd")
-        and (rd_caps[-1][1] - rd_caps[0][1]) > 0.10
-    ):
-        _add_flag(
-            "rising_rd_capitalization",
-            "rd_capitalization_ratio",
-            "warning",
-            [rd_caps[0][0], rd_caps[-1][0]],
-            f"R&D capitalization ratio rose by {(rd_caps[-1][1] - rd_caps[0][1]) * 100:.1f}pp across observed periods.",
-        )
+    for group in comparable_ratios("rd_capitalization_ratio", "capitalized_rd"):
+        first, last = group[0], group[-1]
+        increase = last[1] - first[1]
+        if increase > 0.10:
+            _add_flag(
+                "rising_rd_capitalization",
+                "rd_capitalization_ratio",
+                "warning",
+                [first[0], last[0]],
+                f"R&D capitalization ratio rose by {increase * 100:.1f}pp across comparable periods.",
+            )
 
     high_nr = [
         s["period"]

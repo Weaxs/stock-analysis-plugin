@@ -269,6 +269,22 @@ def test_r2_multi_period_financial_anomalies_and_industry_applicability():
     mixed = sa.disclosure({**payload, "periods": [parent, p2024]})["financial_quality"]["multi_period"]
     assert not {"persistent_low_cash_conversion", "rising_rd_capitalization"} & {f["code"] for f in mixed["flags"]}
 
+    for periods in ([parent, p2023, p2024], [dict(parent, period="2021"), p2023, p2024, dict(parent, period="2025")]):
+        host = json.loads(hermes_tools.analyze_disclosure_changes({**payload, "periods": periods}))
+        flags = host["financial_quality"]["multi_period"]["flags"]
+        trends = [
+            (f["code"], f["periods"])
+            for f in flags
+            if f["code"] in {"persistent_low_cash_conversion", "rising_rd_capitalization"}
+        ]
+        expected = [
+            ("persistent_low_cash_conversion", ["2023", "2024"]),
+            ("rising_rd_capitalization", ["2023", "2024"]),
+        ]
+        if len(periods) == 4:
+            expected.append(("persistent_low_cash_conversion", ["2021", "2025"]))
+        assert sorted(trends) == sorted(expected)
+
     # Bank industry exempts industrial working-capital anomaly flags
     bank_res = sa.disclosure({**payload, "industry": "bank"})
     bank_mp = bank_res["financial_quality"]["multi_period"]
