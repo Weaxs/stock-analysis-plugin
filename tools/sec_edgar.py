@@ -722,8 +722,9 @@ def pit_factor_records(symbol: str) -> list[dict]:
     raw_periods = []
     for (period_end, _is_ann), metric_tags in sorted(by_period.items()):
         # A comparative balance may predate the first filing identifying this fiscal year.
-        annual_flows = [rows[0]["filed"] for metric, rows in metric_tags.items() if metric in PIT_FLOW_CONCEPTS]
-        first_filed = min(annual_flows or [rows[0]["filed"] for rows in metric_tags.values()])
+        first_filed = min(
+            row["filed"] for rows in metric_tags.values() for row in rows if row["form"] in PIT_ALLOWED_FORMS_ANNUAL
+        )
         vals = {metric: rows[0]["val"] for metric, rows in metric_tags.items() if rows[0]["filed"] <= first_filed}
         raw_periods.append({"report_date": period_end, "filed_date": first_filed, **vals})
 
