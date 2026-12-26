@@ -1,9 +1,13 @@
-import type { AnnualRow, CalendarEvent, ValuationMetric } from "../fundamentals.js";
+import type { AnnualRow, Candle, Notice, CalendarEvent, ValuationMetric } from "../fundamentals.js";
 import { el, svgEl } from "./dom.js";
 import { fixed } from "./format.js";
 import { api } from "./io.js";
 
 interface Details {
+  bars?: Candle[];
+  notices?: Notice[];
+  priceSource?: string;
+  adjusted?: string;
   warnings: string[];
   source?: string;
   events?: CalendarEvent[];
@@ -102,6 +106,78 @@ function annualCharts(body: HTMLElement, data: Details) {
   if (missing.length) body.append(note("缺失指标 · " + missing.join("、")));
 }
 
+function noticeChart(body: HTMLElement, data: Details) {
+  const bars = data.bars!;
+  const notices = data.notices!;
+  const plot = svgEl("svg", { viewBox: "0 0 500 195", width: "100%", role: "group", "aria-label": "日 K 线与公告" });
+  const list = el("div");
+  const range = el("div", "notice-range");
+  const all = el("button", "", "全部公告 · " + notices.length);
+  const selection = el("strong");
+  range.append(selection, all);
+  function show(day?: string) {
+    selection.textContent = day || "近 90 天";
+    list.replaceChildren();
+    for (const item of notices) {
+      if (day && item.barDate !== day) continue;
+      const row = el("div", "fin-metric");
+      if (item.url) {
+        const link = el("a", "", item.title + " ↗");
+        link.href = item.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        row.append(link);
+      } else row.append(el("strong", "", item.title));
+      row.append(note((item.time?.replace("T", " ") || item.date + " · 时刻未知") +
+        (item.barDate ? "  →  " + item.barDate : item.sessionDate ? " · " + item.sessionDate + " 无对应日 K" : " · 未匹配图内交易日")));
+      list.append(row);
+    }
+    if (!list.childElementCount) list.append(note("查询范围内未返回公告"));
+  }
+  all.onclick = () => show();
+  show();
+  if (!bars.length) {
+    body.append(note((data.source || "公告") + " · 日 K 不可用"), range, list);
+    return;
+  }
+  const low = Math.min(...bars.map(b => b.low));
+  const high = Math.max(...bars.map(b => b.high));
+  const y = (price: number) => high === low ? 80 : 146 - 131 * (price - low) / (high - low);
+  for (const price of new Set([low, (low + high) / 2, high])) {
+    const label = svgEl("text", { x: 0, y: y(price) + 4 });
+    label.textContent = fixed(price, 2);
+    plot.append(svgEl("line", { x1: 62, x2: 500, y1: y(price), y2: y(price), stroke: "var(--border)" }), label);
+  }
+  const marked = new Set(notices.map(n => n.barDate));
+  bars.forEach((bar, i) => {
+    const x = 62 + (i + .5) * 438 / bars.length;
+    const color = bar.close >= bar.open ? "var(--up)" : "var(--down)";
+    const group = svgEl("g");
+    const title = svgEl("title");
+    title.textContent = bar.date + " 开 " + bar.open + " 高 " + bar.high + " 低 " + bar.low + " 收 " + bar.close;
+    group.append(title, svgEl("line", { x1:x, x2:x, y1:y(bar.high), y2:y(bar.low), stroke:color }),
+      svgEl("rect", { x:x-2.3, y:y(Math.max(bar.open,bar.close)), width:4.6, height:Math.max(1,Math.abs(y(bar.open)-y(bar.close))), fill:color }));
+    plot.append(group);
+    if (i === 0 || i === bars.length - 1) {
+      const label = svgEl("text", { x, y:190, "text-anchor": i ? "end" : "start" });
+      label.textContent = bar.date;
+      plot.append(label);
+    }
+    if (!marked.has(bar.date)) return;
+    const marker = svgEl("g", { role:"button", tabindex:0, "aria-label": bar.date + " 公告", class:"notice-marker" });
+    marker.append(svgEl("rect", { x:x-3.6, y:y(bar.low), width:7.2, height:171-y(bar.low), fill:"transparent" }),
+      svgEl("line", { x1:x,x2:x,y1:y(bar.low)+4,y2:161,stroke:"var(--accent)","stroke-dasharray":"2 3" }),
+      svgEl("circle", { cx:x, cy:162, r:3.4, fill:"var(--accent)" }));
+    marker.onclick = () => show(bar.date);
+    marker.onkeydown = e => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); show(bar.date); }
+    };
+    plot.append(marker);
+  });
+  body.append(note([data.priceSource, data.adjusted || "复权未知", data.source].filter(Boolean).join(" · ")), plot,
+    note("点击圆点筛选，点击标题打开原文。按常规收盘时间对齐，盘后顺延。图内仅有日期的公告按当日或之后首根日 K 标注。图外公告仅列在「全部公告」。"), range, list);
+}
+
 export function showFundamentals(symbol: string) {
   const dialog = el("dialog", "fin-dialog");
   const controller = new AbortController();
@@ -114,8 +190,9 @@ export function showFundamentals(symbol: string) {
   const body = el("div", "fin-body");
   body.setAttribute("aria-live", "polite");
   // Each panel owns its response, even if tabs change while the provider is running.
-  const views = [["calendar", "财报分红", calendar], ["valuation", "估值分位", valuation], ["financials", "财务趋势", annualCharts]] as const;
+  const views = [["calendar", "财报分红", calendar], ["valuation", "估值分位", valuation], ["financials", "财务趋势", annualCharts], ["notices", "公告 K 线", noticeChart]] as const;
   for (const [view, label, render] of views) {
+    if (view === "notices" && /\.(T|KS|KQ|TW|TWO)$/.test(symbol)) continue;
     const tab = el("button", "", label);
     const panel = el("div");
     panel.hidden = true;

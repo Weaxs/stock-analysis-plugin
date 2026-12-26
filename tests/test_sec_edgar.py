@@ -408,6 +408,7 @@ def _filing_index(get_calls):
                             ],
                             "filingDate": ["2026-10-01", "2026-09-20", "2026-08-01", "2025-11-01", "2026-10-11"],
                             "reportDate": ["2026-09-30", "2026-09-18", "2026-06-27", "2025-09-27", "2026-10-09"],
+                            "acceptanceDateTime": ["", "2026-09-20T20:30:00Z", "", "", ""],
                             "primaryDocument": ["form4.xml", "a8k.htm", "q.htm", "k.htm", "../evil.htm"],
                             "primaryDocDescription": ["", "8-K", "10-Q", "10-K", "8-K"],
                         },
@@ -431,6 +432,7 @@ def test_sec_filings_list_periodic_and_current_reports_in_window(monkeypatch):
     assert [r["form"] for r in result["announcements"]] == ["8-K", "10-Q"]
     first = result["announcements"][0]
     assert first["date"] == "2026-09-20"
+    assert first["acceptance_datetime"] == "2026-09-20T20:30:00Z"
     assert first["category"] == "current"
     assert first["document_url"] == "https://www.sec.gov/Archives/edgar/data/320193/000032019326000004/a8k.htm"
     assert first["pdf_url"] is None

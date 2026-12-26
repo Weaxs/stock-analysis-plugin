@@ -45,6 +45,8 @@ gather 工具返回：
 - **间接受益**：产业链上下游，部分业务相关（中关联）
 - **纯概念**：仅有概念沾边，无实际业务（弱关联）
 
+量化上下游敞口或原料涨价影响时，按[产业链研究规则](../stock-analysis/references/stateless-analysis.md#产业链敞口与成本传导)核实关系和金额，再用 `analyze_disclosure_changes` 的 supply_chain 测算。
+
 ### 3. 相对强度
 
 个股 vs 板块的表现对比：

@@ -29,6 +29,8 @@ description: 综合股票分析：联合技术、基本面、资金、消息和�
 
 当用户要求同行比较、组合风险/压力测试、目标权重调仓、仓位预算、DCF 估值（反推隐含营收增速加 `reverse=true`）或新旧分析比较时，MUST 读取[无状态研究工具](references/stateless-analysis.md)，分别使用 compare_stocks、analyze_portfolio_risk、plan_portfolio_rebalance、calculate_position_size、calculate_dcf_valuation、compare_analysis_snapshots。所有用户状态均由本次输入提供；调仓计划数量不等于成交，现金不足或整手差额必须读取 unfilled 说明。
 
+产业链研究用 `analyze_disclosure_changes` 的 supply_chain，A/H 或 ADR 历史溢价用 `compare_stocks` 的 listing_premium。先读[证据、单位和时间对齐规则](references/stateless-analysis.md#产业链敞口与成本传导)。
+
 核对股东回报与稀释、偿债缺口用 `analyze_disclosure_changes`，复盘买卖决策、测算月度税后股息用 `attribute_portfolio_return`。先读[输入与口径](references/stateless-analysis.md#股本偿债交易与股息复盘)，核对原始证据与假设。
 
 组合收益归因、持仓穿透、盈利预期变化或财报预期差（`mode=surprise`）、交易容量、相似行情和因子有效性分别用 `attribute_portfolio_return`、`analyze_portfolio_lookthrough`、`analyze_earnings_revisions`、`estimate_strategy_capacity`、`find_similar_periods` 和 `evaluate_factor`。先查[输入和解释边界](references/stateless-analysis.md)。持续跟踪请让宿主调用 watchlist-digest、thesis-review、event-agenda 或 paper-trading。

@@ -1,6 +1,7 @@
 // Dashboard page logic; esbuild compiles it to dist/web/app.js as an IIFE loaded by index.html.
 import { comparisonPanel } from "./comparison.js";
 import { $, el, icon, skeleton } from "./dom.js";
+import { showHeatmap } from "./heatmap.js";
 import { showFundamentals } from "./fundamentals.js";
 import {
   clock,
@@ -231,6 +232,7 @@ function renderRhythm() {
   bar.replaceChildren(...actions);
   if (activeRegion) actions.find(btn => btn.dataset.market === activeRegion)?.focus();
   $("digest-action").hidden = !items.length;
+  $("heatmap").hidden = !items.length || state.fromCache || Boolean(state.error);
   $("compare-mode").hidden = items.length < 2 && !state.comparing;
 }
 
@@ -1342,6 +1344,9 @@ $("rhythm-action").addEventListener("click", event => {
 $("digest-action").addEventListener("click", () => {
   const list = state.snap?.watchlist.map(i => [i.symbol, formatAlertLevels(state.alerts[i.symbol], "prompt")].filter(Boolean).join(" "));
   if (list?.length) ask(`今天有什么值得关注？请用 watchlist-digest 检查 ${list.join("、")}，结合已确认的投资逻辑、最新公告和近期事件，按市场分别说明变化、证据和下一步验证。缺失数据单列。`);
+});
+$("heatmap").addEventListener("click", () => {
+  if (state.snap?.watchlist.length && !state.fromCache && !state.error) showHeatmap(state.snap.watchlist, WATCH_REGION_NAMES);
 });
 $("compare-mode").addEventListener("click", () => {
   state.comparing = !state.comparing;

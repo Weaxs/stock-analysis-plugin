@@ -443,3 +443,16 @@ table { width: 100%; border-collapse: collapse; }
 .fin-bands span:nth-child(4) { transform: translateX(25%); }
 .fin-labels strong, .fin-bands strong { display: block; color: var(--text); }
 .fin-metric svg { width: 100%; display: block; color: var(--accent); margin: 6px 0; }
+
+.fin-body svg text { fill: var(--muted); font-size: 12px; }
+.fin-body a { color: var(--accent); text-decoration: none; }
+.fin-body a:hover { text-decoration: underline; }
+.notice-marker { cursor: pointer; }
+.notice-marker:hover circle, .notice-marker:focus circle { stroke: var(--accent); stroke-width: 3px; }
+.notice-range { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; }
+.heat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr)); gap: 4px; margin: 6px 0 14px; }
+.heat-tile { border-radius: 6px; padding: 10px; display: grid; gap: 3px; background: var(--surface-subtle); }
+.heat-tile.up, .heat-tile.down { background: color-mix(in srgb, currentColor var(--intensity), var(--surface)); }
+.heat-tile span { color: var(--text); font-weight: 600; }
+.heat-tile small { color: var(--text); font-size: 11px; }
+.heat-tile strong { font-size: 16px; }

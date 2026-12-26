@@ -83,7 +83,19 @@ const closedInputs: Record<string, Record<string, unknown>> = {
   analyze_trend_strategy: { symbols: ["AAPL", "MSFT"] },
 };
 const researchInputs: [string, Record<string, unknown>][] = [
+  ["compare_stocks", {
+    listing_premium: {
+      symbol:"A", reference:"H", currency:"CNY", reference_currency:"HKD", source:"fixture", max_age_hours:1,
+      prices:[{at:"2026-03-20T07:00:00Z",price:10,ratio:1}],
+      reference_prices:[{at:"2026-03-20T07:00:00Z",price:11}],
+      fx:[{at:"2026-03-20T07:00:00Z",rate:0.9}],
+    },
+  }],
   ["analyze_disclosure_changes", {
+    supply_chain: {
+      symbol:"A", period:"2025", currency:"CNY", cost:10, revenue:20,
+      links:[{party:"supplier",direction:"upstream",source:"report",evidence:"materials",amount:5,shock:0.1,pass_through:0.5}],
+    },
     shareholder_return: {
       source: "Annual report", currency: "USD", opening_issued: 10, closing_issued: 10,
       opening_treasury: 0, closing_treasury: 0, incentive_new: 0, incentive_treasury: 0,

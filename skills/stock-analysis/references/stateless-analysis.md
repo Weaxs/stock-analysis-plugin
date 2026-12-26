@@ -9,6 +9,22 @@
 3. 核实单位。A 股 roe/net_profit_margin/gross_margin 可能是百分数，而 Yahoo roe/profit_margin 是小数；只有确定源口径时才换算并记录依据。金额单位必须含币种。不同年度、TTM 与单季、合并与母公司报表分开。
 4. 工具只有 unit/basis/period 完全一致且至少两项有效数值时返回 ascending。它表示升序，MUST NOT 称为买入排名。亏损 PE、负 PB 和行业特有口径需另行说明，不按“越低越好”解释。
 
+## 产业链敞口与成本传导
+
+用 get_announcements、extract_article 追溯年报的分部收入、成本构成和主要客户供应商，必要时核对对方披露。每条关系注明报告期、原文、页码或网址。区分实名交易方、匿名客户、材料类别和推测关系。主题关联只能作为线索，不得反推客户身份。未知金额单独列为证据缺口，不能填零。
+
+调用 `analyze_disclosure_changes(supply_chain=...)`。传 symbol、period、currency、revenue、cost 和 links。收入、营业成本和各项金额使用同一期间、业务范围、币种和单位。每行含 party、direction、source、evidence、amount。上游 upstream 以计入营业成本的金额除以营业成本，不能直接套用采购额。下游 downstream 以销售额除以收入。各行可能重叠，不得简单求和。
+
+上游可同时传 shock 和 pass_through。例如材料成本 200，涨价 20%，转嫁 25%，则增量成本 40，提价收回 10，毛利减少 30。分别按无法转嫁、部分转嫁和完全转嫁复算，说明假设、合同调价周期、库存和套保影响。模型假定销量不变，结果仅表示毛利变化。
+
+## A/H 与 ADR 比价
+
+调用 `compare_stocks(listing_premium=...)`。先核对发行人、股份类别、存托协议、换股生效日和两地报价币种。source 注明两地报价、汇率及比例来源。只用同一股本口径的未复权成交价。get_kline 返回的复权价须有可靠 adjustment_factor 才能还原，不能直接代替原价。
+
+- symbol 和 currency 是主报价及其币种，reference 和 reference_currency 为参考报价及其币种。prices 每行给 at、price、ratio（当时每一主报价单位代表的参考股数）。例如一份 ADR 对应 8 股普通股，ratio 填 8。reference_prices 每行给 at、price，fx 每行给 at、rate（每单位参考币折合主报价币金额）。
+- 三组各 1 至 5000 条。at 为实际可用时刻，含时区，例如 2026-03-20T16:00:00+08:00。不得把同一天晚收盘的价格提前使用。按主报价时刻向前匹配参考价和汇率，max_age_hours 为两者最大允许时差（0 至 168 小时）。跨拆股、换股或长假须检查有效期，不能跨口径错配。
+- 溢价 = 主价 ÷（参考价 × 汇率 × ratio）− 1。history 保留各自时点，excluded 列出无法配对的主价时点。报告样本数、窗口、中位数、极值及最新分位。percentile 为不高于最新溢价的样本占比（0 至 100）。最新点失配时 current 和 percentile 为空。提示非同步交易、流动性及转换限制，不把价差当作可成交套利收益。
+
 ## 公告财报比较：analyze_disclosure_changes
 
 财务质量检查时传 `financial_quality=true`。先核实前后为同一企业相邻且等长的可比期间，每项 metric 的 unit 写明币种和金额单位，basis 统一标明期间类型、会计口径和合并范围。保留原始 source，缺失或口径不符的指标返回 null。使用以下指标名：

@@ -789,6 +789,7 @@ def filings(symbol, category, start, end, top):
             {
                 "title": f"{form} {row.get('primaryDocDescription') or ''}".strip(),
                 "date": row.get("filingDate"),
+                "acceptance_datetime": (row.get("acceptanceDateTime") or "").strip() or None,
                 "report_date": row.get("reportDate") or None,
                 "form": form,
                 "category": next((k for k, v in FILING_FORMS.items() if k != "all" and form in v), "other"),
