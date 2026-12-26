@@ -195,4 +195,5 @@ A 股按来源分列。米筐 rqdata 提供年度预测，snapshot_date 是交�
 向 `attribute_portfolio_return` 传 `dividend_income`，含目标 currency、start_month（YYYY-MM）、months（1 至 120）、monthly_target 和 payments。payments 可传空数组。只计算支付月在窗口内的记录，excluded_payments 返回排除条数。期初股数已包含此前发生的再投资。工具不模拟普通买卖。期间有买入或卖出时，按持股变化分段计算，逐次核对除息时享有分红的股数。同一支付月先汇总各段可支用现金，再计算一次目标缺口。用 get_dividends 后查原公告核实支付日。仅有除息日时，不推定支付月。每标的每除息日一行，先合并同日同口径事件，估算与公告不能重复。
 
 - 每行给 symbol、source、currency、ex_date、payment_date、shares（窗口内除息用固定期初股数，窗口前已除息的记录逐笔填实际享有分红的股数）、per_share（税前原币）、tax_rate、fx（每原币折合目标币）和 status（announced 或 estimated）。税汇、预计金额及日期均需注明假设。
-- 传原币 reinvest_price 时，支付日全额税后再投，允许零碎股，仅参与此后除息的分配。再投资价格属于假设，即使后续分红已公告，再投资新增股份对应的股息仍归估算。目标缺口按扣除再投资后可支用现金计算。空月仅表示输入没有对应支付记录，不能证明公司不分红。
+- 传原币 reinvest_price 时，支付日全额税后再投，允许零碎股，仅参与此后除息的分配。同一次调用中，按假设价格再投资新增的股份，其后续股息即使已公告也计入估算。目标缺口按扣除再投资后可支用现金计算。空月仅表示输入没有对应支付记录，不能证明公司不分红。
+- 分段调用不会保留再投资记录。若把上一段预计再投的股份并入下一段 shares，且 status 为 announced，工具会把这些股份的股息也计入 announced_net。此时应注明已公告金额包含估算部分，不能把它全部视为已确认收入。若再投资已实际成交，按核实后的持股数填写。
