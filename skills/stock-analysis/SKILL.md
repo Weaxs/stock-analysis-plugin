@@ -120,7 +120,7 @@ python3 scripts/gather.py <symbol>
    - 财务：`get_financials.report_date`、`get_financials.roe`，以及历史 `periods` 中实际返回的 `report_date`、`roe`，路径含数字下标。
    - 回测：`run_backtest.metrics.total_trades`、`run_backtest.metrics.win_rate`。按“本次回测共 N 笔卖出交易”写入 key_fact，禁止缩写为“N 笔回测”。其他段落只说明样本对判断的影响，不重复计数。若 `total_trades=0`，证据保留 `win_rate=0` 原值，正文写“无卖出交易，胜率不可用”。有卖出交易时，胜率反映盈利交易占比。另行核对组合总收益率，避免把其中一项称作唯一证据。
    每项保留原始 value，并按第 2 项填写 source/as_of；正文中的数字及其他证据的 as_of 元数据不替代独立引用。漏项先补齐再提交。
-   全文（含风险和持仓建议）沿用证据口径。币种或单位未知时写“原值（单位未知）”，不能按市场补“元”或“%”。data_as_of 只表示报价时点，未经明确标注用“报价”，不能据时间推定收盘价或实时成交。单个 report_date 只说明本次返回的报告期，未经核实不称最新披露。
+   全文（含风险和持仓建议）沿用证据口径。按字段核对返回值和工具定义。回测的 `total_trades/winning_trades` 单位为笔，`win_rate/total_return` 为小数比例。报价币种未知只限制对该报价的解释。仅对确实无法确定单位的字段写“原值（单位未知）”，不能按市场补“元”或“%”。data_as_of 只表示报价时点，未经明确标注用“报价”，不能据时间推定收盘价或实时成交。单个 report_date 只说明本次返回的报告期，未经核实不称最新披露。
    报价过期时，历史价格仅在 evidence 列示；结论与风险说明均以报价的 data_as_of 为行情覆盖截止点，明确该时点至分析日及之后的行情变动未知，等待新报价后再制定当前数值交易计划。
 4. 调用 `render_stock_report`：快速问答用 `brief`，完整研判用 `full`。
 5. 输出渲染后的 Markdown；只在用户要求机器可读数据时附加结构化 JSON。
