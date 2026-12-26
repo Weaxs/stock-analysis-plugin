@@ -172,7 +172,7 @@ def _safe_return(p0, p1) -> float | None:
 
 def _pair_common_returns(
     hist_a: dict[str, float], hist_b: dict[str, float]
-) -> tuple[list[str], list[float], list[float]]:
+) -> tuple[list[tuple[str, str]], list[float], list[float]]:
     common_days = sorted(set(hist_a) & set(hist_b))
     if len(common_days) < 2:
         return [], [], []
@@ -181,7 +181,7 @@ def _pair_common_returns(
         r_a = _safe_return(hist_a[d0], hist_a[d1])
         r_b = _safe_return(hist_b[d0], hist_b[d1])
         if r_a is not None and r_b is not None:
-            ret_dates.append(d1)
+            ret_dates.append((d0, d1))
             ra.append(r_a)
             rb.append(r_b)
     return ret_dates, ra, rb
@@ -200,7 +200,7 @@ def _safe_pearson(x: list[float], y: list[float]) -> float | None:
 def _rolling_pearson_series(
     ret_dates: list[str], ra: list[float], rb: list[float], window: int
 ) -> list[tuple[str, float]]:
-    """O(T) vectorized rolling Pearson via numpy sliding windows, with safe fallback."""
+    """Vectorized rolling Pearson via numpy sliding windows, with safe fallback."""
     n = len(ret_dates)
     if n < window or window < 3:
         return []
@@ -217,10 +217,11 @@ def _rolling_pearson_series(
         db = wb - wb.mean(axis=1, keepdims=True)
         na = np.linalg.norm(da, axis=1)
         nb = np.linalg.norm(db, axis=1)
+        varying = (np.ptp(wa, axis=1) > 0) & (np.ptp(wb, axis=1) > 0)
         denom = na * nb
         series = []
         for idx in range(len(denom)):
-            if denom[idx] > 0 and math.isfinite(float(denom[idx])):
+            if varying[idx] and denom[idx] > 0 and math.isfinite(float(denom[idx])):
                 c = float(np.dot(da[idx], db[idx]) / denom[idx])
                 if math.isfinite(c):
                     series.append((ret_dates[idx + window - 1], max(-1.0, min(1.0, c))))
@@ -240,7 +241,7 @@ def compute_rolling_correlations(histories: dict[str, dict[str, float]], window:
     for i, sym_a in enumerate(symbols):
         for sym_b in symbols[i + 1 :]:
             ret_dates, ra, rb = _pair_common_returns(histories[sym_a], histories[sym_b])
-            series = _rolling_pearson_series(ret_dates, ra, rb, window)
+            series = _rolling_pearson_series([end for _, end in ret_dates], ra, rb, window)
             if series:
                 vals = [c for _, c in series]
                 min_d, min_v = min(series, key=lambda item: item[1])
@@ -289,19 +290,20 @@ def compute_downside_correlations(
     if len(symbols) < 2:
         return []
 
-    ref_returns: dict[str, float] = {}
+    ref_returns: dict[tuple[str, str], float] = {}
     basis = "benchmark_down_days" if benchmark_prices is not None else "portfolio_down_days"
     if benchmark_prices is not None:
         bdays = sorted(benchmark_prices)
         for d0, d1 in zip(bdays, bdays[1:]):
             r_b = _safe_return(benchmark_prices[d0], benchmark_prices[d1])
             if r_b is not None:
-                ref_returns[d1] = r_b
+                ref_returns[d0, d1] = r_b
     else:
         weight_map = {row["symbol"]: float(row["weight"]) for row in positions if row["symbol"] in histories}
-        total_w = sum(weight_map.values())
+        if len(weight_map) < len(positions):
+            basis = "partial_portfolio_down_days"
         common = sorted(set.intersection(*(set(histories[s]) for s in symbols)))
-        if total_w > 0 and len(common) >= 2:
+        if len(common) >= 2:
             for d0, d1 in zip(common, common[1:]):
                 port_ret = 0.0
                 valid = True
@@ -310,9 +312,9 @@ def compute_downside_correlations(
                     if r_s is None:
                         valid = False
                         break
-                    port_ret += (weight_map[s] / total_w) * r_s
+                    port_ret += weight_map[s] * r_s
                 if valid:
-                    ref_returns[d1] = port_ret
+                    ref_returns[d0, d1] = port_ret
 
     out = []
     for i, sym_a in enumerate(symbols):
@@ -367,11 +369,10 @@ def compute_risk_contribution(histories: dict[str, dict[str, float]], positions:
     if cov.ndim == 0 or not np.isfinite(cov).all():
         return None
 
-    raw_weights = np.asarray([float(row["weight"]) for row in covered], dtype=np.float64)
-    covered_weight = float(np.sum(raw_weights))
+    w = np.asarray([float(row["weight"]) for row in covered], dtype=np.float64)
+    covered_weight = float(np.sum(w))
     if covered_weight <= 0:
         return None
-    w = raw_weights / covered_weight
 
     port_var = float(w @ cov @ w)
     if not math.isfinite(port_var) or port_var <= 0:
@@ -392,8 +393,8 @@ def compute_risk_contribution(histories: dict[str, dict[str, float]], positions:
         "positions": [
             {
                 "symbol": syms[i],
-                "portfolio_weight": float(raw_weights[i]),
-                "covered_weight": float(w[i]),
+                "portfolio_weight": float(w[i]),
+                "covered_weight": float(w[i] / covered_weight),
                 "standalone_daily_vol": float(standalone_vols[i]),
                 "mrc_daily": float(mrc[i]),
                 "component_risk_daily": float(cr[i]),

@@ -163,7 +163,7 @@
 | `get_fund_quote` | 6 位场外公募基金净值；`nav` 是 `nav_date` 对应的已披露日终净值而非实时价，`accumulated_nav` 为累计净值、`change_pct` 为日涨跌幅；`estimated_nav` 目前恒为 `null`（东方财富单只基金估值接口已下线），QDII 净值可能滞后 1-2 交易日 |
 | `get_capital_flow` | 资金流向（仅 A 股） |
 | `get_news` | 个股相关新闻 |
-| `get_financials` | 财务指标、可选年度 DCF 输入；`include_consensus=true` 查一致预期，`consensus_as_of=YYYY-MM-DD` 查 A 股及美股历史预期。[来源与限制](docs/tool-behavior.md#一致预期) |
+| `get_financials` | 财务指标，传 `as_of` 按披露日截取历史财报（不兼容年度 DCF 输入），省略时可追加年度 DCF 输入；`include_consensus=true` 查一致预期，`consensus_as_of=YYYY-MM-DD` 查 A 股及美股历史预期。[来源与限制](docs/tool-behavior.md#一致预期) |
 | `get_stock_info` | 股票基本信息 |
 | `get_chip_distribution` | 筹码分布 |
 | `get_market_indices` | 主要指数行情 |

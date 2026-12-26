@@ -923,7 +923,7 @@
         },
         "consensus_as_of": {
           "type": "string",
-          "description": "A 股及美股预期截止日 YYYY-MM-DD（含）。A 股用 RQDATAC_CONF 或 TUSHARE_TOKEN（研报重建），美国用 FISCAL_API_KEY。自动开启预期查询，仅限制 consensus，不回填当前预期。财报超预期须用公告日前一天或更早。"
+          "description": "A 股及美股预期截止日 YYYY-MM-DD（含）。A 股用 RQDATAC_CONF 或 TUSHARE_TOKEN（研报重建），美国用 FISCAL_API_KEY。与 as_of 同用时不得晚于 as_of。自动开启预期查询，仅限制 consensus，不回填当前预期。财报超预期须用公告日前一天或更早。"
         },
         "include_consensus": {
           "type": "boolean",
@@ -935,7 +935,7 @@
         },
         "as_of": {
           "type": "string",
-          "description": "时点财务截止日 YYYY-MM-DD（含）。美股按 SEC companyfacts 实际披露日还原当时可见数据并列后续修订；A/港股按披露日过滤或明示仅最新重述口径不可用，防止未来函数。"
+          "description": "时点财务截止日 YYYY-MM-DD（含）。不可同时请求 DCF 输入，附加一致预期默认沿用该截止日。美股按 SEC companyfacts 实际披露日还原当时可见数据并列后续修订；A/港股按披露日过滤或明示仅最新重述口径不可用，防止未来函数。"
         }
       },
       "required": [
@@ -2313,7 +2313,7 @@
             ],
             "additionalProperties": false
           },
-          "description": "可选2..20期连续财务指标序列，用于多期现金流、应收、存货、研发资本化与非经常损益异常联查"
+          "description": "可选2..20期连续财务指标序列（从早到晚，统一使用 YYYY、FY2024、2024Q1 或 YYYY-MM-DD 格式），用于多期现金流、应收、存货、研发资本化与非经常损益异常联查"
         },
         "industry": {
           "type": "string",
@@ -2544,7 +2544,7 @@
         },
         "downside_threshold": {
           "type": "number",
-          "description": "可选下跌日日收益阈值（-0.5..0，默认0），用于计算下跌相关性"
+          "description": "可选下跌日日收益阈值（-0.5..0，默认0），按基准或组合总权益权重计算下跌相关性，现金和缺失持仓收益按零计"
         },
         "benchmark_history": {
           "type": "object",
@@ -2880,11 +2880,11 @@
         },
         "cash": {
           "type": "number",
-          "description": "现金，默认0"
+          "description": "现金，默认0。SOTP 仅传母公司及 EV 分部按持股比例归属的金额，排除权益估值已涵盖的部分"
         },
         "debt": {
           "type": "number",
-          "description": "有息债务，默认0"
+          "description": "有息债务，默认0。SOTP 仅传母公司及 EV 分部按持股比例归属的金额，排除权益估值已涵盖的部分"
         },
         "minority_interests": {
           "type": "number",
@@ -3668,7 +3668,7 @@
                     },
                     "period_end": {
                       "type": "string",
-                      "description": "可选报告期末YYYY-MM-DD"
+                      "description": "可选报告期末YYYY-MM-DD，不得晚于披露日"
                     },
                     "sector": {
                       "type": "string",
@@ -3702,7 +3702,7 @@
         },
         "metric": {
           "type": "string",
-          "description": "可选显式指定fundamental_panels.metrics中的字段名"
+          "description": "可显式指定面板指标。美股自动 SEC 支持 quality（roe/gross_margin/cash_conversion）、growth（revenue_growth/net_income_growth）、risk（debt_to_equity）。其他因子需传面板或显式指定上述指标"
         },
         "direction": {
           "type": "integer",

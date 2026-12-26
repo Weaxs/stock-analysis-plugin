@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from datetime import date
+
 GENERAL_APPLICABLE_METRICS = [
     "cash_conversion",
     "accruals_to_avg_assets",
@@ -193,8 +196,20 @@ def evaluate_multi_period_anomalies(
         seen_labels.add(label)
         norm_periods.append({"period": label, "metrics": metric_map_fn(row)})
 
+    labels = [row["period"] for row in norm_periods]
+    if not any(
+        all(re.fullmatch(pattern, label) for label in labels)
+        for pattern in (r"[0-9]{4}", r"FY[0-9]{4}", r"[0-9]{4}Q[1-4]", r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+    ):
+        raise ValueError("periods must use one format: YYYY, FYyyyy, YYYYQ1..4 or YYYY-MM-DD")
+    if "-" in labels[0]:
+        for label in labels:
+            date.fromisoformat(label)
+    if labels != sorted(labels):
+        raise ValueError("periods must be in chronological order (oldest first)")
+
     applicability = build_industry_applicability(industry, text_fn)
-    exempt_set = set(applicability["exempt_metrics"])
+    applicable = set(applicability["applicable_metrics"])
 
     # Include period 0 single-period ratios so 2-period transitions and trends are never missed
     series = [
@@ -217,7 +232,7 @@ def evaluate_multi_period_anomalies(
     flags = []
 
     def _add_flag(code: str, metric: str, severity: str, periods_hit: list[str], detail: str) -> None:
-        if metric not in exempt_set:
+        if metric in applicable:
             flags.append(
                 {"code": code, "metric": metric, "severity": severity, "periods": periods_hit, "detail": detail}
             )
@@ -434,6 +449,11 @@ def compute_sotp(p: dict, text_fn, number_fn, positive_fn) -> dict:
         )
 
     audit_notes = []
+    if (cash or debt) and any(row["valuation_basis"] == "ev" and row["ownership_pct"] < 1 for row in segments_out):
+        audit_notes.append(
+            "Top-level cash and debt must include only parent amounts and proportionate amounts for EV segments. "
+            "Consolidated amounts are not adjusted automatically."
+        )
     if has_ownership_deduction and minority_interests > 0 and allow_extra_minority:
         audit_notes.append(
             "Both segment-level ownership_pct deductions and top-level minority_interests were applied (explicitly allowed by caller); verify no overlap."
@@ -484,6 +504,7 @@ def compute_sotp(p: dict, text_fn, number_fn, positive_fn) -> dict:
         "segment_implied_minority_deductions": segment_minority_total,
         "corporate_overhead_deduction": overhead_deduction,
         "net_debt_and_claims_bridge": {
+            "cash_debt_basis": "attributable",
             "cash": cash,
             "debt": debt,
             "minority_interests": minority_interests,

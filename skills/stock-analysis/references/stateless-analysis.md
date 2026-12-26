@@ -17,7 +17,7 @@
 - `accruals_to_avg_assets` = (net_income − operating_cash_flow) / 两期 total_assets 均值。使用合并净利润，避免混用归母口径。
 - `receivables_growth_minus_revenue_pp` = accounts_receivable 增速减 revenue 增速，单位为百分点，两项基期均需为正。结合账期和季节性解释。
 - `cash_to_debt_due_12m` = unrestricted_cash / debt_due_12m，分母为未来十二个月到期的有息债务本金，须为正。不可拿货币资金和总债务代填。结合 [支付时间表](mehrling.md) 核对期内缺口。以上比值均为小数，指标异常只提示进一步核查。
-- 扩展多期异常联查可传 `periods`（2..20期 `{period,metrics}`）和 `industry`（如 `bank/insurance/financial/real_estate/software/general`），补充计算 `inventory_growth_minus_revenue_pp`、`rd_capitalization_ratio`、`capex_to_depreciation`、`non_recurring_to_net_income`，并输出 `flags` 与 `applicability` 适用性边界（金融/轻资产等豁免项不机械打分）。
+- 扩展多期异常联查可传 `periods`（2..20期 `{period,metrics}`，从早到晚，标签统一用 2024、FY2024、2024Q1 或 YYYY-MM-DD 格式）和 `industry`（如 `bank/insurance/financial/real_estate/software/general`），补充计算 `inventory_growth_minus_revenue_pp`、`rd_capitalization_ratio`、`capex_to_depreciation`、`non_recurring_to_net_income`，并输出 `flags` 与 `applicability` 适用性边界（金融/轻资产等豁免项不机械打分）。
 
 传 `previous/current`，每项 `{text, source, period, metrics}`；正文上限200000字符，metrics 形状同上（可为空），`max_changes` 默认30、上限100。
 
@@ -39,7 +39,7 @@
 
 `stress_tests` 返回每个情景的 `equity_before/equity_after/pnl_base/return_pct` 和逐持仓 `asset_shock/fx_shock/value_before/value_after/pnl_base`。这些是用户指定冲击下的 what-if 结果，不是预测、VaR 或最大亏损保证。
 
-存在至少 2 个带历史收盘的持仓且共同交易日充足时，自动输出 `risk_contribution`（组合日/年化波动率、各持仓边际风险贡献 `mrc_daily`、成分风险贡献 `component_risk_daily` 与占比 `risk_contribution_pct`）。可选 `rolling_window`（5..252）计算 `rolling_correlations`，可选 `downside_threshold` / `benchmark_history` 计算下跌日相关性 `downside_correlations`，可选 `style_exposures` 汇总组合加权风格敞口 `style_exposure`。
+存在至少 2 个带历史收盘的持仓且共同交易日充足时，自动输出 `risk_contribution`（组合日/年化波动率、各持仓边际风险贡献 `mrc_daily`、成分风险贡献 `component_risk_daily` 与占比 `risk_contribution_pct`）。现金按零收益计，未覆盖持仓不重新分配权重，结果只反映已覆盖部分。下跌样本须匹配收益区间两端。可选 `rolling_window`（5..252）计算 `rolling_correlations`，可选 `downside_threshold` / `benchmark_history` 计算下跌日相关性 `downside_correlations`，可选 `style_exposures` 汇总组合加权风格敞口 `style_exposure`。
 
 ## 目标权重调仓：plan_portfolio_rebalance
 
@@ -61,6 +61,8 @@ lot_size 来自用户或可核实交易规则，尤其港股不能统一猜100�
 
 ## DCF 估值：calculate_dcf_valuation
 
+历史查询用 `get_financials(as_of="YYYY-MM-DD")`，与 DCF 输入互斥。附加预期默认沿用该日，可指定更早的 `consensus_as_of`。美股按 SEC 披露日还原，后续修订仅供核对。A/港股仅按可得披露日过滤，无法排除重述，无披露日则不返回快照。
+
 A/港/美股可先调用 `get_financials(symbol, annual=true, periods=5, include_dcf_inputs=true)` 取年度收入、营业利润、税、现金流、资本开支、现金、债务、少数股东权益和股本。美股优先 SEC companyfacts，A 股和港股配置 `LIXINGER_TOKEN` 时优先理杏仁；主源缺失字段按同财年同币种用 Yahoo 补齐（租赁口径不同，不跨源补），并在 `field_sources` 标注。A 股 `operating_income` 是营业利润（含投资收益和公允价值变动），不等于 EBIT，用作经营利润率前需剔除。仍缺的字段列在 `missing_fields` 且为 null，MUST 向用户索取或另行核实，不能补默认值。`total_debt` 不含租赁；租赁负债在 `lease_liabilities`，是否计入 `debt` 由调用方明确。传给 `calculate_dcf_valuation` 时 `minority_interest` 对应 `minority_interests`，`total_debt`（加上选定的租赁）对应 `debt`。
 
 必需 `currency,units,base_revenue,revenue_growth,operating_margin,tax_rate,sales_to_capital,wacc,terminal_growth,terminal_wacc,terminal_roic,diluted_shares`。逐年数组长度相同且为1..10年；比例均为小数。可选 `cash,debt,minority_interests,nonoperating_assets,other_claims,current_price`。所有金额和股数口径一致。
@@ -69,7 +71,7 @@ A/港/美股可先调用 `get_financials(symbol, annual=true, periods=5, include
 
 工具按达摩达兰 FCFF 口径计算：税后营业利润减去收入增量/销售资本比得到FCFF，终值再投资率为 `terminal_growth/terminal_roic`。输出企业价值、股权价值、每股价值、终值占比和 3x3 终值 WACC/增长敏感性。它不估计 WACC、ERP、国家风险、β或行业销售资本比，也不处理期权、租赁、金融企业和失败概率。结果是假设驱动估值，MUST NOT 当作买卖信号。
 
-分部估值传 `mode="sotp"` 与 `segments`（1..30 项，支持 `ev_ebitda/ev_sales/pe/pb/explicit_ev/explicit_equity` 及 `ownership_pct`、`consolidated`、`is_nonoperating`），可选 `corporate_overhead` 与 `conglomerate_discount`。若分部已按 `ownership_pct < 1` 扣减少数权益而顶层又传 `minority_interests > 0`，默认报错防止重复扣减（除非显式 `allow_additional_minority_deduction=true`），并输出 `double_counting_audit`。
+分部估值传 `mode="sotp"` 与 `segments`（1..30 项，支持 `ev_ebitda/ev_sales/pe/pb/explicit_ev/explicit_equity` 及 `ownership_pct`、`consolidated`、`is_nonoperating`），可选 `corporate_overhead` 与 `conglomerate_discount`。顶层 `cash/debt` 仅传母公司自身余额加 EV 分部按持股比例归属的金额，不含权益估值已反映的部分。例：持股 60% 的 EV 分部债务 40，只计入 24。若分部已按 `ownership_pct < 1` 扣减少数权益而顶层又传 `minority_interests > 0`，默认报错防止重复扣减（除非显式 `allow_additional_minority_deduction=true`），并输出 `double_counting_audit`。
 
 ## 事件研究：analyze_event_study
 
@@ -149,7 +151,7 @@ A 股按来源分列。米筐 rqdata 提供年度预测，snapshot_date 是交�
 
 ### 横截面因子 evaluate_factor（factor）
 
-传 factor（价格类 `momentum/reversal/volatility` 或基本面类 `value/quality/growth/expectation/return/risk`）、lookback（基本面因子可省略）、horizon、groups。离线传同市场 datasets，每项 symbol、price_basis、bars（每行 date、close），先裁剪到研究区间。在线改传同市场 symbols、start_date、end_date。基本面因子传带 `filed_date` 的 `fundamental_panels`（严格按 `filed_date <= 观察日` 对齐防未来函数；美股在线模式可自动复用 `get_financials(as_of=...)` 同源的 SEC PIT 首次披露数据），可选 `metric`、`direction`、`neutralize_by`（`sector` 需同行业至少 2 只 / `market_cap` 需截面至少 3 只有效标的）及 `subperiods` / `subperiod_mode="yearly"` 做分期对比。保留足够回看和未来样本。两种行情输入互斥。复权口径不明时先核实。
+传 factor（价格类 `momentum/reversal/volatility` 或基本面类 `value/quality/growth/expectation/return/risk`）、lookback（基本面因子可省略）、horizon、groups。离线传同市场 datasets，每项 symbol、price_basis、bars（每行 date、close），先裁剪到研究区间。在线改传同市场 symbols、start_date、end_date。基本面因子传带 `filed_date` 的 `fundamental_panels`（严格按 `filed_date <= 观察日` 对齐防未来函数；美股在线模式自动使用 SEC 年报首披数据时支持 quality（roe/gross_margin/cash_conversion）、growth（revenue_growth/net_income_growth）、risk（debt_to_equity），其他因子须传面板或明确指定上述指标），可选 `metric`、`direction`、`neutralize_by`（`sector` 需同行业至少 2 只 / `market_cap` 需截面至少 3 只有效标的）及 `subperiods` / `subperiod_mode="yearly"` 做分期对比。每个截面只使用一个指标，默认选有效覆盖最多的候选，同数按候选顺序选。跨分期边界的收益窗口不计入分期结果。保留足够回看和未来样本。两种行情输入互斥。复权口径不明时先核实。
 
 查询历史时点财报时调用 `get_financials(symbol, as_of="YYYY-MM-DD")`：美股按 SEC `companyfacts` 实际 `filed <= as_of` 还原当时可见数据并在 `pit.subsequent_revisions` 单列后续修订；A/港股在提供方含 `disclosure_date` 时按披露日过滤（明示无重述历史），无披露日时扣留最新重述与顶层快照并返回 `pit_status="restated_only_unavailable"`，不与 `include_dcf_inputs=true` 混用。
 

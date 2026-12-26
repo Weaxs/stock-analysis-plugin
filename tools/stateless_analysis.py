@@ -1897,14 +1897,19 @@ def price_return(start, end):
     return float(fraction_value(end) / fraction_value(start) - 1)
 
 
+class UnsupportedSecMetric(ValueError):
+    """Only the static SEC metric catalog may be exposed in CLI diagnostics."""
+
+
 def factor(p):
     from statistics import correlation, fmean, pstdev
 
     from _research_factors import (
         ALL_FACTORS,
         FUNDAMENTAL_FACTORS,
+        FUNDAMENTAL_METRIC_CANDIDATES,
         build_subperiod_comparison,
-        extract_fundamental_score,
+        fundamental_scores,
         latest_pit_record,
         neutralize_cross_section,
         parse_fundamental_panels,
@@ -1968,26 +1973,23 @@ def factor(p):
     if len(universe) < groups or len({research_market(s) for s in universe}) != 1:
         raise ValueError("invalid universe")
     market = research_market(next(iter(universe)))
-    if "symbols" in p:
-        universe = {s: fetch_dataset(s, p) for s in universe}
-    bases = {text(d["price_basis"], "price_basis") for d in universe.values()}
-    if len(bases) != 1:
-        raise ValueError("incompatible universe")
-    basis = bases.pop()
-    histories = {s: research_prices(d["bars"], basis) for s, d in universe.items()}
-
     panels = None
     pit_source = None
     if p.get("fundamental_panels") is not None:
-        panels = parse_fundamental_panels(p["fundamental_panels"], set(universe), text, number)
+        panels = parse_fundamental_panels(p["fundamental_panels"], set(universe), text, number, research_symbol)
         pit_source = "caller_pit_panels"
     elif is_fundamental:
         if "symbols" in p and market == "US":
             if neutralize_by:
                 raise ValueError("neutralize_by requires fundamental_panels containing sector and/or market_cap")
-            from sec_edgar import pit_factor_records
+            from sec_edgar import SEC_FACTOR_METRICS, pit_factor_records
 
-            panels = {s: pit_factor_records(s) for s in universe}
+            candidates = [explicit_metric] if explicit_metric else [m for m, _ in FUNDAMENTAL_METRIC_CANDIDATES[kind]]
+            if SEC_FACTOR_METRICS.isdisjoint(candidates):
+                raise UnsupportedSecMetric(
+                    "This factor requires fundamental_panels or an explicit SEC metric: "
+                    + ", ".join(sorted(SEC_FACTOR_METRICS))
+                )
             pit_source = "sec_companyfacts_pit"
         else:
             raise ValueError(
@@ -1996,29 +1998,41 @@ def factor(p):
     elif neutralize_by:
         raise ValueError("neutralize_by requires fundamental_panels containing sector and/or market_cap")
 
+    if "symbols" in p:
+        universe = {s: fetch_dataset(s, p) for s in universe}
+    bases = {text(d["price_basis"], "price_basis") for d in universe.values()}
+    if len(bases) != 1:
+        raise ValueError("incompatible universe")
+    basis = bases.pop()
+    histories = {s: research_prices(d["bars"], basis) for s, d in universe.items()}
+
+    if pit_source == "sec_companyfacts_pit":
+        panels = {s: pit_factor_records(s) for s in universe}
+
     dates = sorted(set().union(*histories.values()))
     periods = []
     metrics_used: set[str] = set()
     for i in range(lookback, len(dates) - horizon, horizon):
         day, end = dates[i], dates[i + horizon]
         raw_scores, forward, sectors, market_caps = [], [], [], []
-        for sym, history in histories.items():
-            if is_fundamental:
-                if day not in history:
-                    continue
-                rec = latest_pit_record(panels.get(sym, []), day) if panels is not None else None
-                if rec is None:
-                    continue
-                score, used_metric = extract_fundamental_score(rec, kind, explicit_metric, direction)
-                if score is None:
-                    continue
-                if used_metric:
-                    metrics_used.add(used_metric)
+        if is_fundamental:
+            records = {
+                sym: rec
+                for sym, history in histories.items()
+                if day in history and (rec := latest_pit_record(panels.get(sym, []), day)) is not None
+            }
+            used_metric, selected = fundamental_scores(records, kind, explicit_metric, direction)
+            if used_metric:
+                metrics_used.add(used_metric)
+            for sym, score in selected.items():
+                history = histories[sym]
+                rec = records[sym]
                 raw_scores.append(score)
                 forward.append(price_return(history[day], history[end]) if end in history else None)
                 sectors.append(rec.get("sector"))
                 market_caps.append(rec.get("market_cap"))
-            else:
+        else:
+            for sym, history in histories.items():
                 try:
                     past = [history[d] for d in dates[i - lookback : i + 1]]
                 except KeyError:
@@ -2057,6 +2071,8 @@ def factor(p):
             "rank_ic": None,
             "spread": None,
         }
+        if is_fundamental:
+            row["metric"] = used_metric
         periods.append(row)
         if n < groups:
             continue
@@ -2164,6 +2180,9 @@ def main():
             else json.dumps(result, ensure_ascii=False, allow_nan=False)
         )
         output.encode("utf-8")
+    except UnsupportedSecMetric as exc:
+        result = {"error": str(exc)}
+        output = json.dumps(result)
     except (ValueError, TypeError, KeyError, IndexError, OverflowError, OSError):
         result = {
             "error": "Invalid input: check required fields, types, finite values, dates and documented constraints"

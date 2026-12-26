@@ -2405,6 +2405,8 @@ def _financials(args):
                 raise ValueError
         except (TypeError, ValueError):
             return {"error": "consensus_as_of must be YYYY-MM-DD, no later than today (UTC)"}
+    if as_of is not None and cutoff is not None and cutoff > as_of:
+        return {"error": "consensus_as_of cannot be later than as_of"}
     if as_of is not None and getattr(args, "include_dcf_inputs", False):
         return {"error": "include_dcf_inputs is not supported with as_of (DCF inputs are not point-in-time)"}
     if as_of is not None and market == "US":
@@ -2439,7 +2441,7 @@ def _financials(args):
                     row
                     for row in raw_periods
                     if isinstance(row, dict) and row.get("disclosure_date") and row["disclosure_date"] <= as_of
-                ]
+                ][:periods]
                 pit_info = {
                     "as_of": as_of,
                     "pit_status": "disclosure_date_filtered_no_revision_history",
@@ -2467,7 +2469,7 @@ def _financials(args):
                 "symbol": raw_result.get("symbol", args.symbol),
                 **({"name": raw_result["name"]} if raw_result.get("name") is not None else {}),
                 **({"source": raw_result["source"]} if raw_result.get("source") is not None else {}),
-                **({"currency": raw_result["currency"]} if raw_result.get("currency") is not None else {}),
+                **({"currency": filtered[0]["currency"]} if filtered and filtered[0].get("currency") else {}),
                 "as_of": as_of,
                 "report_date": filtered[0].get("report_date") if filtered else None,
                 "periods": filtered,
@@ -2483,7 +2485,7 @@ def _financials(args):
         from _consensus import consensus
 
         symbol = _cn_code(args.symbol) if market == "A" else args.symbol
-        result["consensus"] = consensus(symbol, market, _yf_financial_symbol, cutoff, _tushare)
+        result["consensus"] = consensus(symbol, market, _yf_financial_symbol, cutoff or as_of, _tushare)
         if "error" in result and "error" not in result["consensus"]:
             result["financials_error"] = result.pop("error")
             result["symbol"] = args.symbol
@@ -2497,10 +2499,13 @@ def _financials_without_dcf(args, periods, annual, market):
                 try:
                     from lixinger import financials_hk
 
+                    historical = getattr(args, "as_of", None) is not None
                     result = {
                         "symbol": args.symbol,
-                        **financials_hk(args.symbol.split(".")[0].zfill(5), periods, annual),
+                        **financials_hk(args.symbol.split(".")[0].zfill(5), None if historical else periods, annual),
                     }
+                    if historical:
+                        return result
                     snapshot = financials_yf(args.symbol, 1, False)
                     result.update(
                         {

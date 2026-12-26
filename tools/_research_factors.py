@@ -54,7 +54,7 @@ FUNDAMENTAL_METRIC_CANDIDATES: dict[str, list[tuple[str, str]]] = {
 
 
 def parse_fundamental_panels(
-    raw_panels: list[dict], universe_symbols: set[str], text_fn, number_fn
+    raw_panels: list[dict], universe_symbols: set[str], text_fn, number_fn, symbol_fn
 ) -> dict[str, list[dict]]:
     """Validate and sort point-in-time fundamental records per symbol by filed_date."""
     if not isinstance(raw_panels, list) or not raw_panels:
@@ -63,7 +63,7 @@ def parse_fundamental_panels(
     for entry in raw_panels:
         if not isinstance(entry, dict):
             raise ValueError("fundamental_panels items must be objects")
-        sym = text_fn(entry.get("symbol"), "fundamental_panels.symbol")
+        sym = symbol_fn(entry.get("symbol"))
         if sym in parsed:
             raise ValueError(f"duplicate symbol in fundamental_panels: {sym}")
         if sym not in universe_symbols:
@@ -83,6 +83,8 @@ def parse_fundamental_panels(
                 not isinstance(period_end, str) or date.fromisoformat(period_end).isoformat() != period_end
             ):
                 raise ValueError("fundamental record period_end must be YYYY-MM-DD")
+            if period_end is not None and period_end > filed:
+                raise ValueError("fundamental record period_end must not exceed filed_date")
             metrics = r.get("metrics")
             if not isinstance(metrics, dict):
                 raise ValueError("fundamental record metrics must be an object")
@@ -109,40 +111,35 @@ def parse_fundamental_panels(
 def latest_pit_record(records: list[dict], as_of_day: str) -> dict | None:
     """Return latest fundamental record with filed_date <= as_of_day (strict point-in-time)."""
     best = None
+    latest_period = ""
     for rec in records:
-        if rec["filed_date"] <= as_of_day:
-            best = rec
-        else:
+        if rec["filed_date"] > as_of_day:
             break
+        period = rec.get("period_end") or rec["filed_date"]
+        if period >= latest_period:
+            latest_period = period
+            best = rec
     return best
 
 
-def extract_fundamental_score(
-    record: dict,
-    factor_kind: str,
-    explicit_metric: str | None = None,
-    direction: int | None = None,
-) -> tuple[float | None, str | None]:
-    metrics = record.get("metrics", {})
-    if explicit_metric is not None:
-        if explicit_metric not in metrics:
-            return None, None
-        return metrics[explicit_metric] * (-1.0 if direction == -1 else 1.0), explicit_metric
-
-    for key, mode in FUNDAMENTAL_METRIC_CANDIDATES[factor_kind]:
-        if key not in metrics:
-            continue
-        val = metrics[key]
-        if mode == "inv":
-            if val <= 0:
+def fundamental_scores(records: dict[str, dict], kind: str, metric: str | None, direction: int | None):
+    """Choose by current coverage only, breaking ties by declared candidate priority."""
+    candidates = [(metric, "pos")] if metric else FUNDAMENTAL_METRIC_CANDIDATES[kind]
+    best_key, best_scores = None, {}
+    for key, mode in candidates:
+        scores = {}
+        for symbol, record in records.items():
+            value = record["metrics"].get(key)
+            if value is None or (mode == "inv" and value <= 0):
                 continue
-            score = 1.0 / val
-        elif mode == "neg":
-            score = -val
-        else:
-            score = val
-        return (-score if direction == -1 else score), key
-    return None, None
+            if mode == "inv":
+                value = 1.0 / value
+            elif mode == "neg":
+                value = -value
+            scores[symbol] = -value if direction == -1 else value
+        if len(scores) > len(best_scores):
+            best_key, best_scores = key, scores
+    return best_key, best_scores
 
 
 def neutralize_cross_section(
@@ -152,46 +149,43 @@ def neutralize_cross_section(
     neutralize_by: list[str],
 ) -> list[float | None]:
     """Cross-sectional neutralization by sector (demeaning, min 2 peers) and/or log(market_cap) (OLS residual, min 3)."""
-    vals: list[float | None] = list(scores)
-
-    if "sector" in neutralize_by:
-        groups: dict[str, list[int]] = {}
-        for i, (v, sec) in enumerate(zip(vals, sectors)):
-            if v is None or sec is None:
-                vals[i] = None
+    by_sector = "sector" in neutralize_by
+    by_size = "market_cap" in neutralize_by
+    if not by_sector and not by_size:
+        return list(scores)
+    groups: dict[str, list[int]] = {}
+    sizes = [0.0] * len(scores)
+    for i, (sector, cap) in enumerate(zip(sectors, market_caps)):
+        if by_sector and sector is None:
+            continue
+        if by_size:
+            if cap is None or cap <= 0:
                 continue
-            groups.setdefault(sec, []).append(i)
-        for idxs in groups.values():
-            if len(idxs) < 2:
-                vals[idxs[0]] = None
-                continue
-            m = fmean(vals[i] for i in idxs)  # type: ignore[misc]
-            for i in idxs:
-                vals[i] = vals[i] - m  # type: ignore[operator]
+            sizes[i] = math.log(cap)
+        groups.setdefault(sector if by_sector else "", []).append(i)
 
-    if "market_cap" in neutralize_by:
-        valid_idxs = [
-            i for i, (v, mc) in enumerate(zip(vals, market_caps)) if v is not None and mc is not None and mc > 0
-        ]
-        if len(valid_idxs) < 3:
-            return [None] * len(vals)
-        valid_set = set(valid_idxs)
-        for i in range(len(vals)):
-            if i not in valid_set:
-                vals[i] = None
-        xs = [math.log(market_caps[i]) for i in valid_idxs]  # type: ignore[arg-type]
-        ys = [vals[i] for i in valid_idxs]  # type: ignore[misc]
-        mx, my = fmean(xs), fmean(ys)
-        sxx = sum((x - mx) ** 2 for x in xs)
-        if sxx > 0:
-            slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
-            intercept = my - slope * mx
-            for idx, x, y in zip(valid_idxs, xs, ys):
-                vals[idx] = y - (intercept + slope * x)
-        else:
-            for idx, y in zip(valid_idxs, ys):
-                vals[idx] = y - my
-    return vals
+    # Demean both variables on exactly the same complete peers before fitting size.
+    out: list[float | None] = [None] * len(scores)
+    valid = []
+    residuals = list(scores)
+    for peers in groups.values():
+        if len(peers) < 2:
+            continue
+        mean_score = fmean(scores[i] for i in peers)
+        mean_size = fmean(sizes[i] for i in peers)
+        for i in peers:
+            residuals[i] -= mean_score
+            sizes[i] -= mean_size
+        valid.extend(peers)
+    if by_size and len(valid) < 3:
+        return out
+    sxx = math.fsum(sizes[i] ** 2 for i in valid)
+    slope = math.fsum(sizes[i] * residuals[i] for i in valid) / sxx if sxx else 0.0
+    for i in valid:
+        fitted = slope * sizes[i]
+        # Do not rank floating point noise when size fully explains the scores.
+        out[i] = 0.0 if math.isclose(residuals[i], fitted, rel_tol=1e-12) else residuals[i] - fitted
+    return out
 
 
 def build_subperiod_comparison(
@@ -207,15 +201,16 @@ def build_subperiod_comparison(
                 sp["label"],
                 sp["start_date"],
                 sp["end_date"],
-                [r for r in periods if sp["start_date"] <= r["date"] <= sp["end_date"]],
+                [r for r in periods if sp["start_date"] <= r["date"] <= r["end"] <= sp["end_date"]],
             )
             for sp in subperiods
         ]
     elif subperiod_mode == "yearly":
         by_year: dict[str, list[dict]] = {}
         for row in periods:
-            by_year.setdefault(row["date"][:4], []).append(row)
-        buckets = [(yr, rows[0]["date"], rows[-1]["date"], rows) for yr, rows in sorted(by_year.items())]
+            if row["date"][:4] == row["end"][:4]:
+                by_year.setdefault(row["date"][:4], []).append(row)
+        buckets = [(yr, rows[0]["date"], rows[-1]["end"], rows) for yr, rows in sorted(by_year.items())]
     else:
         return []
 

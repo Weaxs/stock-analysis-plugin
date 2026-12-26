@@ -13,7 +13,7 @@ description: 反方研究（红队/空头视角）：逐条寻找投资逻辑的
 2. **逐条找一手反证**：优先调用 `get_financials`、`get_announcements`、`extract_article`、`analyze_disclosure_changes(financial_quality=true, periods=...)`、`screen_risk`、`compare_stocks` 与 `search_comprehensive_intel`，逐条核查是否存在相反证据：
    - **财务与盈利质量**：现金转化率背离、应收/存货增速快于营收、研发资本化率抬升、非经常损益支撑利润、大额商誉或关联交易、短期偿债缺口（参考 [支付时间表](../stock-analysis/references/mehrling.md)）。
    - **竞争格局与替代压力**：同行毛利率/增速对比、价格战与渠道库存、技术替代或客户集中度上升、新进入者与监管边界变化。
-   - **估值隐含假设**：调用 `calculate_dcf_valuation(reverse=true)` 拆出当前股价隐含的增速与利润率，检验是否已透支乐观情景；多业务公司用 `calculate_dcf_valuation(mode="sotp")` 核对是否存在重复计价或多元化折价不足。
+   - **估值隐含假设**：调用 `calculate_dcf_valuation(reverse=true)` 在给定营业利润率等假设下反求当前股价隐含的营收增速，明确列出输入的利润率，检验是否已透支乐观情景；多业务公司用 `calculate_dcf_valuation(mode="sotp")` 核对是否存在重复计价或多元化折价不足。
    - **管理层与治理记录**：核查过往指引是否频繁下修/延期、增发/减持/股权激励稀释及内部人交易（美股可用 `get_insider_trades`）。
 3. **历史失败案例类比**：至少给出 1–2 个同行业或相似商业模式的历史失效/戴维斯双杀案例，明确「当年发生了什么 → 触发指标是什么 → 与当前标的的异同」，不生搬硬套。
 4. **明确可观察的证伪条件**：每条看多支柱必须配一条可量化的证伪条件（指标、口径、阈值、验证期限与观察数据源），区分「已证实风险」「早期预警信号」与「待验证假设」，缺失数据时明示证据缺口，不编造利空。

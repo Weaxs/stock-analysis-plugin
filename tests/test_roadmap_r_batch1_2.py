@@ -89,6 +89,8 @@ def test_r10_pead_after_close_pre_event_drift_and_buckets():
         ],
     }
     res = sa.event_study(payload)
+    host = json.loads(hermes_tools.analyze_event_study(payload))
+    assert host["pead_summary"] == res["pead_summary"]
     ev0, ev1 = res["events"]
     assert ev0["effective_date"] == prices[5]["date"]
     assert ev0["release_session"] == "after_close"
@@ -156,6 +158,12 @@ def test_r12_portfolio_risk_contribution_rolling_downside_and_style():
     res = sa.portfolio(payload)
 
     rc = res["risk_contribution"]
+    half = sa.portfolio({**payload, "cash": 2000, "downside_threshold": -0.05})
+    host = json.loads(hermes_tools.analyze_portfolio_risk({**payload, "cash": 2000, "downside_threshold": -0.05}))
+    assert host["downside_correlations"] == half["downside_correlations"]
+    assert host["risk_contribution"]["portfolio_daily_vol"] == pytest.approx(rc["portfolio_daily_vol"] / 2)
+    assert half["risk_contribution"]["portfolio_daily_vol"] == pytest.approx(rc["portfolio_daily_vol"] / 2)
+    assert half["downside_correlations"][0]["downside_samples"] == 0
     assert rc["common_dates"] == 15
     assert rc["return_samples"] == 14
     assert math.isclose(rc["covered_weight"], 1.0, rel_tol=1e-9)
@@ -245,7 +253,11 @@ def test_r2_multi_period_financial_anomalies_and_industry_applicability():
     assert fq["non_recurring_to_net_income"] > 0.3
 
     mp = fq["multi_period"]
+    with pytest.raises(ValueError, match="chronological"):
+        sa.disclosure({**payload, "periods": [p2024, p2023]})
     assert mp["applicability"]["scoring_allowed"] is True
+    host = json.loads(hermes_tools.analyze_disclosure_changes(payload))
+    assert host["financial_quality"]["multi_period"] == mp
     flag_codes = {f["code"] for f in mp["flags"]}
     assert "persistent_low_cash_conversion" in flag_codes
     assert "receivables_outpacing_revenue" in flag_codes
@@ -257,6 +269,7 @@ def test_r2_multi_period_financial_anomalies_and_industry_applicability():
     bank_res = sa.disclosure({**payload, "industry": "bank"})
     bank_mp = bank_res["financial_quality"]["multi_period"]
     assert bank_mp["applicability"]["scoring_allowed"] is False
+    assert all(f["metric"] in bank_mp["applicability"]["applicable_metrics"] for f in bank_mp["flags"])
     bank_flag_codes = {f["code"] for f in bank_mp["flags"]}
     assert "inventory_outpacing_revenue" not in bank_flag_codes
     assert "receivables_outpacing_revenue" not in bank_flag_codes
@@ -286,6 +299,7 @@ def test_r4_sotp_valuation_and_double_counting_guard():
         ],
     }
     res = sa.dcf(payload)
+    assert any("proportionate" in note for note in res["double_counting_audit"]["notes"])
     assert res["mode"] == "sotp"
     # Cloud EV = 1200, Retail attributable EV = 800 * 0.75 = 600 -> EV total = 1800
     assert math.isclose(res["sum_of_ev_segments"], 1800.0, rel_tol=1e-9)
@@ -463,7 +477,7 @@ def test_r9_fundamental_factor_pit_neutralize_and_subperiods():
         },
         {
             "symbol": "DDD",
-            "records": [{"filed_date": "2023-01-01", "sector": "Health", "market_cap": 90, "metrics": {"roe": 0.25}}],
+            "records": [{"filed_date": "2023-01-01", "sector": "Health", "market_cap": 70, "metrics": {"roe": 0.25}}],
         },
     ]
     payload = {
@@ -799,3 +813,13 @@ def test_r8_optional_as_of_parameter_proof_at_real_host_boundary(tmp_path, monke
     assert "--as-of" in with_as_of["argv"]
     idx = with_as_of["argv"].index("--as-of")
     assert with_as_of["argv"][idx + 1] == "2024-03-01"
+
+
+def test_constant_rolling_and_mismatched_downside_intervals():
+    from _research_events_risk import compute_downside_correlations, compute_rolling_correlations
+
+    prices = dict(enumerate([10000000, 13000000, 16900000, 21970000, 28561000, 37129300, 48268090, 62748517]))
+    histories = {"A": prices, "B": prices}
+    down = compute_downside_correlations(histories, [], benchmark_prices={0: 10, 2: 8})
+    assert down[0]["downside_samples"] == 0
+    assert compute_rolling_correlations(histories, 7)[0]["rolling_points"] == 0
