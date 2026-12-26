@@ -136,3 +136,20 @@ def test_later_comparative_flow_cannot_delay_annual_balances(monkeypatch):
     assert original == [{"filed_date": "2023-02-01", "period_end": "2022-12-31", "metrics": {"debt_to_equity": 0.5}}]
     _facts(monkeypatch, **facts, Revenues=[dict(balance, start="2022-01-01", filed="2024-02-01", val=50)])
     assert sec_edgar.pit_factor_records("ABC") == original
+
+
+def test_q4_only_10k_does_not_backfill_late_annual_flows(monkeypatch):
+    balance = dict(end="2022-12-31", filed="2023-02-01", form="10-K", fp="FY", val=10)
+    q4 = dict(balance, start="2022-10-01")
+    fy = dict(balance, start="2022-01-01", filed="2023-03-01", form="10-K/A", val=100)
+    facts = dict(
+        Liabilities=[balance], StockholdersEquity=[dict(balance, val=20)], Revenues=[q4], GrossProfit=[dict(q4, val=4)]
+    )
+    _facts(monkeypatch, **facts)
+    original = sec_edgar.pit_factor_records("ABC")
+    facts["Revenues"].append(fy)
+    facts["GrossProfit"].append(dict(fy, val=30))
+    _facts(monkeypatch, **facts)
+    assert sec_edgar.pit_factor_records("ABC") == original
+    assert original == [{"filed_date": "2023-02-01", "period_end": "2022-12-31", "metrics": {"debt_to_equity": 0.5}}]
+    assert sec_edgar.pit_financials("ABC", "2023-03-01", annual=True)["periods"][0]["gross_profit"] == 30

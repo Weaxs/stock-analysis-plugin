@@ -153,6 +153,8 @@ A 股按来源分列。米筐 rqdata 提供年度预测，snapshot_date 是交�
 
 传 factor（价格类 `momentum/reversal/volatility` 或基本面类 `value/quality/growth/expectation/return/risk`）、lookback（基本面因子可省略）、horizon、groups。离线传同市场 datasets，每项 symbol、price_basis、bars（每行 date、close），先裁剪到研究区间。在线改传同市场 symbols、start_date、end_date。基本面因子传带 `filed_date` 的 `fundamental_panels`（严格按 `filed_date <= 观察日` 对齐防未来函数；美股在线模式自动使用 SEC 年报首披数据时支持 quality（roe/gross_margin/cash_conversion）、growth（revenue_growth/net_income_growth）、risk（debt_to_equity），其他因子须传面板或明确指定上述指标），可选 `metric`、`direction`、`neutralize_by`（`sector` 需同行业至少 2 只 / `market_cap` 需截面至少 3 只有效标的）及 `subperiods` / `subperiod_mode="yearly"` 做分期对比。每个截面只使用一个指标，默认选有效覆盖最多的候选，同数按候选顺序选。跨分期边界的收益窗口不计入分期结果。保留足够回看和未来样本。两种行情输入互斥。复权口径不明时先核实。
 
+美股自动因子每财年只保留一份首披快照。若首份 10-K 披露了年末负债和权益，但营收和毛利润仅覆盖第四季度，可计算负债权益比，不能计算全年毛利率。后来首次披露的全年指标不回填该财年的因子快照。
+
 查询历史时点财报时调用 `get_financials(symbol, as_of="YYYY-MM-DD")`：美股按 SEC `companyfacts` 实际 `filed <= as_of` 还原当时可见数据并在 `pit.subsequent_revisions` 单列后续修订；A/港股在提供方含 `disclosure_date` 时按披露日过滤（明示无重述历史），无披露日时扣留最新重述与顶层快照并返回 `pit_status="restated_only_unavailable"`，不与 `include_dcf_inputs=true` 混用。
 
 按日期并集每隔 horizon 根观察一次，使用截至当天的区间收益、相反数或日收益总体标准差。历史窗口不完整的股票当期不参与。按得分从低到高分组，并列用平均秩。IC 为因子与后续收益的 Pearson 相关，RankIC 对秩计算。任一入组股票缺少期末价时，该组收益与当期相关性为空。空组或常量导致的未定义项保留 null。报告各期 n、missing_forward、有效期数及覆盖范围。spread 为最高组减最低组，未扣费。注意幸存者偏差、停牌和样本选择，不能直接当成可交易策略。

@@ -599,7 +599,9 @@ def _collect_pit_rows(gaap: dict, annual: bool, as_of: str | None = None) -> dic
 
     for end, metrics in balances.items():
         is_annual = visible_flow(end, True)
-        if not is_annual and not visible_flow(end, False):
+        # Factor snapshots can use a first annual balance even if the only
+        # flow in that filing covers Q4. Dated reports retain the flow horizon.
+        if not is_annual and (as_of is None or not visible_flow(end, False)):
             # Balance-only periods follow their first disclosure, never a later comparison.
             first = min((row for filings in metrics.values() for _, row in filings.values()), key=lambda r: r["filed"])
             is_annual = first["form"] in PIT_ALLOWED_FORMS_ANNUAL
@@ -711,7 +713,11 @@ SEC_FACTOR_METRICS = {"roe", "gross_margin", "cash_conversion", "debt_to_equity"
 
 
 def pit_factor_records(symbol: str) -> list[dict]:
-    """Build chronological first-filed annual fundamental records for look-ahead-free factor research."""
+    """Freeze one snapshot per fiscal year at its first annual filing.
+
+    A metric first disclosed later is omitted, even after its disclosure.
+    Use pit_financials for the latest values visible at a particular cutoff.
+    """
     data = company_facts(symbol)
     gaap = data.get("facts", {}).get("us-gaap", {})
 
