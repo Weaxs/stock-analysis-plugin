@@ -26,7 +26,7 @@ try {
     { id: "workspace-controller", config: { documentsDirectory: join(home, "Documents") } },
   ]));
   const tools = join(home, "profiles/web/node_modules/@weaxs/dsh-stock-analysis/tools");
-  for (const script of ["stock_data.py", "trading_calendar.py", "name_resolver.py"]) {
+  for (const script of ["stock_data.py", "trading_calendar.py", "name_resolver.py", "value_data.py"]) {
     const target = join(tools, script);
     unlinkSync(target); // pnpm may hard-link files from its store.
     copyFileSync(new URL("./dsh_market_fixture.py", import.meta.url), target);
@@ -127,6 +127,26 @@ try {
   await frame.getByRole("button", { name: /新增风险.*回款放缓/ }).click();
   const detail = frame.locator('[data-detail="AAPL"]');
   await detail.getByText(/测试季报/).waitFor();
+  await detail.locator("[data-fundamentals]").click();
+  const chart = frame.getByRole("dialog", { name: "AAPL 财务与日历" });
+  await chart.getByRole("button", { name: "公告 K 线" }).click();
+  const links = chart.getByRole("link");
+  await links.nth(2).waitFor();
+  await chart.getByRole("button", { name: "2026-03-20 公告" }).click();
+  assert.equal(await links.count(), 1);
+  assert.match(await links.innerText(), /Morning report/);
+  await chart.getByRole("button", { name: "2026-03-23 公告" }).click();
+  assert.equal(await links.count(), 1);
+  assert.match(await links.innerText(), /After close/);
+  assert.equal(await links.getAttribute("href"), "https://www.sec.gov/Archives/pm.htm");
+  await chart.getByRole("button", { name: /全部公告/ }).click();
+  assert.equal(await links.count(), 3);
+  await chart.getByRole("button", { name: "关闭" }).click();
+  await frame.locator("#heatmap").click();
+  const heatmap = frame.getByRole("dialog", { name: "自选热力图" });
+  await heatmap.getByText(/美股 · Technology/).waitFor();
+  assert.match(await heatmap.locator(".heat-tile").innerText(), /[+]1[.]50%/);
+  await heatmap.getByRole("button", { name: "关闭" }).click();
   await detail.locator("[data-settings]").click();
   await frame.locator("#group-name").fill("核心");
   await frame.locator("#price-above").fill("120");
@@ -146,7 +166,7 @@ try {
   await draft.waitFor();
   assert.match(await draft.innerText(), /stock-analysis.*AAPL/s, "preserves the previous unsent question");
   assert.deepEqual(errors, []);
-  console.log("PASS installed dsh web sidebar, market switch, validation, quote, reload, remove, undo, preferences and draft handoff");
+  console.log("PASS installed dsh web sidebar, market switch, validation, quote, reload, notice filters, heatmap, remove, undo, preferences and draft handoff");
 } finally {
   await browser?.close();
   if (server?.pid && server.exitCode === null && !server.signalCode) {

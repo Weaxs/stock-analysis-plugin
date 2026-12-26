@@ -171,7 +171,7 @@ function noticeChart(body: HTMLElement, data: Details) {
   });
   show();
   body.append(note([data.priceSource, data.adjusted || "复权未知", data.source].filter(Boolean).join(" · ")), plot,
-    note("点击圆点筛选，点击标题打开原文。按常规收盘时间对齐，盘后顺延。仅有日期时按当日或之后首根日 K 标注，不能据此判断消息影响。"), range, list);
+    note("点击圆点筛选，点击标题打开原文。按常规收盘时间对齐，盘后顺延。图内仅有日期的公告按当日或之后首根日 K 标注。图外公告仅列在「全部公告」。"), range, list);
 }
 
 export function showFundamentals(symbol: string) {
