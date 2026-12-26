@@ -777,7 +777,7 @@
         },
         "mode": {
           "type": "string",
-          "description": "history默认；calendar未来除息事件，upcoming 另含查询日及之后的除息或派息记录；ranking按market查询A/HK排行",
+          "description": "history默认；calendar未来除息事件，upcoming 含查询日及之后的除息记录和来源已提供派息日的待派息记录，A 股当前仅有除息日；ranking按market查询A/HK排行",
           "enum": [
             "history",
             "calendar",
@@ -3628,7 +3628,7 @@
         },
         "dividend_income": {
           "type": "object",
-          "description": "以支付月统计。start_month 为 YYYY-MM，months 为 1..120，monthly_target 为目标币种每月可支用现金目标。",
+          "description": "以支付月统计。start_month 为 YYYY-MM，months 为 1..120，monthly_target 为目标币种每月可支用现金目标。payments 可为空，按支付月排除窗口外的记录及其再投资，excluded_payments 返回排除条数。",
           "properties": {
             "currency": {
               "type": "string"

@@ -157,7 +157,7 @@
 | `get_earnings_calendar` | A 股报告期披露与业绩预告；HK 董事会排期；US/JP yfinance 预计日期（provider_only，非官方确认） |
 | `get_shareholder_structure` | A 股股东户数/十大流通股东变化/报告期北向名义持股；HK 南向持股 |
 | `get_etf_details` | A 股 ETF 净值折溢价、规模变动、披露持仓、可选基准成分与跟踪误差 |
-| `get_dividends` | A/HK/US/JP/KR/TW 历史分红与除息日历（calendar 模式下 upcoming 另含当日事件和待派息记录）、已实现 TTM 股息；排行仍仅 A/HK |
+| `get_dividends` | A/HK/US/JP/KR/TW 历史分红与除息日历（calendar 模式下 upcoming 含当日事件，数据源提供派息日时也含待派息记录，A 股当前仅有除息日）、已实现 TTM 股息；排行仍仅 A/HK |
 | `get_kline` | K 线数据（OHLCV），支持日/周/月线，`count` 为正整数，默认 60；A 股股票/ETF 前复权，每条记录 `adjusted=qfq`，指数 `adjusted=none` |
 | `get_quote` | 实时行情快照（非交易时段返回最近交易日收盘价并以 as_of/stale 标注；`pe_basis` 区分 dynamic/trailing/unknown；ETF 的 premium_discount_rate 为正=溢价、负=折价）；场外基金用 `get_fund_quote`，TIAAxxxxxx 返回投顾组合识别、`advisor_org` 与无统一净值提示；长钱/海外长钱/稳钱另有有知有行 `official_disclosures`（`partial=true`，非实时完整持仓）；其他组合搜索可用时为 `search_partial`，否则 `unsupported_provider` |
 | `get_fund_quote` | 6 位场外公募基金净值；`nav` 是 `nav_date` 对应的已披露日终净值而非实时价，`accumulated_nav` 为累计净值、`change_pct` 为日涨跌幅；`estimated_nav` 目前恒为 `null`（东方财富单只基金估值接口已下线），QDII 净值可能滞后 1-2 交易日 |

@@ -3080,3 +3080,41 @@ def test_comparison_constant_growth_has_no_correlation():
     )
     assert code == 0
     assert result["correlations"] == [{"symbols": ["A", "B"], "samples": 3, "correlation": None}]
+
+
+def test_empty_dividend_window_reports_every_month_and_full_gap():
+    payload = dict(currency="USD", monthly_target=25, start_month="2025-12", months=2, payments=[])
+    code, result = invoke("attribution", {"dividend_income": payload})
+    assert code == 0
+    months = result["dividend_income"]["months"]
+    assert [(m["month"], m["net"], m["target_gap"]) for m in months] == [("2025-12", 0, 25), ("2026-01", 0, 25)]
+    del payload["payments"]
+    code, result = invoke("attribution", {"dividend_income": payload})
+    assert code and result["error"]
+
+
+def test_dividend_window_filters_by_payment_date_before_reinvestment():
+    event = dict(
+        symbol="ABC",
+        currency="USD",
+        shares=10,
+        per_share=1,
+        tax_rate=0,
+        fx=1,
+        status="announced",
+        ex_date="2026-01-31",
+        payment_date="2026-02-01",
+        source="IR",
+    )
+    payments = [
+        dict(event, ex_date="2026-01-01", payment_date="2026-01-15", reinvest_price=1),
+        event,
+        dict(event, ex_date="2026-02-20", payment_date="2026-03-01"),
+    ]
+    data = dict(currency="USD", monthly_target=20, start_month="2026-02", months=1, payments=payments)
+    code, result = invoke("attribution", {"dividend_income": data})
+    assert code == 0
+    income = result["dividend_income"]
+    assert income["excluded_payments"] == 2
+    assert income["months"][0]["net"] == 10
+    assert income["months"][0]["target_gap"] == 10

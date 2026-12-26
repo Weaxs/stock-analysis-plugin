@@ -213,6 +213,34 @@ try {
     assert.deepEqual(readWatchlist(file), ["AAPL"], "a disposed dashboard cannot commit a waiting edit");
   }
 
+  // Hold every background worker until disposal. A user request must still start.
+  {
+    const file = join(temp, "busy.json");
+    writeWatchlist(file, ["AAPL"]);
+    let blocked = 0;
+    const dashboard = createDashboardHandler({
+      webDir, watchlistFile: file,
+      runPy: async (_script, args, _timeout, signal) => {
+        if (args[0] === "valuation_history") return '{"metrics":{"pb":{"current":3}}}';
+        blocked++;
+        return new Promise<string>((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+      },
+    });
+    try {
+      await call(dashboard, get("/stock-analysis/api/snapshot?region=cn"));
+      const controller = new AbortController();
+      const pending = dashboard.api("/api/fundamentals", "GET", new URLSearchParams("symbol=AAPL&view=valuation"),
+        async () => "", controller.signal);
+      await new Promise(resolve => setImmediate(resolve));
+      controller.abort();
+      const response = await pending;
+      assert.equal(response.status, 200);
+      assert.equal(blocked, 3);
+    } finally {
+      dashboard.dispose();
+    }
+  }
+
   // ---------- snapshot is served from memory and never waits for Python ----------
   {
     const file = join(temp, "never", "watchlist.json");

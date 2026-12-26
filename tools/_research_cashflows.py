@@ -128,14 +128,19 @@ def dividend_income(data, number, positive, integer, text, rows, iso_day):
         months[key] = {"month": key, "announced_net": 0, "estimated_net": 0, "reinvested": 0, "payments": []}
 
     seen, holdings, purchases = set(), {}, {}
-    payments = rows(data["payments"], "payments", maximum=2000)
+    payments = rows(data["payments"], "payments", minimum=0, maximum=2000)
+    excluded = 0
     for row in sorted(payments, key=lambda r: iso_day(r["payment_date"])):
+        paid = row["payment_date"]
+        if paid[:7] not in months:
+            excluded += 1
+            continue
         symbol = _canonical_symbol(text(row["symbol"], "symbol"))
         base = Decimal(str(positive(row["shares"], "shares")))
         local = text(row["currency"], "currency").upper()
         if holdings.setdefault(symbol, (base, local)) != (base, local):
             raise ValueError("inconsistent opening shares or currency")
-        ex, paid = iso_day(row["ex_date"]), row["payment_date"]
+        ex = iso_day(row["ex_date"])
         status = row["status"]
         if status not in ("announced", "estimated") or ex > paid or (symbol, ex) in seen:
             raise ValueError("invalid or duplicate payment")
@@ -188,5 +193,6 @@ def dividend_income(data, number, positive, integer, text, rows, iso_day):
         "currency": currency,
         "monthly_target": number(float(target), "monthly_target"),
         "months": list(months.values()),
+        "excluded_payments": excluded,
         "basis": "Payment month. Only supplied events. Fractional reinvestment qualifies after payment day.",
     }

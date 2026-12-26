@@ -28,7 +28,7 @@ function calendar(body: HTMLElement, data: Details) {
     body.append(row);
   }
   if (!data.events?.length) body.append(el("p", "", "当前没有可展示的事件"));
-  body.append(note("分红展示查询日及之后的除息和派息事件，预约及预计日期可能变更。" + (data.asOf ? " 分红查询日 " + data.asOf : "")));
+  body.append(note("分红展示查询日起的除息事件，有派息日时另列。A 股派息日请查原公告。预约及预计日期可能变更。" + (data.asOf ? " 分红查询日 " + data.asOf : "")));
 }
 
 function valuation(body: HTMLElement, data: Details) {

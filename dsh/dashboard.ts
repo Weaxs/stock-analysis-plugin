@@ -25,6 +25,7 @@ const STATIC_FILES = new Map([
 ] as const);
 const MAX_WATCHLIST = 30;
 const MAX_PYTHON = 4;
+const INTERACTIVE = -1;
 const TICK_MS = 10_000;
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -296,12 +297,15 @@ interface Job {
 /** Small priority queue so a burst of trend/stat work never delays quotes. */
 function createPriorityLimiter(limit: number) {
   let active = 0;
+  let background = 0;
   let held = 0;
   const waiting: Array<{ priority: number; start: () => void; cancel: () => void }> = [];
   const next = () => {
     if (held > 0) return;
     while (active < limit && waiting.length) {
       waiting.sort((a, b) => a.priority - b.priority);
+      // A refresh cannot take the last slot from requests initiated by the user.
+      if (waiting[0].priority !== INTERACTIVE && background >= limit - 1) return;
       active++;
       waiting.shift()!.start();
     }
@@ -319,7 +323,12 @@ function createPriorityLimiter(limit: number) {
           priority,
           start: () => {
             signal?.removeEventListener("abort", cancel);
-            fn().then(resolve, reject).finally(() => { active--; next(); });
+            if (priority !== INTERACTIVE) background++;
+            fn().then(resolve, reject).finally(() => {
+              if (priority !== INTERACTIVE) background--;
+              active--;
+              next();
+            });
           },
           cancel,
         };
@@ -772,7 +781,12 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
   }
 
   const api: DashboardApi = async (rest, method, query, readBody, requestSignal) => {
-    const signal = requestSignal ? AbortSignal.any([abort.signal, requestSignal]) : abort.signal;
+    const signals = [abort.signal];
+    if (requestSignal) signals.push(requestSignal);
+    // The browser allows 15 s including queue time. Calendar subqueries share one budget.
+    const deadline = rest === "/api/comparison" || rest === "/api/fundamentals" ? AbortSignal.timeout(14_000) : undefined;
+    if (deadline) signals.push(deadline);
+    const signal = signals.length === 1 ? abort.signal : AbortSignal.any(signals);
     const reply = (status: number, value: unknown) => ({ status, value });
     try {
       if (rest === "/api/snapshot") {
@@ -783,8 +797,11 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         if (method !== "GET") return reply(405, { error: "Method not allowed" });
         const symbol = normalizeSymbol(query.get("symbol"));
         if (!cachedWatchlist().includes(symbol)) return reply(404, { error: "请先加入自选" });
-        return await loadFundamentals(symbol, query.get("view"), (script, args) =>
-          limiter.run(0, () => runPy(script, args, 14_000, signal), signal));
+        const result = await loadFundamentals(symbol, query.get("view"), (script, args) =>
+          limiter.run(INTERACTIVE, () => runPy(script, args, 14_000, signal), signal));
+        // A calendar may still have useful partial results when one source times out.
+        if (result.status !== 200 || requestSignal?.aborted || abort.signal.aborted) signal.throwIfAborted();
+        return result;
       }
       if (rest === "/api/refresh") {
         if (method !== "POST") return reply(405, { error: "Method not allowed" });
@@ -823,7 +840,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
           }
           histories[symbol] = item.trend.slice(-30);
         }
-        const raw = await limiter.run(0, () => withJsonInput({ histories }, (path: string) =>
+        const raw = await limiter.run(INTERACTIVE, () => withJsonInput({ histories }, (path: string) =>
           runPy("stateless_analysis.py", ["comparison", "--input", path], 10_000, signal)), signal);
         signal.throwIfAborted();
         const result = parseJson(raw);
@@ -835,7 +852,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         const q = (query.get("q") ?? "").trim();
         if (!q) return reply(200, { query: "", results: [] });
         if (q.length > 64) throw new HttpError(400, "搜索关键词过长");
-        const raw = await limiter.run(0, () => runPy("name_resolver.py", ["resolve", q, "--top", "8"], 15_000, signal), signal);
+        const raw = await limiter.run(INTERACTIVE, () => runPy("name_resolver.py", ["resolve", q, "--top", "8"], 15_000, signal), signal);
         signal.throwIfAborted();
         const parsed = parseJson(raw);
         if (!Array.isArray(parsed)) {
@@ -854,6 +871,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
       }
       return reply(404, { error: "Not found" });
     } catch (error) {
+      if (deadline?.aborted) return reply(504, { error: "查询超时，请稍后重试" });
       if (signal.aborted) return reply(499, { error: "请求已取消" });
       if (error instanceof HttpError) return reply(error.status, { error: error.message });
       return reply(500, { error: "仪表盘服务暂时不可用" });

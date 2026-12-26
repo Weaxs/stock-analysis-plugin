@@ -160,7 +160,7 @@ python3 scripts/gather.py <symbol>
 - 大盘估值：`get_index_valuation(symbol="000300", years=5)`；中证近期 PE1 不冒充 PE-TTM、PB 或多年分位。
 - 信用风险偏好：`get_cds_index` 返回市场级 CDS 指数的窗口变化与分位，只作行业/大盘背景；不是个股 CDS，不能单独推出个股方向。按标的只取一个最贴近的指数和期限（如 `index="民企", tenor="1Y"`），不要无过滤拉全部：A 股民营企业用民企，央国企/高评级用高等级，科创板/硬科技用科创，长三角企业用长三角，新能源/环保用碳中和；美股投资级公司用 `source="global", index="CDX.NA.IG"`，高收益/高杠杆用 `CDX.NA.HY`（价格，下跌表示信用走弱），欧洲公司用 `ITRAXX EUROPE` 或 `CROSSOVER`。对应关系是代理，报告时说明。
 - ETF：`get_etf_details(symbol="510300", benchmark="sh000300")`。折溢价须看净值/行情日期；披露持仓不是完整实时申赎篮子，指数成分与基金持仓分别呈现。跟踪误差必须给出用户认可的基准。
-- 股息：`get_dividends` 区分历史、未来除息日历（另查 upcoming 获取今天的事件和除息后待派息记录）和排行；history/calendar 支持 A/HK/US/JP/KR/TW，排行仍仅 A/HK。预案不计入已实现 TTM 股息。名义每股现金未重算送转股口径，遇送转股时不得据此精确比较持有收益。
+- 股息：`get_dividends` 区分历史、未来除息日历（upcoming 包含当日事件，只有数据源提供派息日时才保留除息后待派息记录。A 股当前只有除息日，须另查公告核实派息日）和排行；history/calendar 支持 A/HK/US/JP/KR/TW，排行仍仅 A/HK。预案不计入已实现 TTM 股息。名义每股现金未重算送转股口径，遇送转股时不得据此精确比较持有收益。
 - 两融：`get_margin_trading(include_ratio=true)` 的 `margin_buy_ratio_pct` 只使用同日成交额；null 表示不可计算。
 
 慢变数据存于 `~/.stock-analysis/cache`：财报、基本信息及新历史数据按天，板块映射按周；行情仍实时查询。输出中的报告期/数据日期决定能否用于判断，缓存命中不代表数据已更新。
