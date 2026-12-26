@@ -368,6 +368,35 @@ try {
     dashboard.dispose();
   }
 
+  {
+    const file = join(temp, "comparison.json");
+    writeWatchlist(file, ["600519", "AAPL"]);
+    const py = fakePython();
+    const dashboard = createDashboardHandler({
+      webDir, watchlistFile: file,
+      runPy: async (script, args) => script === "stateless_analysis.py"
+        ? execFileSync(resolvePython(repoRoot), [join(repoRoot, "tools", script), ...args], { encoding: "utf8" })
+        : py.runPy(script, args),
+    });
+    try {
+      const path = "/stock-analysis/api/comparison?symbol=AAPL&symbol=";
+      assert.equal((await call(dashboard, get(path + "600519"))).status(), 409);
+      await dashboard.tick();
+      const calls = py.calls.length;
+      assert.equal((await call(dashboard, get(path + "AAPL"))).status(), 400);
+      assert.equal((await call(dashboard, get(path + "MSFT"))).status(), 400);
+      const response = await call(dashboard, get(path + "600519"));
+      assert.equal(response.status(), 200);
+      assert.deepEqual(response.json().dates, ["2026-01-01", "2026-01-02"]);
+      assert.equal(response.json().series.AAPL[0], 100);
+      assert.equal(response.json().correlations[0].samples, 1);
+      assert.equal(response.json().correlations[0].correlation, null);
+      assert.equal(calls, py.calls.length, "comparison should reuse cached prices");
+    } finally {
+      dashboard.dispose();
+    }
+  }
+
   // ---------- warm-up fetches the fixed job set within the worker budget ----------
   const file = join(temp, "api", "watchlist.json");
   writeWatchlist(file, ["600519", "AAPL", "00700.HK"]);

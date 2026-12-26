@@ -777,7 +777,7 @@
         },
         "mode": {
           "type": "string",
-          "description": "history默认；calendar未来已公布除息事件；ranking按market查询A/HK排行",
+          "description": "history默认；calendar未来除息事件，upcoming 另含查询日及之后的除息或派息记录；ranking按market查询A/HK排行",
           "enum": [
             "history",
             "calendar",
@@ -2108,7 +2108,7 @@
   },
   {
     "name": "analyze_disclosure_changes",
-    "description": "无状态公告财报比较：传新旧正文及指标，返回变更行号、来源与财务变化；负/零基数增长率为null。不下载PDF、不代替经济解读。可检查现金转化、应计利润、应收增速与短债覆盖。",
+    "description": "无状态公告财报比较：传新旧正文及指标，返回变更行号、来源与财务变化；负/零基数增长率为null。不下载PDF、不代替经济解读。可检查现金转化、应计利润、应收增速与短债覆盖。比较时传 previous 和 current。也可独立传 shareholder_return 核对股东回报与稀释、liquidity 测算偿债缺口。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -2318,12 +2318,146 @@
         "industry": {
           "type": "string",
           "description": "可选行业类别（如bank/insurance/financial/real_estate/software/general），用于说明财务异常指标的适用性与豁免边界"
+        },
+        "shareholder_return": {
+          "type": "object",
+          "description": "同一期间及币种原单位，股数用股。issued 为不含激励的新增股，incentive_new 为激励增发，incentive_treasury 为激励转出库存股，repurchased 含随后注销，cancelled 为注销，dividends 和 buyback_cash 为已付现金。common_income 为普通股净利，weighted_shares 为基本 EPS 加权股数。缺项不可填零。",
+          "properties": {
+            "currency": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            },
+            "opening_issued": {
+              "type": "number"
+            },
+            "opening_treasury": {
+              "type": "number"
+            },
+            "closing_issued": {
+              "type": "number"
+            },
+            "closing_treasury": {
+              "type": "number"
+            },
+            "repurchased": {
+              "type": "number"
+            },
+            "cancelled": {
+              "type": "number"
+            },
+            "incentive_new": {
+              "type": "number"
+            },
+            "incentive_treasury": {
+              "type": "number"
+            },
+            "issued": {
+              "type": "number"
+            },
+            "dividends": {
+              "type": "number"
+            },
+            "buyback_cash": {
+              "type": "number"
+            },
+            "common_income": {
+              "type": "number"
+            },
+            "weighted_shares": {
+              "type": "number"
+            },
+            "reported_eps": {
+              "type": "number"
+            },
+            "diluted_eps": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "currency",
+            "source",
+            "opening_issued",
+            "opening_treasury",
+            "closing_issued",
+            "closing_treasury",
+            "repurchased",
+            "cancelled",
+            "incentive_new",
+            "incentive_treasury",
+            "issued",
+            "dividends",
+            "buyback_cash",
+            "common_income",
+            "weighted_shares",
+            "reported_eps"
+          ],
+          "additionalProperties": false
+        },
+        "liquidity": {
+          "type": "object",
+          "description": "同币种可用现金和逐日到期表。as_of 为 YYYY-MM-DD，delay_days 为回款延后天数，financing_cut 为融资削减比例 0..1。",
+          "properties": {
+            "as_of": {
+              "type": "string"
+            },
+            "currency": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            },
+            "opening_cash": {
+              "type": "number"
+            },
+            "delay_days": {
+              "type": "integer"
+            },
+            "financing_cut": {
+              "type": "number"
+            },
+            "flows": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "description": "晚于起点，每日一行，分别填可核实回款、刚性到期支出、当日能到账的承诺融资，非负。",
+                "properties": {
+                  "date": {
+                    "type": "string"
+                  },
+                  "receipts": {
+                    "type": "number"
+                  },
+                  "due": {
+                    "type": "number"
+                  },
+                  "financing": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "date",
+                  "receipts",
+                  "due",
+                  "financing"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "as_of",
+            "currency",
+            "source",
+            "opening_cash",
+            "delay_days",
+            "financing_cut",
+            "flows"
+          ],
+          "additionalProperties": false
         }
       },
-      "required": [
-        "previous",
-        "current"
-      ],
       "additionalProperties": false
     }
   },
@@ -3417,7 +3551,7 @@
   },
   {
     "name": "attribute_portfolio_return",
-    "description": "单期组合收益归因，分解基准、行业配置、选择、汇率、费用及残差。权重和收益用小数。",
+    "description": "单期组合收益归因，分解基准、行业配置、选择、汇率、费用及残差。权重和收益用小数。归因时传 sectors。也可独立传 decision_review 复盘买卖决策、dividend_income 测算月度股息现金流。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -3436,11 +3570,144 @@
         "actual_return": {
           "type": "number",
           "description": "实测净收益率，用于计算残差"
+        },
+        "decision_review": {
+          "type": "object",
+          "description": "单笔多头按收盘成交。日期 YYYY-MM-DD，未平仓省略 exit_date。dca_interval 为定投间隔交易日数，默认 1。fee_rate 每次成交费率 0..0.1，默认 0。",
+          "properties": {
+            "symbol": {
+              "type": "string"
+            },
+            "entry_date": {
+              "type": "string"
+            },
+            "exit_date": {
+              "type": "string"
+            },
+            "dca_interval": {
+              "type": "integer"
+            },
+            "fee_rate": {
+              "type": "number"
+            },
+            "prices": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "description": "按日升序的完整同口径复权行情，首日为持有与定投起点，末日为复盘日。",
+                "properties": {
+                  "date": {
+                    "type": "string"
+                  },
+                  "high": {
+                    "type": "number"
+                  },
+                  "low": {
+                    "type": "number"
+                  },
+                  "close": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "date",
+                  "high",
+                  "low",
+                  "close"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "symbol",
+            "entry_date",
+            "prices"
+          ],
+          "additionalProperties": false
+        },
+        "dividend_income": {
+          "type": "object",
+          "description": "以支付月统计。start_month 为 YYYY-MM，months 为 1..120，monthly_target 为目标币种每月可支用现金目标。",
+          "properties": {
+            "currency": {
+              "type": "string"
+            },
+            "start_month": {
+              "type": "string"
+            },
+            "months": {
+              "type": "integer"
+            },
+            "monthly_target": {
+              "type": "number"
+            },
+            "payments": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "description": "每标的每除息日一行。status 为 announced 或 estimated。shares 为固定初始股数，per_share 原币税前股息，tax_rate 小数，fx 每原币折合目标币金额。可传原币 reinvest_price 将税后金额全额再投资。",
+                "properties": {
+                  "symbol": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "currency": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string"
+                  },
+                  "ex_date": {
+                    "type": "string"
+                  },
+                  "payment_date": {
+                    "type": "string"
+                  },
+                  "shares": {
+                    "type": "number"
+                  },
+                  "per_share": {
+                    "type": "number"
+                  },
+                  "tax_rate": {
+                    "type": "number"
+                  },
+                  "fx": {
+                    "type": "number"
+                  },
+                  "reinvest_price": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "symbol",
+                  "source",
+                  "currency",
+                  "status",
+                  "ex_date",
+                  "payment_date",
+                  "shares",
+                  "per_share",
+                  "tax_rate",
+                  "fx"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "currency",
+            "start_month",
+            "months",
+            "monthly_target",
+            "payments"
+          ],
+          "additionalProperties": false
         }
       },
-      "required": [
-        "sectors"
-      ],
       "additionalProperties": false
     }
   },

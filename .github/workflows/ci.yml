@@ -158,7 +158,9 @@ jobs:
         run: npx tsx tests/test_adapter_parity.ts
 
       - name: dsh dashboard and watchlist regressions
-        run: npx tsx tests/test_dsh_dashboard.ts
+        run: |
+          npx tsx tests/test_dsh_dashboard.ts
+          npx tsx tests/test_dsh_fundamentals.ts
 
       - name: Roam bundle and dashboard RPC
         run: node tests/test_roam.mjs

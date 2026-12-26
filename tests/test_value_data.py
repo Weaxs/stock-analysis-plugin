@@ -1440,3 +1440,14 @@ def test_us_dividends_splits_checked_requires_verified_history_and_no_cache(monk
     )
     assert res_err["splits_checked"] is False
     assert res_err["history_current_through"] is None
+
+
+@pytest.mark.parametrize("ex_day", [date(2026, 10, 8), date(2026, 10, 12), None])
+def test_calendar_keeps_pending_payment_after_ex_date(monkeypatch, ex_day):
+    from tools import value_data
+
+    ticker = Namespace(calendar={"Ex-Dividend Date": ex_day, "Dividend Date": date(2026, 10, 15)})
+    monkeypatch.setattr("yfinance.Ticker", lambda symbol: ticker)
+    result = value_data.dividends(Namespace(symbol="AAPL", mode="calendar", top=20, years=10))
+    assert result["calendar"] == []
+    assert result["upcoming"][0]["payment_date"] == "2026-10-15"

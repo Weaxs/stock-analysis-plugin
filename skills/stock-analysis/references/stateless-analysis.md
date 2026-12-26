@@ -161,3 +161,38 @@ A 股按来源分列。米筐 rqdata 提供年度预测，snapshot_date 是交�
 
 
 研究开始前固定历史股票池、方向、回看期、horizon、分组数及训练与样本外日期。分别调用 evaluate_factor，各段独立留足回看和远期区间，确保训练标签不跨入验证段。比较 mean_group_returns 的单调性、group_samples、IC 和 RankIC 的方向与稳定性。各组只对有值的期间等权平均，样本不齐时不能用两个均值相减代替 mean_spread。若只有当下名单或全样本结果，披露局限，不宣称样本外有效。除非用户明确要求，禁止遍历参数挑选最佳结果。只有交易规则可由现有 DSL 完整表达时才用 run_backtest 或 validate_backtest，否则标明可交易性尚未验证。
+
+## 股本、偿债、交易与股息复盘
+
+下面四个参数均为对象，可单独调用，也可与原工具的完整输入合用。结果在同名字段中。只传有依据的数字，明确为零才填 0。日期统一为 YYYY-MM-DD，金额用原币基本单位，数量用股，比例用小数。工具不存储持仓或交易记录。
+
+### 核对股东回报与稀释
+
+向 `analyze_disclosure_changes` 传 `shareholder_return`。从同一期间报表的权益变动表、回购及激励附注核对以下字段，`source` 写明报告期、链接和页码，`currency` 写币种。拆股先统一股数口径。
+
+- 期初、期末已发行股数分别为 `opening_issued`、`closing_issued`，其中库存股为 `opening_treasury`、`closing_treasury`。已发行减库存为流通在外股数。
+- `issued` 为不含激励的新增股份，`incentive_new` 为激励增发，`incentive_treasury` 为转给激励对象的库存股。`repurchased` 包括买入后注销的数量，`cancelled` 同时冲减已发行和库存。检查两项 unexplained 差额，再解释净稀释率，不能重复扣减注销。
+- `dividends` 和 `buyback_cash` 用实际支付额，计划金额剔除。`common_income` 除以基本每股收益的加权平均股数 `weighted_shares`，对照 `reported_eps`。可补 `diluted_eps`。基本 EPS 非正时不报稀释比例。EPS 差额还要核对四舍五入和利润归属。
+
+### 到期日压力测试
+
+先按[支付时间表](mehrling.md)查证数据。向 `analyze_disclosure_changes` 传 `liquidity`，按币种分开。下例回款延后且融资全部落空时，1 月 15 日缺 80，月底余额仍有 10。
+
+```json
+{"liquidity":{"source":"假设示例","currency":"CNY","as_of":"2025-01-01","opening_cash":20,"delay_days":20,"financing_cut":1,"flows":[{"date":"2025-01-10","receipts":90,"due":0,"financing":0},{"date":"2025-01-15","receipts":0,"due":100,"financing":30}]}}
+```
+
+只计分析日可用现金。未来各日汇总一次回款、刚性付款和满足提款条件的融资到账额。融资前余额排除所有新增融资。基准、延收、融资削减和联合情景均按日终识别首次及最大缺口。日内收支顺序未知时不能排除临时短缺。
+
+### 买卖决策复盘
+
+向 `attribute_portfolio_return` 传 `decision_review`，含 symbol、entry_date、可选 exit_date 和升序 prices（date、high、low、close）。先用 get_kline 核实价格、复权口径、完整交易日及比较起点。仅适用于单笔多头收盘成交。MFE、MAE 从买入收盘价起算，取下一交易日至卖出日的高低点。卖后表现截至样本末日，未卖或没有卖后样本时为 null。
+
+持有和定投共用样本首日及相同初始预算，现金无息，允许零碎股。定投每隔 dca_interval 个样本交易日等额买入一次，默认每天。fee_rate 默认 0，按买卖成交额计费。未卖部分按末日收盘价计值。vs_hold、vs_dca 为实际收益率减对应基准收益率。多笔加减仓或日内成交不能直接套用。
+
+### 月度股息现金流
+
+向 `attribute_portfolio_return` 传 `dividend_income`，含目标 currency、start_month（YYYY-MM）、months（1 至 120）、monthly_target 和 payments。用 get_dividends 后查原公告核实支付日。仅有除息日时，不推定支付月。每标的每除息日一行，先合并同日同口径事件，估算与公告不能重复。
+
+- 每行给 symbol、source、currency、ex_date、payment_date、shares（固定初始股数）、per_share（税前原币）、tax_rate、fx（每原币折合目标币）和 status（announced 或 estimated）。税汇、预计金额及日期均需注明假设。
+- 传原币 reinvest_price 时，支付日全额税后再投，允许零碎股，仅参与此后除息的分配。再投资价格属于假设，即使后续分红已公告，再投资新增股份对应的股息仍归估算。目标缺口按扣除再投资后可支用现金计算。空月仅表示输入没有对应支付记录，不能证明公司不分红。

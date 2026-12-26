@@ -6,6 +6,10 @@ import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Context } from "@deepseek-ai/cordis";
 
+import { withJsonInput } from "../scripts/json-input.mjs";
+import { loadFundamentals } from "./fundamentals.js";
+import { hasComparableTrend } from "./web/types.js";
+
 export const DASHBOARD_BASE = "/stock-analysis";
 export type RunPy = (script: string, args: string[], timeoutMs?: number, signal?: AbortSignal) => Promise<string>;
 
@@ -709,6 +713,23 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
     return { region, code, quote, error: indices.error, loading: indices.loading, updatedAt: indices.updatedAt, trend: trend.value };
   }
 
+  function watchItem(symbol: string) {
+    const quote = slotView(`quote:${symbol}`);
+    const trend = slotView(`trend:${symbol}`);
+    const region = watchRegion(symbol);
+    const { trend: navTrend, ...quoteFields } = (quote.value ?? {}) as Record<string, unknown>;
+    const fundTrend = Array.isArray(navTrend) ? trendRows(navTrend) : null;
+    return {
+      symbol,
+      region,
+      quote: quote.value ? quoteFields : null,
+      quoteError: quote.error,
+      quoteLoading: quote.loading,
+      trend: region === "fund" ? fundTrend : trend.value,
+      trendError: region === "fund" ? null : trend.error,
+    };
+  }
+
   function snapshot(region: Region) {
     lastSeen = Date.now();
     viewedRegion = region;
@@ -717,22 +738,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
     void checkLatest();
     return {
       digest: options.digestFile ? readDigest(options.digestFile, symbols) : undefined,
-      watchlist: symbols.map(symbol => {
-        const quote = slotView(`quote:${symbol}`);
-        const trend = slotView(`trend:${symbol}`);
-        const region = watchRegion(symbol);
-        const { trend: navTrend, ...quoteFields } = (quote.value ?? {}) as Record<string, unknown>;
-        const fundTrend = Array.isArray(navTrend) ? trendRows(navTrend) : null;
-        return {
-          symbol,
-          region,
-          quote: quote.value ? quoteFields : null,
-          quoteError: quote.error,
-          quoteLoading: quote.loading,
-          trend: region === "fund" ? fundTrend : trend.value,
-          trendError: region === "fund" ? null : trend.error,
-        };
-      }),
+      watchlist: symbols.map(watchItem),
       ribbon: RIBBON.map(([item, code]) => indexRow(item, code)),
       phases: Object.fromEntries(REGIONS.map(item => {
         const phase = slotView(`phase:${item}`);
@@ -773,6 +779,13 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         if (method !== "GET") return reply(405, { error: "Method not allowed" });
         return reply(200, snapshot(parseRegion(query.get("region"))));
       }
+      if (rest === "/api/fundamentals") {
+        if (method !== "GET") return reply(405, { error: "Method not allowed" });
+        const symbol = normalizeSymbol(query.get("symbol"));
+        if (!cachedWatchlist().includes(symbol)) return reply(404, { error: "请先加入自选" });
+        return await loadFundamentals(symbol, query.get("view"), (script, args) =>
+          limiter.run(0, () => runPy(script, args, 14_000, signal), signal));
+      }
       if (rest === "/api/refresh") {
         if (method !== "POST") return reply(405, { error: "Method not allowed" });
         for (const entry of slots.values()) if (!entry.running) entry.force = true;
@@ -794,6 +807,28 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
           return reply(200, { symbols });
         }
         return reply(405, { error: "Method not allowed" });
+      }
+      if (rest === "/api/comparison") {
+        if (method !== "GET") return reply(405, { error: "Method not allowed" });
+        const symbols = query.getAll("symbol");
+        const watched = new Set(cachedWatchlist());
+        if (symbols.length < 2 || symbols.length > 6 || new Set(symbols).size !== symbols.length || symbols.some(s => !watched.has(s))) {
+          throw new HttpError(400, "请选择 2 至 6 只不同的自选标的");
+        }
+        const histories: Record<string, unknown> = {};
+        for (const symbol of symbols) {
+          const item = watchItem(symbol);
+          if (!hasComparableTrend(item)) {
+            throw new HttpError(409, `${symbol} 暂无可比走势`);
+          }
+          histories[symbol] = item.trend.slice(-30);
+        }
+        const raw = await limiter.run(0, () => withJsonInput({ histories }, (path: string) =>
+          runPy("stateless_analysis.py", ["comparison", "--input", path], 10_000, signal)), signal);
+        signal.throwIfAborted();
+        const result = parseJson(raw);
+        if (!result || typeof result !== "object" || !("series" in result)) throw new HttpError(502, "走势对比暂不可用");
+        return reply(200, result);
       }
       if (rest === "/api/search") {
         if (method !== "GET") return reply(405, { error: "Method not allowed" });

@@ -1,5 +1,7 @@
 // Dashboard page logic; esbuild compiles it to dist/web/app.js as an IIFE loaded by index.html.
+import { comparisonPanel } from "./comparison.js";
 import { $, el, icon, skeleton } from "./dom.js";
+import { showFundamentals } from "./fundamentals.js";
 import {
   clock,
   currencySymbol,
@@ -552,6 +554,7 @@ function renderCompareBar() {
     copyBtn,
     clearBtn,
   );
+  if (!state.fromCache && !state.error) bar.append(comparisonPanel(picked));
   bar.hidden = false;
   if (restoreCompare) bar.querySelector<HTMLElement>(restoreCompare)?.focus();
 }
@@ -677,6 +680,8 @@ function renderDetailRow(item: WatchItem, digits: number, hitAlert: string | nul
     makeBtn("异动归因", "analyze", item.symbol, false, "anomaly"),
     makeBtn("关键位评估", "analyze", item.symbol, false, "action"),
     makeBtn("跟踪投资逻辑", "analyze", item.symbol, false, "thesis"),
+    ...(item.region === "fund" || item.region === "advisor" || /^(sh000|sz399)\d{3}$/.test(item.symbol)
+      ? [] : [makeBtn("财务与日历", "fundamentals", item.symbol)]),
     makeBtn("分组与提醒", "settings", item.symbol),
     makeBtn("移出自选", "remove", item.symbol),
   );
@@ -710,7 +715,7 @@ function renderRows(flash: Map<string, Direction>) {
     alerts: state.alerts,
     comparing: state.comparing,
     digest: state.snap?.digest,
-    selected: [...state.selected],
+    selected: state.snap?.watchlist.filter(item => state.selected.has(item.symbol)),
     expanded: state.expanded,
     alertsEnabled,
     items,
@@ -1409,6 +1414,11 @@ $("rows").addEventListener("click", event => {
     const prompt = buildAnalyzePrompt(item, sym, label, mode);
     const modeLabel = mode === "anomaly" ? "异动归因" : mode === "action" ? "关键位评估" : "分析";
     ask(prompt, `已复制 ${label} ${modeLabel}提示词`);
+    return;
+  }
+  const detail = closest<HTMLButtonElement>(event, "button[data-fundamentals]");
+  if (detail?.dataset.fundamentals) {
+    showFundamentals(detail.dataset.fundamentals);
     return;
   }
   const settings = closest<HTMLButtonElement>(event, "button[data-settings]");

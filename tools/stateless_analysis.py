@@ -1102,6 +1102,21 @@ def financial_quality(before, after, industry=None):
 
 
 def disclosure(p):
+    extra = {}
+    if "shareholder_return" in p:
+        from _research_cashflows import shareholder_return
+
+        extra["shareholder_return"] = shareholder_return(p["shareholder_return"], number, positive, text)
+    if "liquidity" in p:
+        from _research_cashflows import liquidity
+
+        extra["liquidity"] = liquidity(p["liquidity"], number, integer, text, rows, iso_day)
+    if extra and p.keys() == extra.keys():
+        return extra
+    return {**compare_disclosures(p), **extra}
+
+
+def compare_disclosures(p):
     current, previous = p["current"], p["previous"]
     for document in (current, previous):
         text(document["source"], "source")
@@ -1624,6 +1639,21 @@ def weights(items, key, *, partial=False):
 
 
 def attribution(p):
+    extra = {}
+    if "dividend_income" in p:
+        from _research_cashflows import dividend_income
+
+        extra["dividend_income"] = dividend_income(p["dividend_income"], number, positive, integer, text, rows, iso_day)
+    if "decision_review" in p:
+        from _decision_review import decision_review
+
+        extra["decision_review"] = decision_review(p["decision_review"], prices, positive, number, integer, text)
+    if extra and p.keys() == extra.keys():
+        return extra
+    return {**sector_attribution(p), **extra}
+
+
+def sector_attribution(p):
     sectors = keyed(p["sectors"], "sector")
     portfolio_weights = weights(sectors, "weight")
     benchmark_weights = weights(sectors, "benchmark_weight")
@@ -2126,7 +2156,31 @@ def factor(p):
     return result
 
 
+def comparison(p):
+    """Use identical observed dates for every line and every correlation cell."""
+    from itertools import combinations
+
+    from _research_events_risk import _safe_pearson
+
+    raw = p["histories"]
+    if not isinstance(raw, dict) or not 2 <= len(raw) <= 6:
+        raise ValueError("select two to six histories")
+    histories = {text(symbol, "symbol"): prices(points) for symbol, points in raw.items()}
+    dates = sorted(set.intersection(*(set(h) for h in histories.values())))[-30:]
+    series, correlations = {}, []
+    if len(dates) >= 2:
+        for symbol, history in histories.items():
+            series[symbol] = [number(history[d] / history[dates[0]] * 100, "index") for d in dates]
+        # Preserve constant nonzero returns through division before converting to floats.
+        returns = {s: [float(r) for r in history_returns(h, dates, {})] for s, h in histories.items()}
+        for a, b in combinations(returns, 2):
+            x, y = returns[a], returns[b]
+            correlations.append({"symbols": [a, b], "correlation": _safe_pearson(x, y), "samples": len(x)})
+    return {"dates": dates, "series": series, "correlations": correlations}
+
+
 RESEARCH_COMMANDS = {
+    "comparison": comparison,
     "factor": factor,
     "similarity": similarity,
     "capacity": capacity,

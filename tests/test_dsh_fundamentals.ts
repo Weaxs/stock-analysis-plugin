@@ -1,0 +1,137 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createDashboardHandler, writeWatchlist } from "../dsh/dashboard.js";
+
+const home = mkdtempSync(join(tmpdir(), "dashboard-fundamentals-"));
+const watchlistFile = join(home, "watchlist.json");
+writeWatchlist(watchlistFile, ["AAPL", "sh600519", "sh000001", "005930.KS"]);
+let mixedCurrencies = false;
+const handler = createDashboardHandler({
+  watchlistFile, webDir: "dsh/web",
+  async runPy(script, args) {
+    const flag = (name: string) => args[args.indexOf(name) + 1];
+    if (args[0] === "earnings_calendar") {
+      assert.equal(script, "value_data.py");
+      if (flag("--symbol") === "600519") {
+        const report_date = flag("--report-date");
+        assert.match(report_date, /^\d{4}-(03-31|06-30|09-30|12-31)$/);
+        return JSON.stringify({ source: "eastmoney", report_date, disclosures: [{ actual_date: report_date, scheduled_date: "2000-01-01" }] });
+      }
+      assert.equal(flag("--symbol"), "AAPL");
+      return JSON.stringify({ source: "yfinance", disclosures: [{ scheduled_date: "2027-03-01", confirmation: "provider_only" }] });
+    }
+    if (args[0] === "dividends") {
+      assert.equal(script, "value_data.py");
+      assert.equal(flag("--mode"), "calendar");
+      if (flag("--symbol") === "600519") return '{"error":"private provider detail"}';
+      return JSON.stringify({ source: "yfinance", as_of: "2027-02-14", calendar: [], upcoming: [
+        { ex_date: "2027-02-14", payment_date: "2027-02-20" },
+        { ex_date: "2027-02-01", payment_date: "2027-02-15" },
+      ] });
+    }
+    if (args[0] === "valuation_history") {
+      assert.equal(script, "value_data.py");
+      assert.deepEqual(args, ["valuation_history", "AAPL", "--years", "5"]);
+      return JSON.stringify({
+        source: "sec_companyfacts+yfinance", sampling: "weekly", share_basis: "weighted_diluted_shares", history: [{ date: "2024-03-01", pb: 3 }],
+        metrics: {
+          pe_ttm: { current: -10, percentile: null, samples: 0, bands: {} },
+          pb: { current: 3, percentile: 82.6, samples: 155, bands: { "10": 1, "25": 1.5, "50": 2, "75": 2.8, "90": 4 }, window_start: "2021-03-01", window_end: "2024-03-01" },
+        },
+      });
+    }
+    if (args[0] === "financials") {
+      assert.equal(script, "stock_data.py");
+      assert.deepEqual(args, ["financials", "AAPL", "--periods", "5", "--annual"]);
+      return JSON.stringify({
+        roe: 0.9, gross_margin: 0.5, currency: "USD",
+        periods: [
+          { period_end: "2025-09-30 00:00:00", net_income: 132175000000, gross_margin: 12, net_profit_margin: 0 },
+          { period_end: "2023-09-30", currency: mixedCurrencies ? "HKD" : "USD", net_income: -25000000, gross_margin: null, net_profit_margin: -5 },
+          { period_end: "2022-09-30", gross_margin: 10, net_profit_margin: 2 },
+        ],
+      });
+    }
+    throw new Error("unexpected " + args);
+  },
+});
+const request = (symbol: string, view: string, method = "GET") => handler.api("/api/fundamentals", method, new URLSearchParams({ symbol, view }), async () => "");
+try {
+  const calendar = await request("AAPL", "calendar");
+  assert.equal(calendar.status, 200);
+  assert.deepEqual((calendar.value as { events: {date:string}[] }).events.map(e => e.date), ["2027-02-14", "2027-02-15", "2027-02-20", "2027-03-01"]);
+  assert.match(JSON.stringify(calendar.value), /待核实/);
+  const cn = JSON.stringify((await request("sh600519", "calendar")).value);
+  assert.match(cn, /已披露/);
+  assert.match(cn, /分红日历暂不可用/);
+  assert.doesNotMatch(cn, /2000-01-01|private provider/);
+  assert.match(JSON.stringify((await request("005930.KS", "calendar")).value), /不支持/);
+  assert.notEqual((await request("sh000001", "calendar")).status, 200);
+  assert.notEqual((await request("MSFT", "calendar")).status, 200);
+  assert.equal((await request("AAPL", "calendar", "POST")).status, 405);
+  assert.equal((await request("AAPL", "unknown")).status, 400);
+  const valuation = await request("AAPL", "valuation");
+  assert.equal(valuation.status, 200);
+  assert.match(JSON.stringify(valuation.value), /weighted_diluted_shares/);
+  assert.match(JSON.stringify(valuation.value), /"percentile":82.6/);
+  assert.match(JSON.stringify(valuation.value), /"percentile":null/);
+  assert.doesNotMatch(JSON.stringify(valuation.value), /"history":/);
+  assert.equal((await request("005930.KS", "valuation")).status, 400);
+  const financials = await request("AAPL", "financials");
+  assert.equal(financials.status, 200);
+  const data = financials.value as { periods: {date: string; net_profit_margin: number | null}[] };
+  assert.deepEqual(data.periods.map(row => row.date), ["2022-09-30", "2023-09-30", "2024", "2025-09-30"]);
+  assert.deepEqual(data.periods.map(row => row.net_profit_margin), [2, -5, null, 0]);
+  assert.match(JSON.stringify(data), /"net_income":132175000000/);
+  assert.match(JSON.stringify(data), /"currency":"USD"/);
+  assert.doesNotMatch(JSON.stringify(data), /0\.9|0\.5/);
+  mixedCurrencies = true;
+  const mixed = await request("AAPL", "financials");
+  assert.match(JSON.stringify(mixed.value), /币种缺失或不一致/);
+  assert.doesNotMatch(JSON.stringify(mixed.value), /132175000000|-25000000/);
+  mixedCurrencies = false;
+  if (process.argv.includes("--browser")) {
+    const { chromium } = await import("playwright-core");
+    const { build } = await import("esbuild");
+    const bundle = await build({ entryPoints: ["dsh/web/fundamentals.ts"], bundle: true, write: false, globalName: "dashboard" });
+    const browser = await chromium.launch({ channel: "chrome" });
+    try {
+      const page = await browser.newPage({ viewport: { width: 320, height: 560 } });
+      page.setDefaultTimeout(3000);
+      await page.route("http://dashboard.local/**", async route => {
+        const url = new URL(route.request().url());
+        if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: "<!doctype html><body></body>" });
+        const result = await handler.api(url.pathname, "GET", url.searchParams, async () => "");
+        await route.fulfill({ status: result.status, json: result.value });
+      });
+      await page.goto("http://dashboard.local/");
+      await page.addStyleTag({ path: "dsh/web/style.css" });
+      await page.addScriptTag({ content: bundle.outputFiles[0].text + '\ndashboard.showFundamentals("AAPL");' });
+      const dialog = page.getByRole("dialog");
+      await dialog.getByText("除权除息", { exact: true }).waitFor();
+      await dialog.getByText("派息日").first().waitFor();
+      await dialog.getByText("估值分位").click();
+      await dialog.getByText(/82.6%/).waitFor();
+      await dialog.getByText(/加权平均稀释股数/).waitFor();
+      await dialog.getByText(/分位不可用/).waitFor();
+      await dialog.getByText("财务趋势").click();
+      await dialog.getByText(/2024—/).first().waitFor();
+      assert.match(await dialog.innerText(), /缺失/);
+      assert.match(await dialog.innerText(), /USD/);
+      assert.equal(await dialog.locator("svg line").count(), 1, "missing years break the line");
+      assert.ok(await dialog.locator(".fin-labels strong").evaluateAll(labels =>
+        labels.every(label => label.getBoundingClientRect().height < 23)), "compact values on mobile");
+      assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+    } finally {
+      await browser.close();
+    }
+  }
+  console.log("PASS dashboard fundamentals calendar, valuation and annual trends");
+} finally {
+  handler.dispose();
+  rmSync(home, { recursive: true, force: true });
+}
