@@ -214,6 +214,32 @@ try {
     assert.deepEqual(readWatchlist(file), ["AAPL"], "a disposed dashboard cannot commit a waiting edit");
   }
 
+  // A burst of slow financial requests must still leave room to refresh quotes.
+  {
+    const file = join(temp, "refresh-under-load.json");
+    writeWatchlist(file, ["AAPL"]);
+    const py = fakePython();
+    let started = 0;
+    const dashboard = createDashboardHandler({
+      webDir, watchlistFile: file,
+      runPy: async (script, args, timeout, signal) => {
+        if (args[0] !== "valuation_history") return py.runPy(script, args, timeout, signal);
+        started++;
+        return new Promise<string>((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+      },
+    });
+    const requests = Array.from({ length: 6 }, () => dashboard.api("/api/fundamentals", "GET",
+      new URLSearchParams("symbol=AAPL&view=valuation"), async () => ""));
+    try {
+      assert.equal(started, 3);
+      await dashboard.tick();
+      assert.equal(quoted(py.calls, "AAPL"), 1);
+    } finally {
+      dashboard.dispose();
+      await Promise.all(requests);
+    }
+  }
+
   // Hold every background worker until disposal. A user request must still start.
   {
     const file = join(temp, "busy.json");
