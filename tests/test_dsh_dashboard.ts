@@ -438,7 +438,11 @@ try {
     const requests = symbols.map(symbol => dashboard.api("/api/research", "POST",
       new URLSearchParams({ symbol, view: "quality" }), async () => "{}"));
     try {
+      await Promise.resolve(); // Accept the POST bodies before any filesystem callback can run.
+      const preparing = (await snapshot()).pending;
       await busy;
+      assert.equal(preparing, requests.length, "count both queued and writing inputs");
+      assert.equal((await snapshot()).pending, requests.length, "Python and its input are one job");
       now += 31_000;
       const refresh = dashboard.tick();
       assert.deepEqual(["AAPL", "00700.HK", "600519"].map(s => quoteBatches.get(s)), [2, 2, 2],
@@ -462,6 +466,7 @@ try {
       assert(results.every(r => r.status === 499));
       assert.equal(started, 2, "queued research must not start after cancellation");
     }
+    assert.equal((await snapshot()).pending, 0, "cancelled input work cannot keep polling busy");
   }
 
   // Hold every background worker until disposal. A user request must still start.
@@ -752,12 +757,17 @@ try {
       const calls = py.calls.length;
       assert.equal((await call(dashboard, get(path + "AAPL"))).status(), 400);
       assert.equal((await call(dashboard, get(path + "MSFT"))).status(), 400);
-      const response = await call(dashboard, get(path + "600519"));
+      const comparison = call(dashboard, get(path + "600519"));
+      const pending = async () => (await call(dashboard, get("/stock-analysis/api/snapshot"))).json().pending;
+      const preparing = await pending();
+      const response = await comparison;
+      assert.equal(preparing, 1, "the comparison input counts before Python starts");
       assert.equal(response.status(), 200);
       assert.deepEqual(response.json().dates, ["2026-01-01", "2026-01-02"]);
       assert.equal(response.json().series.AAPL[0], 100);
       assert.equal(response.json().correlations[0].samples, 1);
       assert.equal(response.json().correlations[0].correlation, null);
+      assert.equal(await pending(), 0);
       assert.equal(calls, py.calls.length, "comparison should reuse cached prices");
     } finally {
       dashboard.dispose();
@@ -969,6 +979,14 @@ try {
     assert.equal(out.status(), 202);
     await handler.settle();
     assert(quoted(py.calls.slice(mark), "AAPL") > 0, "refresh refetches fresh entries");
+    const client = new AbortController();
+    const comparison = handler.api("/api/comparison", "GET", new URLSearchParams("symbol=AAPL&symbol=600519"),
+      async () => "", client.signal);
+    const during = await call(handler, post("/stock-analysis/api/refresh", {}));
+    client.abort();
+    assert.equal((await comparison).status, 499);
+    assert.equal(during.json().pending, out.json().pending + 1, "manual refresh includes the preparing comparison once");
+    await handler.settle();
     const crossSite = await call(handler, post("/stock-analysis/api/refresh", {}, "https://evil.example"));
     assert.equal(crossSite.status(), 403);
   }

@@ -372,7 +372,7 @@ function createPriorityLimiter(limit: number) {
     },
     /** Settle queued jobs without starting them. */
     clear() { for (const job of waiting.splice(0)) job.cancel(); },
-    get queued() { return waiting.length + active; },
+    get pendingRefreshes() { return background + waiting.filter(job => job.priority !== INTERACTIVE).length; },
   };
 }
 
@@ -451,6 +451,9 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
   // Allow one additional batch while cancelled inputs finish non-interruptible filesystem calls.
   const researchFiles = createPriorityLimiter(2 * MAX_PARALLEL_RESEARCH);
   const comparisonFiles = createPriorityLimiter(2 * MAX_MARKET_JOBS);
+  // One user job can hold a file slot and a Python slot at the same time.
+  let pendingRequests = 0;
+  const pendingJobs = () => limiter.pendingRefreshes + pendingRequests;
   const slots = new Map<string, Slot>();
   const inflight = new Set<Promise<void>>();
   let viewedRegion: Region = "cn";
@@ -488,13 +491,14 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
 
   // Stop waiting at the API deadline. The limiter owns the underlying work until close or cleanup.
   function interactive<T>(queue: typeof limiter, signal: AbortSignal, work: () => Promise<T>) {
+    pendingRequests++;
     return new Promise<T>((resolve, reject) => {
       signal.throwIfAborted();
       const cancel = () => reject(signal.reason);
       signal.addEventListener("abort", cancel, { once: true });
       queue.run(INTERACTIVE, work, signal).then(resolve, reject)
         .finally(() => signal.removeEventListener("abort", cancel));
-    });
+    }).finally(() => { pendingRequests--; });
   }
 
   function searchListings(query: string, queue: typeof limiter, timeout: number, signal: AbortSignal) {
@@ -845,7 +849,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
       // Breadth exists for A/HK/US and sectors for A only; other regions stay honest blanks.
       stats: Object.fromEntries(Object.keys(STATS_MARKETS).map(item => [item, slotView(`stats:${item}`)])),
       sectors: slotView("sectors"),
-      pending: limiter.queued + research.queued,
+      pending: pendingJobs(),
       plugin: plugin ? {
         name: plugin.name,
         version: plugin.version,
@@ -965,7 +969,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         for (const entry of slots.values()) if (!entry.running) entry.force = true;
         kick();
         void checkLatest(true);
-        return reply(202, { ok: true, pending: limiter.queued + research.queued });
+        return reply(202, { ok: true, pending: pendingJobs() });
       }
       if (rest === "/api/watchlist") {
         if (method === "GET") return reply(200, { symbols: cachedWatchlist() });
