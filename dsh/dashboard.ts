@@ -786,8 +786,9 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
   const api: DashboardApi = async (rest, method, query, readBody, requestSignal) => {
     const signals = [abort.signal];
     if (requestSignal) signals.push(requestSignal);
-    // The browser allows 15 s including queue time. Calendar subqueries share one budget.
-    const deadline = rest === "/api/comparison" || rest === "/api/fundamentals" ? AbortSignal.timeout(14_000) : undefined;
+    // Research allows 45 s in the browser. Other views share a 15 s budget including queue time.
+    const deadline = rest === "/api/research" ? AbortSignal.timeout(42_000)
+      : rest === "/api/comparison" || rest === "/api/fundamentals" ? AbortSignal.timeout(14_000) : undefined;
     if (deadline) signals.push(deadline);
     const signal = signals.length === 1 ? abort.signal : AbortSignal.any(signals);
     const reply = (status: number, value: unknown) => ({ status, value });
@@ -795,6 +796,37 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
       if (rest === "/api/snapshot") {
         if (method !== "GET") return reply(405, { error: "Method not allowed" });
         return reply(200, snapshot(parseRegion(query.get("region"))));
+      }
+      if (rest === "/api/research") {
+        if (method !== "POST") return reply(405, { error: "Method not allowed" });
+        const symbol = normalizeSymbol(query.get("symbol"));
+        if (!cachedWatchlist().includes(symbol)) return reply(404, { error: "请先加入自选" });
+        if (!["cn", "hk", "us"].includes(watchRegion(symbol)) || /^(sh000|sz399)\d{3}$/.test(symbol)) {
+          return reply(400, { error: "仅支持 A 股、港股和美股个股" });
+        }
+        const view = query.get("view") || "";
+        if (!["quality", "valuation", "expectations", "events", "earnings", "dcf", "peers"].includes(view)) {
+          return reply(400, { error: "不支持的研究视图" });
+        }
+        const text = await readBody();
+        if (text.length > 16384) return reply(413, { error: "研究输入过长" });
+        let params: Record<string, unknown>;
+        try { params = JSON.parse(text || "{}"); }
+        catch { return reply(400, { error: "JSON 请求格式不正确" }); }
+        if (!params || typeof params !== "object" || Array.isArray(params)) return reply(400, { error: "无效参数" });
+        const command = view === "dcf" || view === "peers" ? view : "desktop";
+        const payload = command === "desktop"
+          ? { view, symbol: symbol.replace(/^(sh|sz|bj)(?=\d{6}$)/, ""), cutoff: params.cutoff, events: params.events }
+          : params;
+        const raw = await limiter.run(INTERACTIVE, () => withJsonInput(payload, (path: string) =>
+          runPy("stateless_analysis.py", [command, "--input", path], 41_000, signal)), signal);
+        signal.throwIfAborted();
+        const result = parseJson(raw);
+        if (!result || typeof result !== "object" || "error" in result) {
+          return command === "desktop" ? reply(502, {error: view === "events" ? "请检查事件日期、预期口径和行情覆盖" : "数据源暂不可用或缺少可比数据"})
+            : reply(422, {error:"请检查参数、折现率和终值假设"});
+        }
+        return reply(200, result);
       }
       if (rest === "/api/fundamentals") {
         if (method !== "GET") return reply(405, { error: "Method not allowed" });
@@ -888,7 +920,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
       const rest = url.pathname.slice(DASHBOARD_BASE.length) || "/";
       if (rest.startsWith("/api/")) {
         assertApiAccess(req);
-        const client = rest === "/api/comparison" || rest === "/api/fundamentals" ? new AbortController() : undefined;
+        const client = rest === "/api/research" || rest === "/api/comparison" || rest === "/api/fundamentals" ? new AbortController() : undefined;
         if (client) res.once("close", () => { if (!res.writableEnded) client.abort(); });
         const { status, value } = await api(rest, req.method, url.searchParams, () => readBodyText(req), client?.signal);
         if (!client?.signal.aborted) sendJson(res, status, value);

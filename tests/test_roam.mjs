@@ -87,6 +87,9 @@ try {
   assert.equal(delivered.length, 0);
   const response = await request("./api/watchlist", {});
   assert.deepEqual(await response.json(), { symbols: ["AAPL"] });
+  const research = await request("./api/research?symbol=MSFT&view=quality", { method: "POST", body: "{}" });
+  assert.equal(research.status, 404);
+  assert.match((await research.json()).error, /自选/);
   assert.equal(sidebar.token, "weaxs.stock.watchlist");
   const where = { session: "session", conversation: "main" };
   const pane = sidebar.component(where);

@@ -14,9 +14,9 @@ export function writeJson(key: string, value: unknown): void {
   } catch { /* private mode or quota */ }
 }
 
-export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
+export async function api<T>(path: string, options: RequestInit = {}, timeout = REQUEST_TIMEOUT): Promise<T> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
+  const timer = setTimeout(() => controller.abort(), timeout);
   try {
     let response: Response;
     try {

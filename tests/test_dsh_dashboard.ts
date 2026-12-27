@@ -451,6 +451,17 @@ try {
         : py.runPy(script, args),
     });
     try {
+      const research = (symbol: string, view: string, params = {}) => dashboard.api("/api/research", "POST",
+        new URLSearchParams({symbol, view}), async () => JSON.stringify(params));
+      assert.equal((await research("MSFT", "quality")).status, 404);
+      assert.equal((await research("AAPL", "unknown")).status, 400);
+      const model = {currency:"USD", units:"million", base_revenue:100, diluted_shares:10, current_price:20, reverse:true,
+        revenue_growth:[0.1], operating_margin:[0.2], tax_rate:[0.25], wacc:[0.1], terminal_wacc:0.08,
+        terminal_growth:0.02, terminal_roic:0.1, sales_to_capital:2};
+      const valuation = await research("AAPL", "dcf", model);
+      assert.equal(valuation.status, 200);
+      assert.equal((valuation.value as {sensitivity:unknown[]}).sensitivity.length, 9);
+      assert.equal((await research("AAPL", "dcf", {...model, terminal_growth:0.09})).status, 422);
       const path = "/stock-analysis/api/comparison?symbol=AAPL&symbol=";
       assert.equal((await call(dashboard, get(path + "600519"))).status(), 409);
       await dashboard.tick();

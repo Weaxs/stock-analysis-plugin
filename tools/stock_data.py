@@ -2235,13 +2235,29 @@ def _yf_dcf_inputs(symbol: str, periods: int) -> dict:
     tables = [ticker.income_stmt, ticker.cashflow, ticker.balance_sheet]
     warnings = ["Yahoo standardized annual statements; verify against filings before valuation."]
     try:
-        currency, reason = _yf_info(symbol, ticker).get("financialCurrency"), "not reported"
+        info = _yf_info(symbol, ticker)
+        currency, reason = info.get("financialCurrency"), "not reported"
     except Exception as e:
-        currency, reason = None, error_message(e)
+        info, currency, reason = {}, None, error_message(e)
     if not currency:
         warnings.append(f"Yahoo financial currency unavailable ({reason}); rows cannot fill other sources")
     fields = {
         "revenue": (0, "Total Revenue"),
+        "net_income": (0, "Net Income"),
+        "gross_profit": (0, "Gross Profit"),
+        "cost": (0, "Cost Of Revenue"),
+        "interest": (0, "Interest Expense"),
+        "eps": (0, "Diluted EPS"),
+        "inventory": (2, "Inventory"),
+        "accounts_receivable": (2, "Accounts Receivable"),
+        "payables": (2, "Accounts Payable"),
+        "total_assets": (2, "Total Assets"),
+        "equity": (2, "Stockholders Equity"),
+        "short_debt": (2, "Current Debt"),
+        "buybacks": (1, "Repurchase Of Capital Stock"),
+        "issuance": (1, "Issuance Of Capital Stock"),
+        "dividends": (1, "Cash Dividends Paid"),
+        "stock_compensation": (1, "Stock Based Compensation"),
         "operating_income": (0, "Operating Income"),
         "pretax_income": (0, "Pretax Income"),
         "income_tax": (0, "Tax Provision"),
@@ -2274,14 +2290,25 @@ def _yf_dcf_inputs(symbol: str, periods: int) -> dict:
         for key, (index, label) in fields.items():
             value = cell(index, label)
             entry[key] = abs(value) if key == "capital_expenditure" and value is not None else value
+        if entry["revenue"] is not None:
+            entry["revenue_basis"] = "Total Revenue"
+        elif info.get("sector") and info["sector"] != "Financial Services" and cell(0, "Operating Revenue") is not None:
+            entry["revenue"] = cell(0, "Operating Revenue")
+            entry["revenue_basis"] = "Operating Revenue"
         # Yahoo "Total Debt" adds lease liabilities; SEC/Lixinger total_debt excludes them.
         debt = [value for value in (cell(2, "Current Debt"), cell(2, "Long Term Debt")) if value is not None]
+        entry["debt_incomplete"] = len(debt) != 2
         entry["total_debt"] = sum(debt) if debt else None
         rows.append(entry)
     if not rows:
         raise ValueError("Yahoo annual statements unavailable")
     return {
         "source": "yfinance",
+        "sector": info.get("sector"),
+        "snapshot": {
+            key: info.get(key)
+            for key in ("trailingPE", "forwardPE", "priceToBook", "currency", "currentPrice", "marketCap")
+        },
         "periods": rows,
         "warnings": warnings + ["lease_liabilities is Yahoo Capital Lease Obligations (may omit operating leases)."],
     }
@@ -2325,6 +2352,8 @@ def _fill_dcf_rows(result: dict, fallback: dict | None) -> dict:
             # Yahoo leases are finance-lease-only "Capital Lease Obligations"; never mix them into another source.
             if row.get(key) is None and match and match.get(key) is not None and key != "lease_liabilities":
                 row[key], sources[key] = match[key], fallback["source"]
+                if key == "revenue" and match.get("revenue_basis"):
+                    row["revenue_basis"] = match["revenue_basis"]
             elif row.get(key) is not None:
                 sources[key] = result["source"]
             else:

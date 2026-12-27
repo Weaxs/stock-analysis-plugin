@@ -1,6 +1,7 @@
 import type { AnnualRow, Candle, Notice, CalendarEvent, ValuationMetric } from "../fundamentals.js";
 import { el, svgEl } from "./dom.js";
 import { fixed } from "./format.js";
+import { appendResearch } from "./research.js";
 import { api } from "./io.js";
 
 interface Details {
@@ -106,7 +107,7 @@ function annualCharts(body: HTMLElement, data: Details) {
   if (missing.length) body.append(note("缺失指标 · " + missing.join("、")));
 }
 
-function noticeChart(body: HTMLElement, data: Details) {
+function noticeChart(body: HTMLElement, data: Details, study?: (notice: Notice) => void) {
   const bars = data.bars!;
   const notices = data.notices!;
   const plot = svgEl("svg", { viewBox: "0 0 500 195", width: "100%", role: "group", "aria-label": "日 K 线与公告" });
@@ -130,6 +131,11 @@ function noticeChart(body: HTMLElement, data: Details) {
       } else row.append(el("strong", "", item.title));
       row.append(note((item.time?.replace("T", " ") || item.date + " · 时刻未知") +
         (item.barDate ? "  →  " + item.barDate : item.sessionDate ? " · " + item.sessionDate + " 无对应日 K" : " · 未匹配图内交易日")));
+      if (study) {
+        const button = el("button", "", "事件研究 →");
+        button.onclick = () => study(item);
+        row.append(button);
+      }
       list.append(row);
     }
     if (!list.childElementCount) list.append(note("查询范围内未返回公告"));
@@ -204,7 +210,7 @@ export function showFundamentals(symbol: string) {
       try {
         const data = await api<Details>("./api/fundamentals?symbol=" + encodeURIComponent(symbol) + "&view=" + view, { signal: controller.signal });
         panel.replaceChildren();
-        render(panel, data);
+        render(panel, data, study);
         for (const warning of data.warnings) panel.append(el("p", "fin-warning", warning));
       } catch (error) {
         if (controller.signal.aborted) return;
@@ -216,6 +222,8 @@ export function showFundamentals(symbol: string) {
     tabs.append(tab);
     body.append(panel);
   }
+  const study = /\.(T|KS|KQ|TW|TWO)$/.test(symbol) ? undefined : appendResearch(symbol, tabs, body, controller.signal);
+  if (study) dialog.classList.add("research-dialog");
   dialog.append(head, tabs, body);
   dialog.onclose = () => { controller.abort(); dialog.remove(); };
   document.body.append(dialog);

@@ -1898,6 +1898,10 @@ def revisions(p):
     if p.get("mode", "revision") != "revision":
         raise ValueError("unknown mode")
     old, new = number(a["eps"], "eps"), number(b["eps"], "eps")
+    return price_bridge(old, new, a, b, period, currency)
+
+
+def price_bridge(old, new, a, b, period, currency):
     ratio = positive(b["price"], "price") / positive(a["price"], "price")
     comparable = min(old, new) > 0
     return {
@@ -2295,7 +2299,14 @@ def comparison(p):
     return {"dates": dates, "series": series, "correlations": correlations}
 
 
+def desktop(p):
+    from _desktop_research import desktop as analyze
+
+    return analyze(p)
+
+
 RESEARCH_COMMANDS = {
+    "desktop": desktop,
     "comparison": comparison,
     "factor": factor,
     "similarity": similarity,
