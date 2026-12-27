@@ -254,7 +254,7 @@ def _reports(symbol, end, tushare, warnings):
     return rows
 
 
-def consensus(symbol, market, yf_symbol, cutoff, tushare):
+def consensus(symbol, market, yf_symbol, cutoff, tushare, *, include_trends=False):
     if _A_INDEX_RE.fullmatch(symbol) or symbol.startswith("^"):
         return {"error": "Analyst estimates require a stock"}
     warnings, estimates = [], []
@@ -293,7 +293,7 @@ def consensus(symbol, market, yf_symbol, cutoff, tushare):
         result["requested_as_of"] = cutoff
         if not estimates:
             result["error"] = "No dated consensus available. Check A/US coverage, cutoff and provider permissions."
-    elif market == "A" or not estimates:
+    elif market == "A" or not estimates or include_trends:
         try:
             estimates += _yahoo(yf_symbol(symbol), warnings)
         except Exception:

@@ -1,4 +1,6 @@
 // Dashboard page logic; esbuild compiles it to dist/web/app.js as an IIFE loaded by index.html.
+import { showPeers } from "./research.js";
+import { distinctResearchSymbols, hasCurrentQuote, MAX_COMPARISON, researchSymbol, supportsFundamentals } from "./types.js";
 import { comparisonPanel } from "./comparison.js";
 import { $, el, icon, skeleton } from "./dom.js";
 import { showHeatmap } from "./heatmap.js";
@@ -168,7 +170,7 @@ function copyPrompt(prompt: string, successMessage: string) {
 }
 
 function quoteContext(item: WatchItem): string[] {
-  if (state.fromCache || state.error || item.quoteError || item.quote?.stale) return [];
+  if (state.fromCache || state.error || !hasCurrentQuote(item)) return [];
   const parts: string[] = [];
   const px = watchPrice(item);
   if (px !== null) {
@@ -556,6 +558,13 @@ function renderCompareBar() {
     copyBtn,
     clearBtn,
   );
+  const symbols = picked.map(i => i.symbol);
+  if (picked.length <= MAX_COMPARISON && picked.every(i => supportsFundamentals(i) && researchSymbol(i.symbol))
+      && distinctResearchSymbols(symbols)) {
+    const peers = el("button", "detail-btn", "基本面对比");
+    peers.onclick = () => void showPeers(symbols);
+    bar.append(peers);
+  }
   if (!state.fromCache && !state.error) bar.append(comparisonPanel(picked));
   bar.hidden = false;
   if (restoreCompare) bar.querySelector<HTMLElement>(restoreCompare)?.focus();
@@ -586,8 +595,8 @@ function renderFocus(items: WatchItem[], alertsEnabled: boolean) {
       candidates.push({ item, rank: priority[news.kind], score: 0, reason: labels[news.kind] + " · " + news.summary, tone: news.kind === "event" ? "flat" : "alert" });
       continue;
     }
+    if (!hasCurrentQuote(item)) continue;
     const quote = item.quote;
-    if (!quote || item.quoteError || quote.stale) continue;
     const price = watchPrice(item);
     const hit = alertHit(item.symbol, price);
     if (hit) {
@@ -682,7 +691,7 @@ function renderDetailRow(item: WatchItem, digits: number, hitAlert: string | nul
     makeBtn("异动归因", "analyze", item.symbol, false, "anomaly"),
     makeBtn("关键位评估", "analyze", item.symbol, false, "action"),
     makeBtn("跟踪投资逻辑", "analyze", item.symbol, false, "thesis"),
-    ...(item.region === "fund" || item.region === "advisor" || /^(sh000|sz399)\d{3}$/.test(item.symbol)
+    ...(!supportsFundamentals(item)
       ? [] : [makeBtn("财务与日历", "fundamentals", item.symbol)]),
     makeBtn("分组与提醒", "settings", item.symbol),
     makeBtn("移出自选", "remove", item.symbol),
@@ -768,7 +777,7 @@ function renderRows(flash: Map<string, Direction>) {
     const isExpanded = state.expanded === item.symbol;
     const row = el("tr", `watch-row${isExpanded ? " is-expanded" : ""}`);
     row.dataset.symbol = item.symbol;
-    const hitAlert = alertsEnabled && !item.quoteError && !quote?.stale ? alertHit(item.symbol, price) : null;
+    const hitAlert = alertsEnabled && hasCurrentQuote(item) ? alertHit(item.symbol, price) : null;
     if (hitAlert) row.classList.add("is-alert");
 
     const nameCell = el("td", "c-name");
@@ -783,6 +792,7 @@ function renderRows(flash: Map<string, Direction>) {
     if (item.region === "advisor" && quote?.advisor_org) meta.append(el("span", "", quote.advisor_org));
     if (item.region !== "fund" && quote?.stale) meta.append(el("span", "stale", "报价可能不是最新"));
     if (item.quoteError) meta.append(el("span", "stale", quote ? "更新失败，显示上次数据" : item.quoteError));
+    else if (item.quoteLoading && quote && !quote.stale) meta.append(el("span", "stale", "更新中，显示上次数据"));
     nameCell.append(meta);
     const qMeta = formatQuoteMeta(item);
     const asOf = qMeta.timeLabel && (item.region === "fund" ? qMeta.timeLabel : `数据时间 ${qMeta.timeLabel}`);

@@ -80,10 +80,29 @@ def test_dcf_terminal_share_is_null_for_negative_enterprise_value():
     assert result["valuation"]["terminal_value_pct"] is None
 
 
+def test_dcf_sensitivity_respects_exact_terminal_rate_boundaries():
+    code, result = invoke("dcf", dcf_payload(terminal_wacc=0.07, terminal_growth=0.06, terminal_roic=0.12))
+    assert code == 0
+    grid = result["sensitivity"]
+    assert grid[1]["value_per_share"] is None  # 7% - 1 pp = 6% growth
+    assert grid[1]["terminal_wacc"] == grid[1]["terminal_growth"]
+    assert grid[0]["value_per_share"] is not None
+    assert grid[4]["value_per_share"] == result["valuation"]["value_per_share"]
+    code, result = invoke("dcf", dcf_payload(terminal_growth=0.025, terminal_roic=0.03))
+    assert code == 0
+    # Reinvesting all NOPAT at g = ROIC leaves zero terminal cash flow.
+    assert result["sensitivity"][5]["value_per_share"] == pytest.approx((11.5 / 1.1 - 10) / 10)
+    # Percentage inputs from the browser may already be one ulp below a boundary.
+    code, result = invoke("dcf", dcf_payload(terminal_growth=0.2 / 100, terminal_roic=0.7 / 100))
+    assert code == 0
+    assert result["sensitivity"][5]["value_per_share"] == pytest.approx((11.5 / 1.1 - 10) / 10)
+
+
 @pytest.mark.parametrize(
     "override",
     [
         {"terminal_wacc": 0.02},
+        {"terminal_wacc": 0.07 - 0.01, "terminal_growth": 0.06},
         {"terminal_growth": 0.11},
         {"wacc": [0.1, 0.1]},
         {"tax_rate": [1.1]},

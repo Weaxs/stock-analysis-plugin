@@ -20,10 +20,14 @@ _last_request = 0.0
 SEC_MIN_INTERVAL = 0.5
 
 
+class MissingSecIdentity(ValueError):
+    """SEC requests need an application name and contact email."""
+
+
 def identity():
     agent = os.environ.get("SEC_USER_AGENT", "").strip()
     if "\n" in agent or "\r" in agent or not re.search(r"[^\s@]+@[^\s@]+\.[^\s@]+", agent):
-        raise ValueError("Set SEC_USER_AGENT to your application name and real contact email")
+        raise MissingSecIdentity("Set SEC_USER_AGENT to your application name and real contact email")
     return agent
 
 
@@ -505,9 +509,10 @@ def valuation_facts(symbol):
     ):
         if row.get("form") in ("10-Q", "10-Q/A", "10-K", "10-K/A") and row.get("filed"):
             # Multi-class issuers report one row per class under the same filing; sum them.
-            entry = shares.setdefault(
-                (row.get("accn"), row["end"]), {"filed": row["filed"], "end": row["end"], "val": 0}
-            )
+            key = (row.get("accn"), row["end"])
+            if key in shares:
+                shares[key]["combined_classes"] = True
+            entry = shares.setdefault(key, {"filed": row["filed"], "end": row["end"], "val": 0})
             entry["val"] += row["val"]
     basis = "cover_shares_outstanding"
     if not shares:

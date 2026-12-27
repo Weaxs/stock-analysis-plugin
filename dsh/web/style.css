@@ -456,3 +456,29 @@ table { width: 100%; border-collapse: collapse; }
 .heat-tile span { color: var(--text); font-weight: 600; }
 .heat-tile small { color: var(--text); font-size: 11px; }
 .heat-tile strong { font-size: 16px; }
+
+.research-dialog { width: min(900px, calc(100% - 32px)); padding: 20px; }
+.research-dialog .fin-tabs { flex-wrap: wrap; }
+.research-dialog .fin-tabs button { min-width: 85px; }
+.research-dialog .fin-body { max-height: 72vh; }
+.research-dialog .fin-body > div:not(.research-body) > svg { display: block; max-width: 580px; margin: auto; }
+.research-body { font-size: 13px; line-height: 1.55; }
+.research-body h3 { margin: 18px 0 8px; font-size: 14px; }
+.research-body section + section { border-top: 1px solid var(--border); margin-top: 14px; }
+.research-scroll { overflow-x: auto; }
+.research-grid th, .research-grid td { padding: 7px 10px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--border); }
+.research-grid th:first-child { text-align: left; font-weight: 500; }
+.research-grid tr:first-child { background: var(--surface-subtle); }
+.research-grid .missing { color: var(--muted); }
+.research-grid tr:hover { background: var(--surface-subtle); }
+.research-chart { margin: 12px auto; max-width: 730px; }
+.research-chart span { margin-right: 18px; font-size: 12px; }
+.research-form { display: grid; grid-template-columns: repeat(auto-fit,minmax(144px,1fr)); gap: 12px; margin: 12px 0; align-items: end; }
+.research-form label { color: var(--muted); font-size: 12px; }
+.research-form input, .research-body select { padding: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 6px; font: inherit; }
+.research-form input, .research-form select { display: block; width: 100%; margin-top: 5px; font-size: 14px; }
+.research-form details { grid-column: 1 / -1; }
+.research-form summary { cursor: pointer; color: var(--accent); }
+.research-dialog button.research-primary { background: var(--accent); color: var(--on-accent); grid-column: 1 / -1; justify-self: start; padding-inline: 16px; }
+.research-bar { display: grid; grid-template-columns: 155px 1fr; align-items: center; margin: 6px 0; }
+.research-bar i { height: 8px; border-radius: 2px; }

@@ -22,6 +22,7 @@ from _stock_codes import (  # noqa: E402
     _A_INDEX_RE,
     _A_PREFIXED_RE,
     _TENCENT_HK_INDEX,
+    _US_CLASS_SHARE_RE,
     detect_market,
     normalize_stock_code,
 )
@@ -2220,6 +2221,8 @@ def financials_yf(symbol: str, periods: int = 1, annual: bool = False) -> dict:
 
 
 def _yf_financial_symbol(symbol: str) -> str:
+    if _US_CLASS_SHARE_RE.fullmatch(symbol):
+        return symbol.upper().replace(".", "-")
     if detect_market(symbol) == "A":
         code = _cn_code(symbol)
         if code.startswith("bj"):
@@ -2228,20 +2231,41 @@ def _yf_financial_symbol(symbol: str) -> str:
     return _yf_hk_symbol(symbol)
 
 
-def _yf_dcf_inputs(symbol: str, periods: int) -> dict:
+def _yf_dcf_inputs(symbol: str, periods: int, *, desktop=False) -> dict:
     import yfinance as yf
 
     ticker = yf.Ticker(_yf_financial_symbol(symbol))
     tables = [ticker.income_stmt, ticker.cashflow, ticker.balance_sheet]
-    warnings = ["Yahoo standardized annual statements; verify against filings before valuation."]
+    warnings = []
+    if any(table is None or table.empty for table in tables):
+        warnings.append("Yahoo annual statements incomplete")
     try:
-        currency, reason = _yf_info(symbol, ticker).get("financialCurrency"), "not reported"
-    except Exception as e:
-        currency, reason = None, error_message(e)
+        # The desktop caches statements and quote together. The shared CLI caches info separately.
+        info = ticker.info if desktop else _yf_info(symbol, ticker)
+        currency, reason = info.get("financialCurrency"), "not reported"
+    except Exception:
+        info, currency, reason = {}, None, "request failed"
     if not currency:
         warnings.append(f"Yahoo financial currency unavailable ({reason}); rows cannot fill other sources")
     fields = {
         "revenue": (0, "Total Revenue"),
+        "net_income": (0, "Net Income"),
+        "consolidated_income": (0, "Net Income Including Noncontrolling Interests"),
+        "gross_profit": (0, "Gross Profit"),
+        "cost": (0, "Cost Of Revenue"),
+        "interest": (0, "Interest Expense"),
+        "eps": (0, "Diluted EPS"),
+        "inventory": (2, "Inventory"),
+        "accounts_receivable": (2, "Accounts Receivable"),
+        "payables": (2, "Accounts Payable"),
+        "total_assets": (2, "Total Assets"),
+        "equity": (2, "Stockholders Equity"),
+        "consolidated_equity": (2, "Total Equity Gross Minority Interest"),
+        "short_debt": (2, "Current Debt"),
+        "buybacks": (1, "Repurchase Of Capital Stock"),
+        "issuance": (1, "Issuance Of Capital Stock"),
+        "dividends": (1, "Cash Dividends Paid"),
+        "stock_compensation": (1, "Stock Based Compensation"),
         "operating_income": (0, "Operating Income"),
         "pretax_income": (0, "Pretax Income"),
         "income_tax": (0, "Tax Provision"),
@@ -2274,16 +2298,40 @@ def _yf_dcf_inputs(symbol: str, periods: int) -> dict:
         for key, (index, label) in fields.items():
             value = cell(index, label)
             entry[key] = abs(value) if key == "capital_expenditure" and value is not None else value
+        if entry["revenue"] is not None:
+            entry["revenue_basis"] = "Total Revenue"
+        elif (
+            desktop
+            and info.get("sector")
+            and info["sector"] != "Financial Services"
+            and cell(0, "Operating Revenue") is not None
+        ):
+            entry["revenue"] = cell(0, "Operating Revenue")
+            entry["revenue_basis"] = "Operating Revenue"
         # Yahoo "Total Debt" adds lease liabilities; SEC/Lixinger total_debt excludes them.
         debt = [value for value in (cell(2, "Current Debt"), cell(2, "Long Term Debt")) if value is not None]
-        entry["total_debt"] = sum(debt) if debt else None
+        entry["debt_incomplete"] = len(debt) != 2
+        entry["total_debt"] = sum(debt) if not entry["debt_incomplete"] else None
         rows.append(entry)
     if not rows:
         raise ValueError("Yahoo annual statements unavailable")
     return {
         "source": "yfinance",
+        "sector": info.get("sector"),
+        "snapshot": {
+            key: info.get(key)
+            for key in (
+                "trailingPE",
+                "forwardPE",
+                "priceToBook",
+                "currency",
+                "currentPrice",
+                "marketCap",
+                "regularMarketTime",
+            )
+        },
         "periods": rows,
-        "warnings": warnings + ["lease_liabilities is Yahoo Capital Lease Obligations (may omit operating leases)."],
+        "warnings": warnings,
     }
 
 
@@ -2325,6 +2373,8 @@ def _fill_dcf_rows(result: dict, fallback: dict | None) -> dict:
             # Yahoo leases are finance-lease-only "Capital Lease Obligations"; never mix them into another source.
             if row.get(key) is None and match and match.get(key) is not None and key != "lease_liabilities":
                 row[key], sources[key] = match[key], fallback["source"]
+                if key == "revenue" and match.get("revenue_basis"):
+                    row["revenue_basis"] = match["revenue_basis"]
             elif row.get(key) is not None:
                 sources[key] = result["source"]
             else:
@@ -2364,11 +2414,18 @@ def _dcf_inputs(symbol: str, periods: int) -> dict:
         yahoo = None
         warnings.append(f"Yahoo fill unavailable: {error_message(e)}")
     result = _fill_dcf_rows(primary or yahoo, yahoo if primary else None)
+    if yahoo:
+        warnings.append("Yahoo standardized annual statements; verify against filings before valuation.")
+        if primary:
+            warnings.extend(yahoo["warnings"])
+        else:
+            warnings.append("lease_liabilities is Yahoo Capital Lease Obligations (may omit operating leases).")
     result["warnings"] = warnings + result["warnings"]
     return result
 
 
-def cmd_financials(args):
+@contextlib.contextmanager
+def _quiet_yfinance():
     # yfinance logs full HTTP response bodies even when it returns empty tables.
     logger = logging.getLogger("yfinance")
     thread = threading.get_ident()
@@ -2378,9 +2435,22 @@ def cmd_financials(args):
 
     logger.addFilter(other_thread)
     try:
-        return _financials(args)
+        yield
     finally:
         logger.removeFilter(other_thread)
+
+
+def cmd_financials(args):
+    with _quiet_yfinance():
+        return _financials(args)
+
+
+def _analyst_consensus(symbol, cutoff, **options):
+    from _consensus import consensus
+
+    market = detect_market(symbol)
+    code = _cn_code(symbol) if market == "A" else symbol
+    return consensus(code, market, _yf_financial_symbol, cutoff, _tushare, **options)
 
 
 def _financials(args):
@@ -2487,10 +2557,7 @@ def _financials(args):
     if getattr(args, "include_dcf_inputs", False) and "error" not in result:
         result["dcf_inputs"] = _dcf_inputs(args.symbol, periods)
     if cutoff or getattr(args, "include_consensus", False):
-        from _consensus import consensus
-
-        symbol = _cn_code(args.symbol) if market == "A" else args.symbol
-        result["consensus"] = consensus(symbol, market, _yf_financial_symbol, cutoff or as_of, _tushare)
+        result["consensus"] = _analyst_consensus(args.symbol, cutoff or as_of)
         if "error" in result and "error" not in result["consensus"]:
             result["financials_error"] = result.pop("error")
             result["symbol"] = args.symbol

@@ -124,7 +124,42 @@ function payload(tradeDate: string | null = null) {
 }
 let snapshotFailed = false;
 let refreshFailed = false;
-async function fetch(path: string, options: { method?: string; body?: string } = {}) {
+let peerCompanies: { symbol: string; metrics: { name: string; basis: string }[] }[] = [];
+const peerReads: string[] = [];
+const heldReports = new Map<string, () => void>();
+const abortedReports: string[] = [];
+async function fetch(path: string, options: { method?: string; body?: string; signal?: AbortSignal } = {}) {
+  if (path.startsWith("./api/research?")) {
+    const query = new URL(path, "http://dashboard.local").searchParams;
+    const symbol = query.get("symbol")!;
+    if (query.get("view") === "peers") {
+      peerCompanies = JSON.parse(options.body!).companies;
+      return { ok: true, status: 200, json: async () => ({ metrics: {} }) };
+    }
+    peerReads.push(symbol);
+    if (["AAPL", "MSFT", "AMD", "GOOG"].includes(symbol)) {
+      const signal = options.signal!;
+      await new Promise<void>((resolve, reject) => {
+        const abort = () => {
+          abortedReports.push(symbol);
+          reject(signal.reason);
+        };
+        signal.throwIfAborted();
+        signal.addEventListener("abort", abort, { once: true });
+        heldReports.set(symbol, () => {
+          signal.removeEventListener("abort", abort);
+          resolve();
+        });
+      }).finally(() => heldReports.delete(symbol));
+    }
+    if (symbol === "NVDA") return { ok: false, status: 502, json: async () => ({ error: "missing report" }) };
+    return { ok: true, status: 200, json: async () => ({
+      symbol, sector: "Technology",
+      snapshot: { regularMarketTime: ["AMD", "GOOG"].includes(symbol) ? 1767214800 : null },
+      periods: [{ period_end: "2025-12-31", revenue_basis: "Total Revenue", fcf_yield: 4,
+        gross_margin: 20, gross_margin_basis: symbol === "AAPL" ? "source1" : "source2" }],
+    }) };
+  }
   if (path.startsWith("./api/snapshot")) {
     snapshotCalls.push(path);
     if (snapshotFailed) throw new Error("offline");
@@ -164,7 +199,7 @@ async function fetch(path: string, options: { method?: string; body?: string } =
   throw new Error("unexpected fetch: " + path);
 }
 
-const timers = new Map<number, unknown>();
+const timers = new Map<number, { fn: () => void; delay: number }>();
 let nextTimer = 1;
 let fakeNow: number | undefined;
 let expiryTimer: (() => void) | undefined;
@@ -186,7 +221,7 @@ const sandbox = {
   setTimeout: (fn: () => void, delay: number) => {
     if (delay === 60000) expiryTimer = fn;
     const id = nextTimer++;
-    timers.set(id, fn);
+    timers.set(id, { fn, delay });
     return id;
   },
   clearTimeout: (id: number) => { timers.delete(id); },
@@ -331,8 +366,13 @@ async function checkAlert(expected: boolean) {
   const rows = JSON.stringify(byId("rows").children);
   assert(rows.includes("1.7160"));
   assert.equal(rows.includes("触达 ≥ 1.5"), expected);
+  assert.equal(JSON.stringify(byId("watch-focus").children).includes("触达 ≥ 1.5"), expected);
 }
 const fund = fundAndAdvisor[0];
+Object.assign(fund, { quoteLoading: true });
+await checkAlert(false);
+Object.assign(fund, { quoteLoading: false });
+await checkAlert(true);
 Object.assign(fund, { quoteError: "provider offline" });
 await checkAlert(false);
 Object.assign(fund, { quoteError: null });
@@ -354,8 +394,7 @@ byId("symbol-input").value = "guizhoumaotai";
 for (const listener of byId("symbol-input").listeners.get("input") ?? []) {
   listener({});
 }
-const pinyinTimer = [...timers.values()].at(-1) as (() => void) | undefined;
-if (typeof pinyinTimer === "function") pinyinTimer();
+[...timers.values()].at(-1)?.fn();
 await new Promise(resolve => setTimeout(resolve, 10));
 assert(searchCalls.some(p => p.includes("guizhoumaotai")), "full pinyin reaches /api/search");
 assert(JSON.stringify(byId("search-results").children).includes("贵州茅台"));
@@ -382,8 +421,7 @@ byId("symbol-input").value = "茅台";
 for (const listener of byId("symbol-input").listeners.get("input") ?? []) {
   listener({});
 }
-const delayedTimer = [...timers.values()].at(-1) as (() => void) | undefined;
-if (typeof delayedTimer === "function") delayedTimer();
+[...timers.values()].at(-1)?.fn();
 await new Promise(resolve => setTimeout(resolve, 5));
 assert.equal(searchCalls.length, beforeDelayedCount + 1, "delayed search request must start before clearing input");
 assert.equal(typeof pendingSearch.resolve, "function", "delayed search promise resolver must be registered");
@@ -442,9 +480,16 @@ const apple = {
   trend: null,
 } as unknown as (typeof fundAndAdvisor)[number];
 assert(byId("rhythm-action").hidden, "funds and advisory products have no exchange session action");
-fundAndAdvisor.push({ ...apple, quote: { ...apple.quote, change_pct: -4 }, symbol: "600519", region: "cn" } as typeof apple, apple);
+const domestic = { ...apple, quote: null, symbol: "600519", region: "cn" } as unknown as typeof apple;
+fundAndAdvisor.push(domestic, apple);
 currentPhases = { cn: { phase: "closed" } };
 await refresh();
+clickRow("button[data-expand]", { expand: "600519" });
+assert.match(JSON.stringify(byId("rows").children), /财务与日历/, "allow on-demand listing checks before the first quote");
+Object.assign(domestic, { quote: { ...apple.quote, change_pct: -4 } });
+await refresh();
+assert.match(JSON.stringify(byId("rows").children), /财务与日历/);
+clickRow("button[data-expand]", expandBtn.dataset);
 assert.match(JSON.stringify(byId("rhythm-action").children), /美股 · 时段未知/);
 Object.assign(apple.quote, { change_pct: 4, stale: true, as_of: "2026-03-06" });
 await refresh();
@@ -569,6 +614,58 @@ assert.match(charts, /105.00/);
 assert.match(charts, /3 个收益区间/);
 assert.match(charts, /高相关.*018147.*AAPL/);
 assert.match(charts, /样本较少/);
+assert.doesNotMatch(charts, /基本面对比/, "fund and stock selections are not peers");
+clickRow("button[data-select]", { select: "018147" });
+const extra = ["MSFT", "AMD", "GOOG", "AMZN", "NVDA", "META"];
+fundAndAdvisor.push(...extra.map(symbol => ({...apple, symbol})));
+await refresh();
+for (const select of extra.slice(0, 5)) clickRow("button[data-select]", { select });
+assert.match(JSON.stringify(byId("watch-compare").children), /基本面对比/);
+const peerButton = byId("watch-compare").children.find(child =>
+  (child as { textContent: string }).textContent === "基本面对比") as { onclick: () => void };
+peerButton.onclick();
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.deepEqual(peerReads, ["AAPL", "MSFT"], "leave browser connections for quote refreshes and short requests");
+const researchTimers = () => [...timers.values()].filter(t => t.delay === 45_000);
+assert.equal(researchTimers().length, 2, "queued requests have no running timeout");
+researchTimers()[0].fn();
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.deepEqual(abortedReports, ["AAPL"], "the 45 s timeout cancels the held request");
+assert.deepEqual([...heldReports.keys()], ["MSFT", "AMD"], "the next symbol takes the freed slot");
+assert.equal(researchTimers().length, 2);
+(document.body.children.at(-1) as { onclose: () => void }).onclose();
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.deepEqual(abortedReports, ["AAPL", "MSFT", "AMD"]);
+assert.equal(researchTimers().length, 0);
+assert.equal(heldReports.size, 0);
+assert.deepEqual(peerReads, ["AAPL", "MSFT", "AMD"], "closing cancels pending symbols before fetch");
+peerReads.length = 0;
+fakeNow = Date.now();
+peerButton.onclick();
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.deepEqual(peerReads, ["AAPL", "MSFT"], "closing releases both research slots");
+fakeNow += 30_000;
+heldReports.get("MSFT")!();
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.deepEqual(peerReads, ["AAPL", "MSFT", "AMD"], "keep reading when one provider is slow");
+heldReports.get("AAPL")!();
+await new Promise(resolve => setTimeout(resolve, 0));
+fakeNow += 30_000;
+heldReports.get("AMD")!();
+heldReports.get("GOOG")!();
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.deepEqual(peerReads, ["AAPL", ...extra.slice(0, 5)], "the last pair is still admitted after 60 s of queued work");
+fakeNow = undefined;
+assert.deepEqual(Array.from(peerCompanies, c => c.symbol), ["AAPL", ...extra.slice(0, 4)],
+  "preserve the selected order and omit failed reads");
+const peerBasis = (symbol: string, name: string) => peerCompanies.find(c => c.symbol === symbol)!
+  .metrics.find(metric => metric.name === name)!.basis;
+assert.notEqual(peerBasis("AAPL", "fcf_yield"), peerBasis("MSFT", "fcf_yield"), "missing quote dates are not a match");
+assert.equal(peerBasis("AMD", "fcf_yield"), peerBasis("GOOG", "fcf_yield"));
+assert.notEqual(peerBasis("AAPL", "gross_margin"), peerBasis("MSFT", "gross_margin"));
+clickRow("button[data-select]", { select: extra[5] });
+assert.doesNotMatch(JSON.stringify(byId("watch-compare").children), /基本面对比/);
+fundAndAdvisor.splice(-extra.length);
 fundAndAdvisor[0].trend = origTrend;
 fundAndAdvisor.pop();
 

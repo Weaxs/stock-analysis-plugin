@@ -1,7 +1,7 @@
 // Exercise the installed bundle shape with a minimal Roam host, no providers or user profile.
 import assert from "node:assert/strict";
 import { build } from "esbuild";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
+import { resolvePython } from "../scripts/venv-python.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "roam-dashboard-"));
 const dist = join(dir, "pi/roam/dist");
@@ -34,12 +35,21 @@ const sdk = {
   composerPart: (_, part) => { composer = part.component; },
 };
 const children = [];
+const inputFiles = { ...require("node:fs/promises") };
 const modules = {
   "node:os": { ...require("node:os"), homedir: () => dir },
+  "node:fs/promises": inputFiles,
   "node:child_process": {
     spawn(_python, args) {
       assert.ok(args[0].startsWith(join(realpathSync(dir), "tools", "/")));
+      if (args[0].endsWith("stateless_analysis.py") && args[1] === "dcf") {
+        return spawn(resolvePython(process.cwd()), [join(process.cwd(), "tools", "stateless_analysis.py"), ...args.slice(1)]);
+      }
       const child = Object.assign(new EventEmitter(), { pid: children.length + 1, stdout: new EventEmitter() });
+      if (args[0].endsWith("name_resolver.py") && args[2] === "018147") {
+        queueMicrotask(() => { child.stdout.emit("data", Buffer.from("[]")); child.emit("close", 0); });
+        return child;
+      }
       children.push(child);
       return child;
     },
@@ -87,6 +97,82 @@ try {
   assert.equal(delivered.length, 0);
   const response = await request("./api/watchlist", {});
   assert.deepEqual(await response.json(), { symbols: ["AAPL"] });
+  writeFileSync(file, JSON.stringify({ version: 1, symbols: ["AAPL", "018147"] }));
+  const unclassified = await request("./api/research?symbol=018147&view=quality", { method: "POST", body: "{}" });
+  assert.equal(unclassified.status, 409);
+  assert.equal(children.length, 0, "a cold Roam facet cannot dispatch unclassified funds to stock research");
+  writeFileSync(file, JSON.stringify({ version: 1, symbols: ["AAPL"] }));
+  const research = await request("./api/research?symbol=MSFT&view=quality", { method: "POST", body: "{}" });
+  assert.equal(research.status, 404);
+  assert.match((await research.json()).error, /自选/);
+  const otherModel = await request("./api/research?symbol=AAPL&view=dcf", {
+    method: "POST", body: JSON.stringify({ mode: "sotp" }),
+  });
+  assert.equal(otherModel.status, 400);
+
+  // A stalled temporary directory must not keep either research slot past the API deadline.
+  const { mkdtemp, rm } = inputFiles;
+  const timeout = AbortSignal.timeout;
+  const deadline = new AbortController();
+  const release = Promise.withResolvers();
+  const cleaned = Promise.withResolvers();
+  let waiting = 0, removed = 0;
+  const responses = [];
+  const stall = async prefix => {
+    waiting++;
+    await release.promise;
+    return mkdtemp(prefix);
+  };
+  inputFiles.mkdtemp = stall;
+  AbortSignal.timeout = ms => ms === 42_000 ? deadline.signal : timeout(ms);
+  const stalled = [1, 2].map(() => request("./api/research?symbol=AAPL&view=quality", { method: "POST", body: "{}" })
+    .then(r => responses.push(r.status)));
+  try {
+    await new Promise(setImmediate);
+    assert.equal(waiting, 2);
+    deadline.abort();
+    await new Promise(setImmediate);
+    assert.deepEqual(responses, [504, 504]);
+    AbortSignal.timeout = timeout;
+    inputFiles.mkdtemp = mkdtemp;
+    const next = await request("./api/research?symbol=AAPL&view=dcf", { method: "POST", body: "{}" });
+    assert.equal(next.status, 422, "new calculation can run while the old filesystem calls are stalled");
+    inputFiles.mkdtemp = stall;
+    for (let i = 0; i < 6; i++) {
+      const controller = new AbortController();
+      const pending = request("./api/research?symbol=AAPL&view=quality", {
+        method: "POST", body: "{}", signal: controller.signal,
+      });
+      await new Promise(setImmediate);
+      controller.abort();
+      assert.equal((await pending).status, 499);
+    }
+    assert.equal(waiting, 4, "repeated cancellations must not leave unlimited input operations in flight");
+  } finally {
+    AbortSignal.timeout = timeout;
+    inputFiles.mkdtemp = mkdtemp;
+    inputFiles.rm = async (...args) => {
+      await rm(...args);
+      if (++removed === waiting) cleaned.resolve();
+    };
+    release.resolve();
+  }
+  await Promise.all([...stalled, cleaned.promise]);
+  inputFiles.rm = rm;
+  assert.equal(children.length, 0, "a late temporary file must be cleaned up without starting Python");
+
+  // The built web facet must pass the body through Roam RPC and into the Python CLI.
+  const price = ((11.5 + 13.464 / 0.06) / 1.1 + 8 - 12 - 1) / 10;
+  const model = await request("./api/research?symbol=AAPL&view=dcf", { method: "POST", body: JSON.stringify({
+    currency: "USD", units: "million", base_revenue: 100, diluted_shares: 10, current_price: price, reverse: true,
+    cash: 8, debt: 12, minority_interests: 1, revenue_growth: [0.1], operating_margin: [0.2], tax_rate: [0.25],
+    wacc: [0.1], terminal_wacc: 0.08, terminal_growth: 0.02, terminal_roic: 0.1, sales_to_capital: 2,
+  }) });
+  assert.equal(model.status, 200);
+  const { valuation, reverse_dcf } = await model.json();
+  assert.ok(Math.abs(valuation.value_per_share - price) < 1e-9);
+  assert.equal(reverse_dcf.status, "unique");
+  assert.ok(Math.abs(reverse_dcf.growth_rates[0] - 0.1) < 1e-9);
   assert.equal(sidebar.token, "weaxs.stock.watchlist");
   const where = { session: "session", conversation: "main" };
   const pane = sidebar.component(where);

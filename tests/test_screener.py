@@ -354,11 +354,13 @@ class TestScreenNoL2Regression:
 
 class TestScreenSnapshotErrors:
     def test_fetch_failure_returns_error(self, monkeypatch):
+        _patch_screen(monkeypatch)
         monkeypatch.setattr(screener, "fetch_snapshot", lambda *a: _snap(None))
         result = screen("A", 20, None)
         assert result == {"error": "failed to fetch market snapshot", "market": "A"}
 
     def test_error_dict_passthrough(self, monkeypatch):
+        _patch_screen(monkeypatch)
         monkeypatch.setattr(screener, "fetch_snapshot", lambda *a: _snap({"error": "provider down"}))
         assert screen("US", 20, None) == {"error": "provider down", "market": "US"}
 

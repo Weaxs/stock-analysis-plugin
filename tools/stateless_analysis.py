@@ -228,7 +228,17 @@ def dcf(p):
     terminal_wacc = number(p["terminal_wacc"], "terminal_wacc", 0, 1)
     terminal_roic = positive(p["terminal_roic"], "terminal_roic")
     shares = positive(p["diluted_shares"], "diluted_shares")
-    if terminal_wacc <= terminal_growth or terminal_growth > terminal_roic:
+
+    # Percent-to-decimal conversions can move an equality by a few ulps.
+    # At g = ROIC terminal FCFF is zero. At WACC = g the model is undefined.
+    def snap_growth(rate):
+        return terminal_roic if math.isclose(rate, terminal_roic, rel_tol=1e-14) else rate
+
+    def valid_terminal(wacc_rate, growth_rate):
+        return 0 <= wacc_rate <= 1 and -0.99 <= growth_rate <= min(1, terminal_roic) and wacc_rate - growth_rate > 1e-15
+
+    terminal_growth = snap_growth(terminal_growth)
+    if not valid_terminal(terminal_wacc, terminal_growth):
         raise ValueError("terminal_wacc must exceed terminal_growth and terminal_growth must not exceed terminal_roic")
     claims = {key: number(p.get(key, 0), key, 0) for key in ("cash", "debt", "minority_interests", "other_claims")}
     nonoperating = number(p.get("nonoperating_assets", 0), "nonoperating_assets", 0)
@@ -282,11 +292,16 @@ def dcf(p):
     price = p.get("current_price")
     if price is not None:
         price = positive(price, "current_price")
+
+    def scenarios(rate, step):
+        center = Decimal(str(rate))
+        return float(center - step), rate, float(center + step)
+
     sensitivity = []
-    for wacc_shift in (-0.01, 0, 0.01):
-        for growth_shift in (-0.005, 0, 0.005):
-            wacc_value, growth_value = terminal_wacc + wacc_shift, terminal_growth + growth_shift
-            valid = 0 <= wacc_value <= 1 and wacc_value > growth_value and growth_value <= terminal_roic
+    for wacc_value in scenarios(terminal_wacc, Decimal("0.01")):
+        for growth_value in scenarios(terminal_growth, Decimal("0.005")):
+            growth_value = snap_growth(growth_value)
+            valid = valid_terminal(wacc_value, growth_value)
             sensitivity.append(
                 {
                     "terminal_wacc": wacc_value,
@@ -1898,6 +1913,10 @@ def revisions(p):
     if p.get("mode", "revision") != "revision":
         raise ValueError("unknown mode")
     old, new = number(a["eps"], "eps"), number(b["eps"], "eps")
+    return price_bridge(old, new, a, b, period, currency)
+
+
+def price_bridge(old, new, a, b, period, currency):
     ratio = positive(b["price"], "price") / positive(a["price"], "price")
     comparable = min(old, new) > 0
     return {
@@ -2295,7 +2314,14 @@ def comparison(p):
     return {"dates": dates, "series": series, "correlations": correlations}
 
 
+def desktop(p):
+    from _desktop_research import desktop as analyze
+
+    return analyze(p)
+
+
 RESEARCH_COMMANDS = {
+    "desktop": desktop,
     "comparison": comparison,
     "factor": factor,
     "similarity": similarity,

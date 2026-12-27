@@ -17,6 +17,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cache import DAY, cached
+from _stock_codes import _US_CLASS_SHARE_RE
 from _subproc import error_message, http_get, http_post, scrub_secrets, socket_timeout, utf8_stdio
 from stock_data import (
     _A_INDEX_RE,
@@ -120,6 +121,26 @@ def as_of(events, day):
     return found
 
 
+def completed_closes(series, market):
+    """Exclude the live bar before sampling. Yahoo dates are exchange-local."""
+    from trading_calendar import _PHASE_CALENDAR, _exchange_day_sessions, market_now
+
+    now = market_now(market)
+    series = series.dropna()
+    if series.empty:
+        return series
+    days = series.index.date
+    today = now.date()
+    if today in days:
+        try:
+            sessions = _exchange_day_sessions(_PHASE_CALENDAR[market], today)
+        except (ValueError, OSError):
+            sessions = []
+        if not sessions or now.strftime("%H:%M") < sessions[-1][1]:
+            return series[days < today]
+    return series[days <= today]
+
+
 def us_valuation_history(args):
     import sec_edgar
     import yfinance as yf
@@ -129,18 +150,23 @@ def us_valuation_history(args):
     ticker = yf.Ticker(symbol)
     start = (market_now("US").date() - pd.DateOffset(years=args.years)).date()
     # Close is split-adjusted to today's share basis; scale filed share counts by splits after their as-of date.
-    closes = ticker.history(start=start.isoformat(), auto_adjust=False)["Close"].dropna()
+    closes = completed_closes(ticker.history(start=start.isoformat(), auto_adjust=False)["Close"], "US")
     if closes.empty:
         raise ValueError("US price history unavailable")
-    closes = closes.resample("W-FRI").last().dropna()  # weekly samples keep 10-year output bounded
+    # Keep the actual trading date for shortened weeks and the current partial week.
+    # A Friday resampling label could admit filings made after the sampled close.
+    closes = closes.groupby(pd.Grouper(freq="W-FRI")).tail(1)
     splits = {market_date(stamp, "US"): float(ratio) for stamp, ratio in ticker.splits.items() if ratio > 0}
     events = {key: sorted(facts[key], key=lambda e: e["filed"]) for key in ("ttm_net_income", "equity", "shares")}
+    combined_classes = bool(_US_CLASS_SHARE_RE.fullmatch(symbol))
     history = []
     for stamp, close in closes.items():
         day = market_date(stamp, "US")
         shares, income, equity = (as_of(events[key], day) for key in ("shares", "ttm_net_income", "equity"))
         if not shares:
             continue
+        if shares.get("combined_classes"):
+            combined_classes = True
         factor = float(np.prod([ratio for split_day, ratio in splits.items() if split_day > shares["end"]]))
         cap = float(close) * shares["val"] * factor
         history.append(
@@ -159,6 +185,7 @@ def us_valuation_history(args):
         "requested_years": args.years,
         "sampling": "weekly",
         "share_basis": facts["share_basis"],
+        "combined_classes": combined_classes,
         "history": history,
         "metrics": {field: valuation_summary(history, field) for field in ("pe_ttm", "pb")},
         "warnings": [

@@ -8,6 +8,7 @@ from decimal import ROUND_HALF_UP, Decimal
 # hatch for index codes (sh000001 = 上证指数, not 平安银行).
 _A_PREFIXED_RE = re.compile(r"(?:sh|sz|bj)\d{6}", re.IGNORECASE)
 _A_INDEX_RE = re.compile(r"(?:sh000\d{3}|sz399\d{3})", re.IGNORECASE)
+_US_CLASS_SHARE_RE = re.compile(r"[A-Z][A-Z0-9-]*[.-][ABC]", re.IGNORECASE)
 # Yahoo has no Hang Seng Tech index; Tencent serves its live quote and daily history.
 _TENCENT_HK_INDEX = {"^HSTECH": "hkHSTECH"}
 

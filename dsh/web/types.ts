@@ -1,5 +1,31 @@
 export type Region = "cn" | "hk" | "us" | "jp" | "kr" | "tw";
 export type WatchRegion = Region | "fund" | "advisor";
+export const MAX_COMPARISON = 6;
+export const MAX_PARALLEL_RESEARCH = 2;
+
+/** Match stock_data._cn_code when a provider receives a bare A-share code. */
+export function defaultCnSymbol(code: string): string {
+  if (/^(?:43|81|82|83|87|88|92)/.test(code)) return `bj${code}`;
+  return `${/^[569]/.test(code) ? "sh" : "sz"}${code}`;
+}
+
+/** Only strip an exchange prefix when the provider will infer the same listing. */
+export function fundamentalSymbol(symbol: string): string | null {
+  if (/^(?:(?:sh000|sz399)\d{3}|TIAA\d{6})$/.test(symbol)) return null;
+  if (!/^(?:sh|sz|bj)\d{6}$/.test(symbol)) return symbol;
+  const code = symbol.slice(2);
+  return defaultCnSymbol(code) === symbol ? code : null;
+}
+
+export function researchSymbol(symbol: string): string | null {
+  const code = fundamentalSymbol(symbol);
+  return code && /^(?:\d{6}|\d{1,5}\.HK|[A-Z][A-Z0-9-]*(?:\.[ABC])?)$/.test(code) ? code : null;
+}
+
+export function distinctResearchSymbols(symbols: string[]): boolean {
+  return new Set(symbols.map(symbol => symbol.replace(/\.([ABC])$/, "-$1"))).size === symbols.length;
+}
+
 export type Numeric = number | string | null | undefined;
 export type Direction = "up" | "down" | "flat";
 export type SortKey = "order" | "price" | "change_pct" | "change" | "turnover" | "trend";
@@ -52,6 +78,15 @@ export interface WatchItem {
   quoteLoading: boolean;
   trend: TrendRow[] | null;
   trendError: string | null;
+}
+
+// The server can check a bare code against the stock directory even if quotes are down.
+export function supportsFundamentals({ symbol, region }: Pick<WatchItem, "symbol" | "region">): boolean {
+  return region !== "fund" && region !== "advisor" && !!fundamentalSymbol(symbol);
+}
+
+export function hasCurrentQuote(item: WatchItem): item is WatchItem & { quote: Quote } {
+  return !!item.quote && !item.quoteLoading && !item.quoteError && !item.quote.stale;
 }
 
 export function hasComparableTrend(item: { region: WatchRegion; trend: unknown; trendError: unknown; quoteError: unknown }):
