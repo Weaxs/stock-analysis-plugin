@@ -1,6 +1,7 @@
 export type Region = "cn" | "hk" | "us" | "jp" | "kr" | "tw";
 export type WatchRegion = Region | "fund" | "advisor";
 export const MAX_COMPARISON = 6;
+export const MAX_PARALLEL_RESEARCH = 2;
 
 export function isResearchSymbol(symbol: string): boolean {
   if (/^(?:(?:sh000|sz399)\d{3}|TIAA\d{6})$/.test(symbol)) return false;
@@ -63,6 +64,10 @@ export interface WatchItem {
   quoteLoading: boolean;
   trend: TrendRow[] | null;
   trendError: string | null;
+}
+
+export function hasCurrentQuote(item: WatchItem): item is WatchItem & { quote: Quote } {
+  return !!item.quote && !item.quoteLoading && !item.quoteError && !item.quote.stale;
 }
 
 export function hasComparableTrend(item: { region: WatchRegion; trend: unknown; trendError: unknown; quoteError: unknown }):

@@ -125,6 +125,11 @@ function payload(tradeDate: string | null = null) {
 let snapshotFailed = false;
 let refreshFailed = false;
 let peerCompanies: { symbol: string; metrics: { name: string; basis: string }[] }[] = [];
+const peerReads: string[] = [];
+let releaseApple!: () => void;
+let releaseMicrosoft!: () => void;
+const appleReport = new Promise<void>(resolve => { releaseApple = resolve; });
+const microsoftReport = new Promise<void>(resolve => { releaseMicrosoft = resolve; });
 async function fetch(path: string, options: { method?: string; body?: string } = {}) {
   if (path.startsWith("./api/research?")) {
     const query = new URL(path, "http://dashboard.local").searchParams;
@@ -133,6 +138,10 @@ async function fetch(path: string, options: { method?: string; body?: string } =
       peerCompanies = JSON.parse(options.body!).companies;
       return { ok: true, status: 200, json: async () => ({ metrics: {} }) };
     }
+    peerReads.push(symbol);
+    if (symbol === "AAPL") await appleReport;
+    if (symbol === "MSFT") await microsoftReport;
+    if (symbol === "NVDA") return { ok: false, status: 502, json: async () => ({ error: "missing report" }) };
     return { ok: true, status: 200, json: async () => ({
       symbol, sector: "Technology",
       snapshot: { regularMarketTime: ["AMD", "GOOG"].includes(symbol) ? 1767214800 : null },
@@ -346,8 +355,13 @@ async function checkAlert(expected: boolean) {
   const rows = JSON.stringify(byId("rows").children);
   assert(rows.includes("1.7160"));
   assert.equal(rows.includes("触达 ≥ 1.5"), expected);
+  assert.equal(JSON.stringify(byId("watch-focus").children).includes("触达 ≥ 1.5"), expected);
 }
 const fund = fundAndAdvisor[0];
+Object.assign(fund, { quoteLoading: true });
+await checkAlert(false);
+Object.assign(fund, { quoteLoading: false });
+await checkAlert(true);
 Object.assign(fund, { quoteError: "provider offline" });
 await checkAlert(false);
 Object.assign(fund, { quoteError: null });
@@ -595,6 +609,14 @@ const peerButton = byId("watch-compare").children.find(child =>
   (child as { textContent: string }).textContent === "基本面对比") as { onclick: () => void };
 peerButton.onclick();
 await new Promise(resolve => setTimeout(resolve, 0));
+assert.deepEqual(peerReads, ["AAPL", "MSFT"], "leave browser connections for quote refreshes and short requests");
+releaseMicrosoft();
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.deepEqual(peerReads, ["AAPL", ...extra.slice(0, 5)], "keep reading when one provider is slow");
+releaseApple();
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.deepEqual(Array.from(peerCompanies, c => c.symbol), ["AAPL", ...extra.slice(0, 4)],
+  "preserve the selected order and omit failed reads");
 const peerBasis = (symbol: string, name: string) => peerCompanies.find(c => c.symbol === symbol)!
   .metrics.find(metric => metric.name === name)!.basis;
 assert.notEqual(peerBasis("AAPL", "fcf_yield"), peerBasis("MSFT", "fcf_yield"), "missing quote dates are not a match");

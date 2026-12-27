@@ -9,7 +9,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import { withJsonInput } from "../scripts/json-input.mjs";
 import { failureMessage } from "../scripts/cli-json.mjs";
 import { loadFundamentals } from "./fundamentals.js";
-import { distinctResearchSymbols, hasComparableTrend, isResearchSymbol, MAX_COMPARISON } from "./web/types.js";
+import { distinctResearchSymbols, hasComparableTrend, isResearchSymbol, MAX_COMPARISON, MAX_PARALLEL_RESEARCH } from "./web/types.js";
 
 export const DASHBOARD_BASE = "/stock-analysis";
 export type RunPy = (script: string, args: string[], timeoutMs?: number, signal?: AbortSignal) => Promise<string>;
@@ -26,8 +26,14 @@ const STATIC_FILES = new Map([
 ] as const);
 const MAX_WATCHLIST = 30;
 const MAX_PYTHON = 4;
-const INTERACTIVE = -2;
-const RESEARCH = -1;
+const INTERACTIVE = -1;
+const RESEARCH = 1.5; // After market phases (0) and watched quotes (1), before other background data (2+).
+// The shared Python commands also support other operations, such as SOTP and listing premiums.
+const DCF_FIELDS = new Set([
+  "currency", "units", "reverse", "current_price", "diluted_shares", "base_revenue",
+  "cash", "debt", "minority_interests", "sales_to_capital", "revenue_growth", "operating_margin",
+  "tax_rate", "wacc", "terminal_wacc", "terminal_growth", "terminal_roic",
+]);
 const TICK_MS = 10_000;
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -314,20 +320,26 @@ interface Job {
 /** Small priority queue so a burst of trend/stat work never delays quotes. */
 function createPriorityLimiter(limit: number) {
   let active = 0;
-  let longRunning = 0;
+  let refreshing = 0;
+  let researching = 0;
   let held = 0;
   const waiting: Array<{ priority: number; start: () => void; cancel: () => void }> = [];
   const next = () => {
     if (held > 0) return;
     while (active < limit && waiting.length) {
       waiting.sort((a, b) => a.priority - b.priority);
-      // Research and refresh share the long-running slots. Reserve one for short
-      // requests, and still give refresh the first vacancy after an interactive burst.
-      if (waiting[0].priority !== INTERACTIVE && longRunning >= limit - 1) return;
-      const refresh = longRunning === 0 && active === limit - 1
-        ? waiting.findIndex(job => job.priority > RESEARCH) : -1;
+      // Give refresh the next vacancy after a burst of user requests, including mixed research and short calls.
+      let index = refreshing === 0 && active === limit - 1
+        ? waiting.findIndex(job => job.priority !== INTERACTIVE && job.priority !== RESEARCH) : -1;
+      // Keep room for one short request and one refresh even if all research providers stall.
+      if (index < 0) index = waiting.findIndex(({ priority }) => {
+        if (priority === INTERACTIVE) return true;
+        if (refreshing + researching >= limit - 1) return false;
+        return priority !== RESEARCH || researching < MAX_PARALLEL_RESEARCH;
+      });
+      if (index < 0) return;
       active++;
-      waiting.splice(Math.max(0, refresh), 1)[0].start();
+      waiting.splice(index, 1)[0].start();
     }
   };
   return {
@@ -343,9 +355,11 @@ function createPriorityLimiter(limit: number) {
           priority,
           start: () => {
             signal?.removeEventListener("abort", cancel);
-            if (priority !== INTERACTIVE) longRunning++;
+            if (priority === RESEARCH) researching++;
+            else if (priority !== INTERACTIVE) refreshing++;
             fn().then(resolve, reject).finally(() => {
-              if (priority !== INTERACTIVE) longRunning--;
+              if (priority === RESEARCH) researching--;
+              else if (priority !== INTERACTIVE) refreshing--;
               active--;
               next();
             });
@@ -834,7 +848,13 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         catch { return reply(400, { error: "JSON 请求格式不正确" }); }
         if (!params || typeof params !== "object" || Array.isArray(params)) return reply(400, { error: "无效参数" });
         const command = view === "dcf" || view === "peers" ? view : "desktop";
+        if (view === "dcf" && Object.keys(params).some(key => !DCF_FIELDS.has(key))) {
+          return reply(400, { error: "反向 DCF 仅支持桌面估值表单中的参数" });
+        }
         if (view === "peers") {
+          if (Object.keys(params).some(key => key !== "companies")) {
+            return reply(400, { error: "基本面对比仅支持自选公司列表" });
+          }
           const companies = params.companies;
           if (!Array.isArray(companies) || companies.length < 2 || companies.length > MAX_COMPARISON) {
             return reply(400, { error: "请选择 2 至 6 家公司" });

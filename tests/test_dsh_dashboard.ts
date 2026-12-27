@@ -248,40 +248,65 @@ try {
     }
   }
 
-  // A slow peer comparison cannot occupy the slot needed by short financial requests.
+  // Six stalled peer requests must leave room for both due quotes and short financial requests.
   {
     const file = join(temp, "research-under-load.json");
     const symbols = ["AAPL", "MSFT", "GOOG", "AMD", "AMZN", "NVDA"];
     writeWatchlist(file, symbols);
+    const py = fakePython({ phase: "intraday" });
+    let quoteBatches = 0;
+    let releaseQuote!: () => void;
+    const heldQuote = new Promise<void>(resolve => { releaseQuote = resolve; });
     let started = 0;
     let valuationStarted = false;
     let markBusy!: () => void;
     const busy = new Promise<void>(resolve => { markBusy = resolve; });
     const dashboard = createDashboardHandler({
       webDir, watchlistFile: file,
-      runPy: async (_script, args, _timeout, signal) => {
+      runPy: async (script, args, timeout, signal) => {
         if (args[0] === "valuation_history") {
           valuationStarted = true;
           return '{"metrics":{"pb":{"current":3}}}';
         }
+        if (args[0] === "quotes" && args[1].includes("AAPL")) {
+          quoteBatches++;
+          if (quoteBatches === 2) await heldQuote;
+          return JSON.stringify(symbols.map(symbol => ({ symbol, price: 99 + quoteBatches })));
+        }
+        if (args[0] !== "desktop") return py.runPy(script, args, timeout, signal);
         signal?.throwIfAborted();
-        if (++started === 3) markBusy();
+        if (++started === 2) markBusy();
         return new Promise<string>((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));
       },
     });
+    const snapshot = async () => (await call(dashboard, get("/stock-analysis/api/snapshot"))).json();
+    await dashboard.tick();
+    assert.equal((await snapshot()).watchlist[0].quote.price, 100);
     const requests = symbols.map(symbol => dashboard.api("/api/research", "POST",
       new URLSearchParams({ symbol, view: "quality" }), async () => "{}"));
     try {
       await busy;
+      now += 31_000;
+      const refresh = dashboard.tick();
+      assert.equal(quoteBatches, 2, "a due watchlist quote must reach Python before any research returns");
+      const pending = (await snapshot()).watchlist[0];
+      assert.equal(pending.quote.price, 100);
+      assert.equal(pending.quoteLoading, true);
       const valuation = dashboard.api("/api/fundamentals", "GET", new URLSearchParams("symbol=AAPL&view=valuation"), async () => "");
       assert(valuationStarted, "a short request must reach Python before any provider returns");
       assert.equal((await valuation).status, 200);
-      assert.equal(started, 3);
+      releaseQuote();
+      await refresh;
+      const current = (await snapshot()).watchlist[0];
+      assert.equal(current.quote.price, 101);
+      assert.equal(current.quoteLoading, false);
+      assert.equal(started, 2);
     } finally {
+      releaseQuote();
       dashboard.dispose();
       const results = await Promise.all(requests);
       assert(results.every(r => r.status === 499));
-      assert.equal(started, 3, "queued research must not start after cancellation");
+      assert.equal(started, 2, "queued research must not start after cancellation");
     }
   }
 
@@ -512,6 +537,11 @@ try {
       assert.equal((await peers(symbols)).status, 400);
       assert.equal((await peers([report.symbol, "UNWATCHED"])).status, 400);
       assert.equal((await peers([report.symbol, report.symbol])).status, 400);
+      assert.equal((await research(report.symbol, "dcf", { mode: "sotp" })).status, 400);
+      assert.equal((await research(report.symbol, "peers", {
+        companies: symbols.slice(0, 2).map(symbol => ({ symbol })),
+        listing_premium: { symbol: "X", reference: "Y" },
+      })).status, 400);
       timedOut = true;
       for (const view of ["dcf", "events", "quality"]) {
         assert.equal((await research(report.symbol, view)).status, 504, "Python timeout is not invalid financial input");

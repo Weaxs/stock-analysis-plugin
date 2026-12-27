@@ -1,6 +1,7 @@
 import { el, svgEl } from "./dom.js";
 import { fixed } from "./format.js";
 import { api } from "./io.js";
+import { MAX_PARALLEL_RESEARCH } from "./types.js";
 import type { Notice } from "../fundamentals.js";
 
 type Value = number | null | undefined;
@@ -46,17 +47,32 @@ function quoteTime(report: Report) {
 }
 const colors = ["var(--accent)", "#cb8325", "#139984", "#a660c2", "#e06485", "#557f97"];
 
-function request<T>(symbol: string, view: string, signal: AbortSignal, params: unknown = {}) {
-  return api<T>(
-    "./api/research?" + new URLSearchParams({ symbol, view }),
-    {
-      method: "POST",
-      signal,
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(params),
-    },
-    45_000,
-  );
+// Queue before fetch so slow research cannot occupy every HTTP connection to the dashboard.
+const waiting: (() => void)[] = [];
+let active = 0;
+async function request<T>(symbol: string, view: string, signal: AbortSignal, params: unknown = {}) {
+  const deadline = Date.now() + 45_000;
+  if (active === MAX_PARALLEL_RESEARCH) await new Promise<void>(resume => waiting.push(resume));
+  else active++;
+  try {
+    signal.throwIfAborted();
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error("查询超时，请稍后重试");
+    return await api<T>(
+      "./api/research?" + new URLSearchParams({ symbol, view }),
+      {
+        method: "POST",
+        signal,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(params),
+      },
+      remaining,
+    );
+  } finally {
+    const resume = waiting.shift();
+    if (resume) resume();
+    else active--;
+  }
 }
 
 function table(headers: string[], rows: string[][]) {
@@ -743,7 +759,7 @@ function eventPanel(
   add.type = "submit";
   form.append(info, add);
 
-  let generation = 0;
+  let calculation: AbortController | undefined;
   function renderEntries() {
     rows.replaceChildren();
     for (const [key, entry] of events) {
@@ -758,20 +774,22 @@ function eventPanel(
     }
   }
   async function calculate(retrospective = false) {
-    const id = ++generation;
+    calculation?.abort();
     renderEntries();
     result.replaceChildren();
     if (!retrospective && !events.size) return;
+    calculation = new AbortController();
+    const current = AbortSignal.any([signal, calculation.signal]);
     const inputs = Array.from(events.entries());
     result.append(note("正在对齐股票与基准交易日…"));
     try {
       const out = await request<EventResult>(
         symbol,
         retrospective ? "earnings" : "events",
-        signal,
+        current,
         retrospective ? {} : { events: inputs.map(([, entry]) => entry) },
       );
-      if (id !== generation || signal.aborted || !body.contains(form)) return;
+      if (current.aborted || !body.contains(form)) return;
       if (!out.retrospective) {
         const kept = new Set(out.events.map((event) => event.input_index));
         inputs.forEach(([key], index) => {
@@ -847,7 +865,7 @@ function eventPanel(
         );
       }
     } catch (e) {
-      if (id === generation) result.replaceChildren(warn((e as Error).message));
+      if (!current.aborted) result.replaceChildren(warn((e as Error).message));
     }
   }
   date.onchange = () => {
@@ -949,6 +967,7 @@ function eventPanel(
 export function appendResearch(symbol: string, tabs: HTMLElement, body: HTMLElement, signal: AbortSignal) {
   let pending: Promise<Report> | undefined;
   const events = new Map<string, Record<string, unknown>>();
+  let eventController: AbortController | undefined;
   let selected: Notice | undefined;
   let eventTab: HTMLButtonElement;
   for (const [view, label] of [
@@ -968,7 +987,9 @@ export function appendResearch(symbol: string, tabs: HTMLElement, body: HTMLElem
       if (panel.childElementCount && !selected) return;
       panel.replaceChildren();
       if (view === "events") {
-        eventPanel(panel, symbol, signal, events, selected);
+        eventController?.abort();
+        eventController = new AbortController();
+        eventPanel(panel, symbol, AbortSignal.any([signal, eventController.signal]), events, selected);
         selected = undefined;
         return;
       }

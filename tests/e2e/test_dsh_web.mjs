@@ -143,9 +143,12 @@ try {
   assert.equal(await links.count(), 3);
   // Both notices were published on Friday. The after-close release belongs to Monday.
   const eventRequests = [];
+  let releaseOld;
+  const oldCalculations = new Promise(resolve => { releaseOld = resolve; });
   await page.route("**/api/research?**", async route => {
     const { events } = route.request().postDataJSON();
     eventRequests.push(events);
+    if (events.length === 3 || events.length === 4) await oldCalculations;
     await route.fulfill({ json: {
       retrospective: false, price_basis: "fixture", benchmark: "^GSPC", pead_summary: { by_surprise_bucket: {} },
       events: events.map(({ date, session }, input_index) => ({
@@ -159,6 +162,20 @@ try {
     await chart.getByRole("heading", { name: `披露 2026-03-20 · 生效 ${effective}` }).waitFor();
   }
   assert.deepEqual(eventRequests.at(-1).map(e => e.session || e.date), ["2026-03-20", "2026-03-23"]);
+  // The latest calculation must replace the two blocked calls, retaining all five inputs.
+  try {
+    for (const date of ["2026-03-24", "2026-03-25", "2026-03-26"]) {
+      const sent = page.waitForRequest(r => r.url().includes("view=events") && r.postDataJSON().events.at(-1).date === date,
+        { timeout: 5000 });
+      await chart.getByLabel("披露日期").fill(date);
+      await chart.getByRole("button", { name: "加入事件并计算" }).click();
+      await sent;
+    }
+    await chart.getByRole("heading", { name: /披露 2026-03-26/ }).waitFor({ timeout: 5000 });
+    assert.equal(eventRequests.at(-1).length, 5);
+  } finally {
+    releaseOld();
+  }
   await chart.getByRole("button", { name: "关闭" }).click();
   await frame.locator("#heatmap").click();
   const heatmap = frame.getByRole("dialog", { name: "自选热力图" });

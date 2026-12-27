@@ -94,6 +94,10 @@ try {
   const research = await request("./api/research?symbol=MSFT&view=quality", { method: "POST", body: "{}" });
   assert.equal(research.status, 404);
   assert.match((await research.json()).error, /自选/);
+  const otherModel = await request("./api/research?symbol=AAPL&view=dcf", {
+    method: "POST", body: JSON.stringify({ mode: "sotp" }),
+  });
+  assert.equal(otherModel.status, 400);
   // The built web facet must pass the body through Roam RPC and into the Python CLI.
   const price = ((11.5 + 13.464 / 0.06) / 1.1 + 8 - 12 - 1) / 10;
   const model = await request("./api/research?symbol=AAPL&view=dcf", { method: "POST", body: JSON.stringify({
