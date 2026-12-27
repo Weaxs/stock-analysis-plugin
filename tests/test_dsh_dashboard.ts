@@ -248,13 +248,13 @@ try {
     }
   }
 
-  // Six stalled peer requests must leave room for both due quotes and short financial requests.
+  // A slow market must not hold up the other two markets or short queries, even during research.
   {
     const file = join(temp, "research-under-load.json");
-    const symbols = ["AAPL", "MSFT", "GOOG", "AMD", "AMZN", "NVDA"];
+    const symbols = ["AAPL", "MSFT", "GOOG", "AMD", "00700.HK", "600519"];
     writeWatchlist(file, symbols);
     const py = fakePython({ phase: "intraday" });
-    let quoteBatches = 0;
+    const quoteBatches = new Map<string, number>();
     let releaseQuote!: () => void;
     const heldQuote = new Promise<void>(resolve => { releaseQuote = resolve; });
     let started = 0;
@@ -268,10 +268,12 @@ try {
           valuationStarted = true;
           return '{"metrics":{"pb":{"current":3}}}';
         }
-        if (args[0] === "quotes" && args[1].includes("AAPL")) {
-          quoteBatches++;
-          if (quoteBatches === 2) await heldQuote;
-          return JSON.stringify(symbols.map(symbol => ({ symbol, price: 99 + quoteBatches })));
+        if (args[0] === "quotes") {
+          const batch = args[1].split(",");
+          const count = 1 + (quoteBatches.get(batch[0]) ?? 0);
+          quoteBatches.set(batch[0], count);
+          if (count === 2) await heldQuote;
+          return JSON.stringify(batch.map(symbol => ({ symbol, price: 99 + count })));
         }
         if (args[0] !== "desktop") return py.runPy(script, args, timeout, signal);
         signal?.throwIfAborted();
@@ -288,7 +290,8 @@ try {
       await busy;
       now += 31_000;
       const refresh = dashboard.tick();
-      assert.equal(quoteBatches, 2, "a due watchlist quote must reach Python before any research returns");
+      assert.deepEqual(["AAPL", "00700.HK", "600519"].map(s => quoteBatches.get(s)), [2, 2, 2],
+        "all three regional batches must reach Python before any research or other quote returns");
       const pending = (await snapshot()).watchlist[0];
       assert.equal(pending.quote.price, 100);
       assert.equal(pending.quoteLoading, true);
@@ -506,7 +509,8 @@ try {
   {
     const file = join(temp, "research.json");
     const symbols = ["sh600519", "AAPL", "MSFT", "AMD", "GOOG", "AMZN", "NVDA"];
-    writeWatchlist(file, [...symbols, "BRK.B", "BRK-B", "7203.T", "sh000300", "VOD.L"]);
+    const mismatched = ["sz600519", "sh002594", "bj600519", "sh920001"];
+    writeWatchlist(file, [...symbols, "BRK.B", "BRK-B", "7203.T", "sh000300", "sz399006", "VOD.L", "sz002594", ...mismatched]);
     let timedOut = false;
     const dashboard = createDashboardHandler({
       webDir, watchlistFile: file,
@@ -530,8 +534,10 @@ try {
         assert.equal((await peers([report.symbol, spelling])).status, 200);
       }
       assert.equal((await peers([report.symbol, "BRK-B", "BRK.B"])).status, 400);
-      for (const symbol of ["7203.T", "sh000300", "VOD.L"]) {
+      assert.equal((await research("sz002594", "events")).status, 200);
+      for (const symbol of ["7203.T", "sh000300", "sz399006", "VOD.L", ...mismatched]) {
         assert.equal((await research(symbol, "quality")).status, 400);
+        assert.equal((await peers([report.symbol, symbol])).status, 400);
       }
       assert.equal((await peers(symbols.slice(0,6))).status, 200);
       assert.equal((await peers(symbols)).status, 400);

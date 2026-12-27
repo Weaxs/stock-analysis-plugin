@@ -2,7 +2,7 @@ import type { AnnualRow, Candle, Notice, CalendarEvent, ValuationMetric } from "
 import { el, svgEl } from "./dom.js";
 import { fixed } from "./format.js";
 import { appendResearch } from "./research.js";
-import { isResearchSymbol } from "./types.js";
+import { researchSymbol } from "./types.js";
 import { api } from "./io.js";
 
 interface Details {
@@ -223,7 +223,7 @@ export function showFundamentals(symbol: string) {
     tabs.append(tab);
     body.append(panel);
   }
-  const study = isResearchSymbol(symbol) ? appendResearch(symbol, tabs, body, controller.signal) : undefined;
+  const study = researchSymbol(symbol) ? appendResearch(symbol, tabs, body, controller.signal) : undefined;
   if (study) dialog.classList.add("research-dialog");
   dialog.append(head, tabs, body);
   dialog.onclose = () => { controller.abort(); dialog.remove(); };

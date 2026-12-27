@@ -51,13 +51,10 @@ const colors = ["var(--accent)", "#cb8325", "#139984", "#a660c2", "#e06485", "#5
 const waiting: (() => void)[] = [];
 let active = 0;
 async function request<T>(symbol: string, view: string, signal: AbortSignal, params: unknown = {}) {
-  const deadline = Date.now() + 45_000;
   if (active === MAX_PARALLEL_RESEARCH) await new Promise<void>(resume => waiting.push(resume));
   else active++;
   try {
     signal.throwIfAborted();
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) throw new Error("查询超时，请稍后重试");
     return await api<T>(
       "./api/research?" + new URLSearchParams({ symbol, view }),
       {
@@ -66,7 +63,7 @@ async function request<T>(symbol: string, view: string, signal: AbortSignal, par
         headers: { "content-type": "application/json" },
         body: JSON.stringify(params),
       },
-      remaining,
+      45_000,
     );
   } finally {
     const resume = waiting.shift();

@@ -9,7 +9,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import { withJsonInput } from "../scripts/json-input.mjs";
 import { failureMessage } from "../scripts/cli-json.mjs";
 import { loadFundamentals } from "./fundamentals.js";
-import { distinctResearchSymbols, hasComparableTrend, isResearchSymbol, MAX_COMPARISON, MAX_PARALLEL_RESEARCH } from "./web/types.js";
+import { defaultCnSymbol, distinctResearchSymbols, hasComparableTrend, MAX_COMPARISON, MAX_PARALLEL_RESEARCH, researchSymbol } from "./web/types.js";
 
 export const DASHBOARD_BASE = "/stock-analysis";
 export type RunPy = (script: string, args: string[], timeoutMs?: number, signal?: AbortSignal) => Promise<string>;
@@ -25,9 +25,8 @@ const STATIC_FILES = new Map([
   ["/style.css", ["style.css", "text/css; charset=utf-8"]],
 ] as const);
 const MAX_WATCHLIST = 30;
-const MAX_PYTHON = 4;
+const MAX_MARKET_JOBS = 4;
 const INTERACTIVE = -1;
-const RESEARCH = 1.5; // After market phases (0) and watched quotes (1), before other background data (2+).
 // The shared Python commands also support other operations, such as SOTP and listing premiums.
 const DCF_FIELDS = new Set([
   "currency", "units", "reverse", "current_price", "diluted_shares", "base_revenue",
@@ -278,8 +277,7 @@ export function dashboardQuoteSymbol(symbol: string): string {
   if (/^\d{1,5}\.HK$/.test(symbol)) return symbol.slice(0, -3).padStart(5, "0") + ".HK";
   // A bare 399xxx uses stock history, while sz399xxx explicitly requests index history.
   if (!/^\d{6}$/.test(symbol) || INDEX_399.test(symbol)) return symbol;
-  if (/^(?:43|81|82|83|87|88|92)/.test(symbol)) return `bj${symbol}`;
-  return `${/^[569]/.test(symbol) ? "sh" : "sz"}${symbol}`;
+  return defaultCnSymbol(symbol);
 }
 
 export function symbolRegion(symbol: string): Region | "advisor" {
@@ -320,26 +318,20 @@ interface Job {
 /** Small priority queue so a burst of trend/stat work never delays quotes. */
 function createPriorityLimiter(limit: number) {
   let active = 0;
-  let refreshing = 0;
-  let researching = 0;
+  let background = 0;
   let held = 0;
   const waiting: Array<{ priority: number; start: () => void; cancel: () => void }> = [];
   const next = () => {
     if (held > 0) return;
     while (active < limit && waiting.length) {
       waiting.sort((a, b) => a.priority - b.priority);
-      // Give refresh the next vacancy after a burst of user requests, including mixed research and short calls.
-      let index = refreshing === 0 && active === limit - 1
-        ? waiting.findIndex(job => job.priority !== INTERACTIVE && job.priority !== RESEARCH) : -1;
-      // Keep room for one short request and one refresh even if all research providers stall.
-      if (index < 0) index = waiting.findIndex(({ priority }) => {
-        if (priority === INTERACTIVE) return true;
-        if (refreshing + researching >= limit - 1) return false;
-        return priority !== RESEARCH || researching < MAX_PARALLEL_RESEARCH;
-      });
-      if (index < 0) return;
+      // Background refreshes leave one slot free for a new user request. When all
+      // workers are serving users, the first vacancy goes to any waiting refresh.
+      if (waiting[0].priority !== INTERACTIVE && background >= limit - 1) return;
+      const refresh = background === 0 && active === limit - 1
+        ? waiting.findIndex(job => job.priority !== INTERACTIVE) : -1;
       active++;
-      waiting.splice(index, 1)[0].start();
+      waiting.splice(Math.max(0, refresh), 1)[0].start();
     }
   };
   return {
@@ -355,11 +347,9 @@ function createPriorityLimiter(limit: number) {
           priority,
           start: () => {
             signal?.removeEventListener("abort", cancel);
-            if (priority === RESEARCH) researching++;
-            else if (priority !== INTERACTIVE) refreshing++;
+            if (priority !== INTERACTIVE) background++;
             fn().then(resolve, reject).finally(() => {
-              if (priority === RESEARCH) researching--;
-              else if (priority !== INTERACTIVE) refreshing--;
+              if (priority !== INTERACTIVE) background--;
               active--;
               next();
             });
@@ -451,7 +441,9 @@ type DashboardHandler = ((req: IncomingMessage, res: ServerResponse) => Promise<
 
 export function createDashboardHandler(options: DashboardOptions): DashboardHandler {
   const { runPy, watchlistFile, webDir, plugin } = options;
-  const limiter = createPriorityLimiter(MAX_PYTHON);
+  // Slow reports must not take any of the three regional refresh slots or the short-query slot.
+  const limiter = createPriorityLimiter(MAX_MARKET_JOBS);
+  const research = createPriorityLimiter(MAX_PARALLEL_RESEARCH);
   const slots = new Map<string, Slot>();
   const inflight = new Set<Promise<void>>();
   let viewedRegion: Region = "cn";
@@ -791,7 +783,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
       // Breadth exists for A/HK/US and sectors for A only; other regions stay honest blanks.
       stats: Object.fromEntries(Object.keys(STATS_MARKETS).map(item => [item, slotView(`stats:${item}`)])),
       sectors: slotView("sectors"),
-      pending: limiter.queued,
+      pending: limiter.queued + research.queued,
       plugin: plugin ? {
         name: plugin.name,
         version: plugin.version,
@@ -832,9 +824,10 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         if (method !== "POST") return reply(405, { error: "Method not allowed" });
         const symbol = normalizeSymbol(query.get("symbol"));
         if (!cachedWatchlist().includes(symbol)) return reply(404, { error: "请先加入自选" });
-        const supported = (s: string) => isResearchSymbol(s) && watchRegion(s) !== "fund";
-        if (!supported(symbol)) {
-          return reply(400, { error: "仅支持 A 股、港股和美股个股" });
+        const providerSymbol = (s: string) => watchRegion(s) === "fund" ? null : researchSymbol(s);
+        const code = providerSymbol(symbol);
+        if (!code) {
+          return reply(400, { error: "仅支持 A 股、港股和美股个股，请核对代码和交易所前缀" });
         }
         const view = query.get("view") || "";
         if (!["quality", "valuation", "expectations", "events", "earnings", "dcf", "peers"].includes(view)) {
@@ -861,15 +854,15 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
           }
           const symbols = companies.map(item => item?.symbol);
           const watched = new Set(cachedWatchlist());
-          if (!symbols.includes(symbol) || symbols.some(s => !watched.has(s) || !supported(s)) ||
+          if (!symbols.includes(symbol) || symbols.some(s => !watched.has(s) || !providerSymbol(s)) ||
               !distinctResearchSymbols(symbols)) {
             return reply(400, { error: "请选择不同的自选股票" });
           }
         }
         const payload = command === "desktop"
-          ? { view, symbol: symbol.replace(/^(sh|sz|bj)(?=\d{6}$)/, ""), cutoff: params.cutoff, events: params.events }
+          ? { view, symbol: code, cutoff: params.cutoff, events: params.events }
           : params;
-        const raw = await limiter.run(RESEARCH, () => withJsonInput(payload, (path: string) =>
+        const raw = await research.run(INTERACTIVE, () => withJsonInput(payload, (path: string) =>
           runPy("stateless_analysis.py", [command, "--input", path], 41_000, signal)), signal);
         signal.throwIfAborted();
         const result = parseJson(raw);
@@ -903,7 +896,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         for (const entry of slots.values()) if (!entry.running) entry.force = true;
         kick();
         void checkLatest(true);
-        return reply(202, { ok: true, pending: limiter.queued });
+        return reply(202, { ok: true, pending: limiter.queued + research.queued });
       }
       if (rest === "/api/watchlist") {
         if (method === "GET") return reply(200, { symbols: cachedWatchlist() });
@@ -1040,6 +1033,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
     if (timer) clearInterval(timer);
     timer = undefined;
     limiter.clear();
+    research.clear();
     abort.abort();
   };
   return handler;

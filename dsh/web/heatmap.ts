@@ -1,7 +1,7 @@
 import { el } from "./dom.js";
 import { dir, fmtPct, num } from "./format.js";
 import { api } from "./io.js";
-import { hasCurrentQuote, type WatchItem, type WatchRegion } from "./types.js";
+import { fundamentalSymbol, hasCurrentQuote, type WatchItem, type WatchRegion } from "./types.js";
 
 interface Sector { name: string; kind: string; source: string }
 
@@ -57,7 +57,7 @@ export function showHeatmap(items: WatchItem[], regions: Record<WatchRegion, str
   async function worker() {
     while (pending.length && !controller.signal.aborted) {
       const { symbol, region } = pending.shift()!;
-      const skip = region === "fund" || region === "advisor" || /^(sh000|sz399)\d{3}$/.test(symbol);
+      const skip = region === "fund" || region === "advisor" || !fundamentalSymbol(symbol);
       const sector = skip ? null : await api<Sector>("./api/fundamentals?symbol=" + encodeURIComponent(symbol) + "&view=sector",
         { signal: controller.signal }).catch(() => null);
       if (controller.signal.aborted) return;

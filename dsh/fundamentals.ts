@@ -1,5 +1,6 @@
 import { callTool } from "../scripts/tool-calls.mjs";
 import type { RunPy } from "./dashboard.js";
+import { fundamentalSymbol } from "./web/types.js";
 
 interface Disclosure {
   actual_date?: string;
@@ -74,10 +75,10 @@ function reportDates() {
 }
 
 export async function loadFundamentals(code: string, view: string | null, run: RunPy) {
-  if (/^(?:sh000\d{3}|sz399\d{3}|TIAA\d{6})$/.test(code)) {
+  const symbol = fundamentalSymbol(code);
+  if (!symbol) {
     return { status: 400, value: { error: "该标的不支持个股财务分析" } };
   }
-  const symbol = code.replace(/^(sh|sz|bj)(?=\d{6}$)/, "");
   const warnings: string[] = [];
   async function read(tool: string, params: Record<string, unknown>, label: string): Promise<ProviderData | null> {
     try {

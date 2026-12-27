@@ -6,7 +6,7 @@ import { createDashboardHandler, writeWatchlist } from "../dsh/dashboard.js";
 
 const home = mkdtempSync(join(tmpdir(), "dashboard-fundamentals-"));
 const watchlistFile = join(home, "watchlist.json");
-writeWatchlist(watchlistFile, ["AAPL", "sh600519", "sh000001", "005930.KS"]);
+writeWatchlist(watchlistFile, ["AAPL", "sh600519", "sz600519", "sh000001", "005930.KS"]);
 let klineOverride: string | undefined;
 let mixedCurrencies = false;
 const handler = createDashboardHandler({
@@ -74,6 +74,9 @@ const handler = createDashboardHandler({
 const request = (symbol: string, view: string, method = "GET") => handler.api("/api/fundamentals", method, new URLSearchParams({ symbol, view }), async () => "");
 try {
   assert.deepEqual((await request("sh600519","sector")).value, {name:"食品饮料", kind:"行业", source:"eastmoney"});
+  assert.equal((await request("sz600519","sector")).status, 400, "a nondefault prefix must not resolve to another listing");
+  assert.equal((await request("sz600519","notices")).status, 400);
+  assert.equal((await request("005930.KS","sector")).status, 200);
   assert.deepEqual((await request("AAPL","sector")).value, {name:"Technology", kind:"行业", source:"yfinance"});
   assert.equal((await request("MSFT","sector")).status,404);
   const chart = await request("AAPL","notices");

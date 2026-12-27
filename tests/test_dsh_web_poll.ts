@@ -126,11 +126,9 @@ let snapshotFailed = false;
 let refreshFailed = false;
 let peerCompanies: { symbol: string; metrics: { name: string; basis: string }[] }[] = [];
 const peerReads: string[] = [];
-let releaseApple!: () => void;
-let releaseMicrosoft!: () => void;
-const appleReport = new Promise<void>(resolve => { releaseApple = resolve; });
-const microsoftReport = new Promise<void>(resolve => { releaseMicrosoft = resolve; });
-async function fetch(path: string, options: { method?: string; body?: string } = {}) {
+const heldReports = new Map<string, () => void>();
+const abortedReports: string[] = [];
+async function fetch(path: string, options: { method?: string; body?: string; signal?: AbortSignal } = {}) {
   if (path.startsWith("./api/research?")) {
     const query = new URL(path, "http://dashboard.local").searchParams;
     const symbol = query.get("symbol")!;
@@ -139,8 +137,21 @@ async function fetch(path: string, options: { method?: string; body?: string } =
       return { ok: true, status: 200, json: async () => ({ metrics: {} }) };
     }
     peerReads.push(symbol);
-    if (symbol === "AAPL") await appleReport;
-    if (symbol === "MSFT") await microsoftReport;
+    if (["AAPL", "MSFT", "AMD", "GOOG"].includes(symbol)) {
+      const signal = options.signal!;
+      await new Promise<void>((resolve, reject) => {
+        const abort = () => {
+          abortedReports.push(symbol);
+          reject(signal.reason);
+        };
+        signal.throwIfAborted();
+        signal.addEventListener("abort", abort, { once: true });
+        heldReports.set(symbol, () => {
+          signal.removeEventListener("abort", abort);
+          resolve();
+        });
+      }).finally(() => heldReports.delete(symbol));
+    }
     if (symbol === "NVDA") return { ok: false, status: 502, json: async () => ({ error: "missing report" }) };
     return { ok: true, status: 200, json: async () => ({
       symbol, sector: "Technology",
@@ -610,11 +621,28 @@ const peerButton = byId("watch-compare").children.find(child =>
 peerButton.onclick();
 await new Promise(resolve => setTimeout(resolve, 0));
 assert.deepEqual(peerReads, ["AAPL", "MSFT"], "leave browser connections for quote refreshes and short requests");
-releaseMicrosoft();
+(document.body.children.at(-1) as { onclose: () => void }).onclose();
 await new Promise(resolve => setTimeout(resolve, 0));
-assert.deepEqual(peerReads, ["AAPL", ...extra.slice(0, 5)], "keep reading when one provider is slow");
-releaseApple();
+assert.deepEqual(abortedReports, ["AAPL", "MSFT"]);
+assert.equal(heldReports.size, 0);
+assert.deepEqual(peerReads, ["AAPL", "MSFT"], "closing cancels pending symbols before fetch");
+peerReads.length = 0;
+fakeNow = Date.now();
+peerButton.onclick();
 await new Promise(resolve => setTimeout(resolve, 0));
+assert.deepEqual(peerReads, ["AAPL", "MSFT"], "closing releases both research slots");
+fakeNow += 30_000;
+heldReports.get("MSFT")!();
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.deepEqual(peerReads, ["AAPL", "MSFT", "AMD"], "keep reading when one provider is slow");
+heldReports.get("AAPL")!();
+await new Promise(resolve => setTimeout(resolve, 0));
+fakeNow += 30_000;
+heldReports.get("AMD")!();
+heldReports.get("GOOG")!();
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.deepEqual(peerReads, ["AAPL", ...extra.slice(0, 5)], "each request gets its own timeout after queueing");
+fakeNow = undefined;
 assert.deepEqual(Array.from(peerCompanies, c => c.symbol), ["AAPL", ...extra.slice(0, 4)],
   "preserve the selected order and omit failed reads");
 const peerBasis = (symbol: string, name: string) => peerCompanies.find(c => c.symbol === symbol)!
