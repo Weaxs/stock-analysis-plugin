@@ -504,6 +504,17 @@ def test_us_weekly_valuation_keeps_actual_last_session_and_filed_share_basis(mon
     assert [r["pe"] for r in result["series"]] == [20, 24, 20]
     assert result["eps_contribution"] == pytest.approx(0.6)
     assert result["multiple_contribution"] == pytest.approx(0)
+    assert result["sampling"] == "weekly" and result["share_basis"] == "cover_shares_outstanding"
+    facts["share_basis"] = "weighted_diluted_shares"
+    assert research.valuation("AAPL")["share_basis"] == "weighted_diluted_shares"
+
+    # The SEC share count may combine classes with different per-share rights.
+    for symbol in ("BRK.B", "BRK-B", "EXM"):
+        facts["shares"][0]["combined_classes"] = symbol == "EXM"
+        result = research.valuation(symbol)
+        assert result["combined_classes"] and result["price_return"] == pytest.approx(0.6)
+        assert result["eps_contribution"] is None and result["multiple_contribution"] is None
+        assert all(row["pe"] is None and row["eps"] is None for row in result["series"])
 
 
 def test_us_valuation_reports_missing_sec_identity_before_fetching_prices(monkeypatch):
@@ -514,3 +525,82 @@ def test_us_valuation_reports_missing_sec_identity_before_fetching_prices(monkey
     monkeypatch.setattr(sec_edgar, "valuation_facts", lambda symbol: sec_edgar.identity())
     monkeypatch.setattr(research, "history", lambda *_: pytest.fail("SEC unavailable, should skip price fetch"))
     assert research.valuation("AAPL")["reason"] == "missing_sec_identity"
+
+
+def test_split_during_open_session_and_last_completed_weekly_close(monkeypatch):
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    import _desktop_research as research
+    import sec_edgar
+    import stock_data as data
+    import trading_calendar
+    import value_data
+    import yfinance
+
+    now = datetime(2025, 3, 12, 12)
+    monkeypatch.setattr(trading_calendar, "market_now", lambda *_: now)
+    monkeypatch.setattr(value_data, "market_now", lambda *_: now)
+    closes = pd.DataFrame(
+        {"Close": [100, 100, 100, 101], "Stock Splits": [0, 0, 0, 2]},
+        index=pd.to_datetime(["2025-03-05", "2025-03-07", "2025-03-11", "2025-03-12"]),
+    )
+    ticker = SimpleNamespace(
+        history=lambda **kwargs: closes,
+        history_metadata={"currency": "USD"},
+        splits=pd.Series([2], index=closes.index[-1:]),
+    )
+    monkeypatch.setattr(yfinance, "Ticker", lambda *_: ticker)
+    facts = dict(
+        shares=[dict(end="2025-01-31", filed="2025-02-04", val=100)],
+        ttm_net_income=[dict(end="2024-12-31", filed="2025-02-04", val=1000)],
+        equity=[],
+        share_basis="cover_shares_outstanding",
+    )
+    monkeypatch.setattr(sec_edgar, "valuation_facts", lambda *_: facts)
+    estimate = dict(metric="eps", period="0y", currency="USD", basis="gaap", mean=5, trend={"7daysAgo": 10})
+    monkeypatch.setattr(
+        data, "_analyst_consensus", lambda *a, **kw: dict(estimates=[estimate], fetched_at="2025-03-12T16:00:00+00:00")
+    )
+    assert research.valuation("AAPL")["series"][-1]["date"] == "2025-03-11"
+    result = research.expectations("AAPL")
+    change = result["changes"][0]
+    assert change["current_date"] == "2025-03-11" and change["price_return"] == 0
+    assert change["eps_contribution"] is None and change["multiple_contribution"] is None
+    assert any("拆并股" in warning for warning in result["warnings"])
+
+
+def test_same_day_disclosures_can_affect_different_sessions():
+    prices = [dict(date=day, close=v) for day, v in (("2025-01-02", 10), ("2025-01-03", 11), ("2025-01-06", 9))]
+    inputs = [dict(date="2025-01-03", session="2025-01-06"), dict(date="2025-01-03", session="2025-01-03")]
+    events = run(dict(view="events", symbol="AAPL", stock=prices, benchmark=prices, events=inputs))["events"]
+    assert [e["effective_date"] for e in events] == ["2025-01-03", "2025-01-06"]
+    assert [e["input_index"] for e in events] == [1, 0]
+
+
+def test_yahoo_research_uses_dash_for_us_share_classes():
+    assert stock_data._yf_financial_symbol("BRK.B") == "BRK-B"
+    assert stock_data._yf_financial_symbol("BRK.A") == "BRK-A"
+    assert stock_data._yf_financial_symbol("BRK-A") == "BRK-A"
+    assert stock_data._yf_financial_symbol("00700.HK") == "0700.HK"
+    assert stock_data._yf_financial_symbol("000001") == "000001.SZ"
+
+
+def test_class_share_snapshot_does_not_compare_wrong_book_value(monkeypatch):
+    import _desktop_research as research
+    import stock_data as provider
+
+    snapshot = dict(currency="USD", priceToBook=0.001096, trailingPE=16.45)
+    report = dict(
+        periods=[dict(period_end="2025-12-31", currency="USD", net_income=100)],
+        warnings=[],
+        sector="Financial Services",
+        source="yfinance",
+        snapshot=snapshot,
+    )
+    monkeypatch.setattr(provider, "cached", lambda *args: report)
+    for symbol in ("BRK-B", "BRK.B"):
+        result = research.statements(symbol)
+        assert result["snapshot"]["priceToBook"] is None
+        assert result["class_share"] and result["snapshot"]["trailingPE"] == 16.45
+    assert research.statements("JPM")["snapshot"]["priceToBook"] == 0.001096

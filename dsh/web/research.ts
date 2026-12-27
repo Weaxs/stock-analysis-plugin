@@ -7,6 +7,7 @@ type Value = number | null | undefined;
 type Row = Record<string, Value | string> & { period_end: string; currency: string; revenue_basis?: string };
 interface Report {
   symbol: string;
+  class_share?: boolean;
   sector?: string;
   warning?: string;
   periods: Row[];
@@ -300,6 +301,8 @@ export async function showPeers(symbols: string[]) {
       ],
     ),
   );
+  if (reports.some((r) => r.class_share))
+    body.append(note("分类股份的每股净资产可能对应其他类别，PB 留空。"));
   const companies = reports.map((r, i) => ({
     symbol: r.symbol,
     period: latest[i].period_end,
@@ -396,7 +399,8 @@ function dcf(body: HTMLElement, report: Report, signal: AbortSignal) {
   const cash = field(form, "现金（百万）", amount("cash"));
   const debt = field(form, "债务（百万）", amount("total_debt"));
   const minority = field(form, "少数权益（百万）", amount("minority_interest"));
-  const shares = field(form, "稀释股数（百万股）", amount("diluted_shares"));
+  const shares = field(form, "稀释股数（百万股）", report.class_share ? null : amount("diluted_shares"));
+  if (report.class_share) form.append(warn("请将各类别股份按每股权益折算成当前类别，再填写稀释总股数。"));
   const price = field(
     form,
     "每股价格（" + currency + "）",
@@ -551,6 +555,9 @@ interface Expectations {
 interface Valuation extends Bridge {
   source: string;
   price_through: string;
+  sampling?: string;
+  share_basis?: string;
+  combined_classes?: boolean;
   series: { date: string; close: number; pe: Value; eps: Value }[];
 }
 function estimateNotes(parent: HTMLElement, data: Expectations) {
@@ -581,6 +588,17 @@ function attribution(body: HTMLElement, symbol: string, signal: AbortSignal) {
       );
       if (v.price_through > dates.at(-1)!)
         actual.append(note("价格更新至 " + v.price_through + "，估值仅对齐至 " + dates.at(-1)));
+      if (v.sampling === "weekly") {
+        const basis = v.share_basis === "weighted_diluted_shares" ? "加权平均稀释股数" : "封面披露的在外股数";
+        actual.append(note("按每周最后一个已收盘交易日取样，股本取 SEC 申报文件的" + basis + "。"));
+      }
+      if (v.combined_classes) {
+        actual.append(
+          warn("无法确认不同类别股份的折算比例，仅列股价变化，不推算 PE、隐含 EPS 或贡献。"),
+          chart(dates, [["收盘价", v.series.map((r) => r.close)]]),
+        );
+        return;
+      }
       if (v.eps_contribution == null) actual.append(warn("起点或终点缺少正 PE，保留实际区间，不拆分贡献。"));
       else
         for (const [label, value] of [
@@ -656,6 +674,7 @@ interface EventResult {
   benchmark: string;
   events: {
     event_date: string;
+    input_index?: number;
     label?: string;
     effective_date: string | null;
     overlaps_other_event: boolean;
@@ -684,6 +703,7 @@ function eventPanel(
   const date = field(form, "披露日期", notice?.date, "date");
   const session = field(form, "生效交易日（可选）", notice?.sessionDate, "date");
   session.required = false;
+  const inputKey = () => date.value + "/" + session.value;
   const lookup = el("button", "", "查询公告前预期");
   lookup.type = "button";
   form.append(lookup);
@@ -716,7 +736,8 @@ function eventPanel(
   function renderEntries() {
     rows.replaceChildren();
     for (const [key, entry] of events) {
-      const remove = el("button", "", String(entry.date) + " ×");
+      const suffix = entry.session && entry.session !== entry.date ? " → " + entry.session : "";
+      const remove = el("button", "", String(entry.date) + suffix + " ×");
       remove.title = "移除此事件";
       remove.onclick = () => {
         events.delete(key);
@@ -730,18 +751,21 @@ function eventPanel(
     renderEntries();
     result.replaceChildren();
     if (!retrospective && !events.size) return;
+    const inputs = Array.from(events.entries());
     result.append(note("正在对齐股票与基准交易日…"));
     try {
       const out = await request<EventResult>(
         symbol,
         retrospective ? "earnings" : "events",
         signal,
-        retrospective ? {} : { events: Array.from(events.values()) },
+        retrospective ? {} : { events: inputs.map(([, entry]) => entry) },
       );
       if (id !== generation || signal.aborted || !body.contains(form)) return;
       if (!out.retrospective) {
-        const kept = new Set(out.events.map((event) => event.event_date));
-        for (const key of events.keys()) if (!kept.has(key)) events.delete(key);
+        const kept = new Set(out.events.map((event) => event.input_index));
+        inputs.forEach(([key], index) => {
+          if (!kept.has(index)) events.delete(key);
+        });
         renderEntries();
       }
       result.replaceChildren(
@@ -771,7 +795,7 @@ function eventPanel(
           ),
         );
       for (const e of out.events) {
-        const record = out.retrospective ? undefined : events.get(e.event_date);
+        const record = e.input_index == null ? undefined : inputs[e.input_index][1];
         result.append(
           el(
             "h3",
@@ -885,8 +909,8 @@ function eventPanel(
         actual: actual.valueAsNumber,
       });
     }
-    events.delete(date.value);
-    events.set(date.value, entry);
+    events.delete(inputKey());
+    events.set(inputKey(), entry);
     void calculate();
   };
   const past = el("button", "research-primary", "回看历次财报与超额收益");
@@ -902,7 +926,7 @@ function eventPanel(
   );
   if (notice) {
     body.prepend(el("strong", "", notice.title));
-    if (events.has(notice.date)) void calculate();
+    if (events.has(inputKey())) void calculate();
     else if (!notice.time || notice.sessionDate) form.requestSubmit();
     else {
       session.required = true;

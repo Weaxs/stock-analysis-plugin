@@ -4,8 +4,13 @@ export const MAX_COMPARISON = 6;
 
 export function isResearchSymbol(symbol: string): boolean {
   if (/^(?:(?:sh000|sz399)\d{3}|TIAA\d{6})$/.test(symbol)) return false;
-  return /^(?:(?:sh|sz|bj)?\d{6}|\d{1,5}\.HK|[A-Z][A-Z0-9-]*)$/.test(symbol);
+  return /^(?:(?:sh|sz|bj)?\d{6}|\d{1,5}\.HK|[A-Z][A-Z0-9-]*(?:\.[ABC])?)$/.test(symbol);
 }
+
+export function distinctResearchSymbols(symbols: string[]): boolean {
+  return new Set(symbols.map(symbol => symbol.replace(/\.([ABC])$/, "-$1"))).size === symbols.length;
+}
+
 export type Numeric = number | string | null | undefined;
 export type Direction = "up" | "down" | "flat";
 export type SortKey = "order" | "price" | "change_pct" | "change" | "turnover" | "trend";

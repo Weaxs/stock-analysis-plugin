@@ -7,8 +7,9 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Context } from "@deepseek-ai/cordis";
 
 import { withJsonInput } from "../scripts/json-input.mjs";
+import { failureMessage } from "../scripts/cli-json.mjs";
 import { loadFundamentals } from "./fundamentals.js";
-import { hasComparableTrend, isResearchSymbol, MAX_COMPARISON } from "./web/types.js";
+import { distinctResearchSymbols, hasComparableTrend, isResearchSymbol, MAX_COMPARISON } from "./web/types.js";
 
 export const DASHBOARD_BASE = "/stock-analysis";
 export type RunPy = (script: string, args: string[], timeoutMs?: number, signal?: AbortSignal) => Promise<string>;
@@ -839,8 +840,8 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
           }
           const symbols = companies.map(item => item?.symbol);
           const watched = new Set(cachedWatchlist());
-          if (!symbols.includes(symbol) || new Set(symbols).size !== symbols.length ||
-              symbols.some(s => !watched.has(s) || !supported(s))) {
+          if (!symbols.includes(symbol) || symbols.some(s => !watched.has(s) || !supported(s)) ||
+              !distinctResearchSymbols(symbols)) {
             return reply(400, { error: "请选择不同的自选股票" });
           }
         }
@@ -852,11 +853,16 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         signal.throwIfAborted();
         const result = parseJson(raw);
         if (!result || typeof result !== "object" || "error" in result) {
+          if (result && typeof result === "object" && "error" in result && result.error === failureMessage({ killed: true })) {
+            return reply(504, { error: "查询超时，请稍后重试" });
+          }
           if (view === "valuation" && result && typeof result === "object" && "reason" in result && result.reason === "missing_sec_identity") {
             return reply(502, { error: "美股历史估值需要配置 SEC_USER_AGENT" });
           }
-          return command === "desktop" ? reply(502, {error: view === "events" ? "请检查事件日期、预期口径和行情覆盖" : "数据源暂不可用或缺少可比数据"})
-            : reply(422, {error:"请检查参数、折现率和终值假设"});
+          if (command === "desktop") {
+            return reply(502, { error: view === "events" ? "请检查事件日期、预期口径和行情覆盖" : "数据源暂不可用或缺少可比数据" });
+          }
+          return reply(422, { error: view === "peers" ? "请检查同行样本和财务指标" : "请检查参数、折现率和终值假设" });
         }
         // Providers use bare A-share codes. Subsequent DCF and peer actions use the saved spelling.
         return reply(200, view === "quality" ? { ...result, symbol } : result);

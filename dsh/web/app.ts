@@ -1,6 +1,6 @@
 // Dashboard page logic; esbuild compiles it to dist/web/app.js as an IIFE loaded by index.html.
 import { showPeers } from "./research.js";
-import { isResearchSymbol, MAX_COMPARISON } from "./types.js";
+import { distinctResearchSymbols, isResearchSymbol, MAX_COMPARISON } from "./types.js";
 import { comparisonPanel } from "./comparison.js";
 import { $, el, icon, skeleton } from "./dom.js";
 import { showHeatmap } from "./heatmap.js";
@@ -558,9 +558,11 @@ function renderCompareBar() {
     copyBtn,
     clearBtn,
   );
-  if (picked.length <= MAX_COMPARISON && picked.every(i => i.region !== "fund" && isResearchSymbol(i.symbol))) {
+  const symbols = picked.map(i => i.symbol);
+  if (picked.length <= MAX_COMPARISON && picked.every(i => i.region !== "fund" && isResearchSymbol(i.symbol))
+      && distinctResearchSymbols(symbols)) {
     const peers = el("button", "detail-btn", "基本面对比");
-    peers.onclick = () => void showPeers(picked.map(i => i.symbol));
+    peers.onclick = () => void showPeers(symbols);
     bar.append(peers);
   }
   if (!state.fromCache && !state.error) bar.append(comparisonPanel(picked));

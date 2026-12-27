@@ -137,6 +137,7 @@ def china_income(symbol, periods):
 
 
 def statements(symbol):
+    from _stock_codes import _US_CLASS_SHARE_RE
     from stock_data import DAY, _yf_dcf_inputs, cached
 
     # Cache a single dated snapshot. A partial info read must not poison subsequent attempts.
@@ -156,6 +157,10 @@ def statements(symbol):
             warnings.append("A 股归母、扣非数据暂不可用")
     rows = quality(periods, financial=raw["sector"] == "Financial Services")
     snap = raw["snapshot"]
+    class_share = bool(_US_CLASS_SHARE_RE.fullmatch(symbol))
+    if class_share:
+        # Yahoo may divide the class B price by class A book value per share.
+        snap = dict(snap, priceToBook=None)
     last = rows[-1]
     if snap.get("currency") == last["currency"]:
         last["fcf_yield"] = ratio(last["fcf"], snap.get("marketCap"), 100)
@@ -165,6 +170,7 @@ def statements(symbol):
         periods=rows,
         source=raw["source"],
         sector=raw["sector"],
+        class_share=class_share,
         snapshot=snap,
     )
 
@@ -195,30 +201,21 @@ def history(symbol, metadata=None):
 
     import yfinance as yf
     from stock_data import _yf_financial_symbol, detect_market
-    from trading_calendar import _PHASE_CALENDAR, _exchange_day_sessions, market_now
+    from value_data import completed_closes
 
     ticker = yf.Ticker(_yf_financial_symbol(symbol))
     # Close excludes dividends, consistent with the price indices used for event windows.
     table = ticker.history(period="2y", auto_adjust=False)
-    prices = {str(day.date()): float(x) for day, x in table["Close"].dropna().items() if x > 0 and math.isfinite(x)}
     market = "HK" if symbol == "^HSI" else detect_market(symbol)
     market = "CN" if market == "A" else market
-    now = market_now(market)
-    today = now.date().isoformat()
-    if today in prices:
-        try:
-            sessions = _exchange_day_sessions(_PHASE_CALENDAR[market], now.date())
-        except (ValueError, OSError):
-            sessions = []
-        if not sessions or now.strftime("%H:%M") < sessions[-1][1]:
-            del prices[today]
+    closes = completed_closes(table["Close"], market)
     if metadata is not None:
         metadata["splits"] = [str(d.date()) for d, v in table.get("Stock Splits", {}).items() if v > 0 and v != 1]
         try:
             metadata["currency"] = ticker.history_metadata.get("currency")
         except Exception:
             metadata["currency"] = None
-    return {day: close for day, close in prices.items() if day <= today}
+    return {str(day.date()): float(x) for day, x in closes.items() if x > 0 and math.isfinite(x)}
 
 
 def bridge(series):
@@ -248,7 +245,9 @@ def valuation(symbol):
     except MissingSecIdentity:
         return {"error": "美股历史估值需要配置 SEC_USER_AGENT", "reason": "missing_sec_identity"}
     prices = history(symbol)
-    multiples = {r["date"]: r.get("pe_ttm") for r in raw["history"]}
+    # A single class price cannot value an aggregate share count without conversion ratios.
+    combined = raw.get("combined_classes", False)
+    multiples = {r["date"]: None if combined else r.get("pe_ttm") for r in raw["history"]}
     series = [
         dict(date=d, close=prices[d], pe=multiples[d], eps=ratio(prices[d], multiples[d]))
         for d in sorted(prices.keys() & multiples.keys())
@@ -257,6 +256,8 @@ def valuation(symbol):
         return {"error": "股价和市盈率没有足够共同日期"}
     first, last = series[0], series[-1]
     out = dict(series=series, source=raw["source"], price_through=max(prices))
+    if raw.get("share_basis"):
+        out.update(sampling=raw["sampling"], share_basis=raw["share_basis"], combined_classes=combined)
     if first["eps"] is None or last["eps"] is None:
         # Keep the actual observation window, including the transition into a loss.
         out.update(price_return=last["close"] / first["close"] - 1, eps_contribution=None, multiple_contribution=None)
@@ -331,7 +332,7 @@ def expectations(symbol, cutoff=None):
                 change["price_return"] = prices[end] / prices[day] - 1
                 if not r.get("currency") or r["currency"] != info.get("currency"):
                     warnings.append("股价与 EPS 币种不同或未知，无法拆分贡献")
-                elif not r.get("basis") or any(day < split <= end for split in info["splits"]):
+                elif not r.get("basis") or any(day < split <= today.isoformat() for split in info["splits"]):
                     warnings.append("EPS 口径不明或区间内有拆并股，无法拆分贡献")
                 else:
                     change.update(
@@ -354,7 +355,7 @@ def _manual_events(symbol, rows, dates):
     from stateless_analysis import iso_day, revisions
 
     details = {}
-    for row in rows:
+    for index, row in enumerate(rows):
         day = iso_day(row["date"])
         effective = row.get("session")
         if effective:
@@ -365,7 +366,7 @@ def _manual_events(symbol, rows, dates):
             if idx >= len(dates) or day < dates[0]:
                 raise ValueError("outside history")
             effective = dates[idx]
-        event = dict(date=effective, disclosure=day)
+        event = dict(date=effective, disclosure=day, input_index=index)
         if "estimate" in row or "actual" in row:
             common = dict(period=row["period"], currency=row["currency"], basis=row["basis"], symbol=symbol)
             surprise = revisions(
@@ -437,7 +438,10 @@ def events(p):
         )
     )
     for event in result["events"]:
-        event["event_date"] = details[event["effective_date"]]["disclosure"]
+        detail = details[event["effective_date"]]
+        event["event_date"] = detail["disclosure"]
+        if not retrospective:
+            event["input_index"] = detail["input_index"]
     if len({d["sample_basis"] for d in details.values() if "sample_basis" in d}) > 1:
         result["pead_summary"]["by_surprise_bucket"] = {}
         result["comparison_warning"] = "财期类型、币种或 EPS 口径不一致或未知，仅展示单次预期差。"

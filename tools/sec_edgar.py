@@ -509,9 +509,10 @@ def valuation_facts(symbol):
     ):
         if row.get("form") in ("10-Q", "10-Q/A", "10-K", "10-K/A") and row.get("filed"):
             # Multi-class issuers report one row per class under the same filing; sum them.
-            entry = shares.setdefault(
-                (row.get("accn"), row["end"]), {"filed": row["filed"], "end": row["end"], "val": 0}
-            )
+            key = (row.get("accn"), row["end"])
+            if key in shares:
+                shares[key]["combined_classes"] = True
+            entry = shares.setdefault(key, {"filed": row["filed"], "end": row["end"], "val": 0})
             entry["val"] += row["val"]
     basis = "cover_shares_outstanding"
     if not shares:

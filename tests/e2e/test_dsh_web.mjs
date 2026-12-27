@@ -141,6 +141,24 @@ try {
   assert.equal(await links.getAttribute("href"), "https://www.sec.gov/Archives/pm.htm");
   await chart.getByRole("button", { name: /全部公告/ }).click();
   assert.equal(await links.count(), 3);
+  // Both notices were published on Friday. The after-close release belongs to Monday.
+  const eventRequests = [];
+  await page.route("**/api/research?**", async route => {
+    const { events } = route.request().postDataJSON();
+    eventRequests.push(events);
+    await route.fulfill({ json: {
+      retrospective: false, price_basis: "fixture", benchmark: "^GSPC", pead_summary: { by_surprise_bucket: {} },
+      events: events.map(({ date, session }, input_index) => ({
+        input_index, event_date: date, effective_date: session || date, windows: [],
+      })),
+    } });
+  });
+  for (const [title, effective] of [["Morning report", "2026-03-20"], ["After close", "2026-03-23"]]) {
+    await chart.getByRole("button", { name: "公告 K 线" }).click();
+    await chart.locator(".fin-metric").filter({ hasText: title }).getByRole("button", { name: "事件研究 →" }).click();
+    await chart.getByRole("heading", { name: `披露 2026-03-20 · 生效 ${effective}` }).waitFor();
+  }
+  assert.deepEqual(eventRequests.at(-1).map(e => e.session || e.date), ["2026-03-20", "2026-03-23"]);
   await chart.getByRole("button", { name: "关闭" }).click();
   await frame.locator("#heatmap").click();
   const heatmap = frame.getByRole("dialog", { name: "自选热力图" });

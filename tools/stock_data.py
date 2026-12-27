@@ -22,6 +22,7 @@ from _stock_codes import (  # noqa: E402
     _A_INDEX_RE,
     _A_PREFIXED_RE,
     _TENCENT_HK_INDEX,
+    _US_CLASS_SHARE_RE,
     detect_market,
     normalize_stock_code,
 )
@@ -2220,6 +2221,8 @@ def financials_yf(symbol: str, periods: int = 1, annual: bool = False) -> dict:
 
 
 def _yf_financial_symbol(symbol: str) -> str:
+    if _US_CLASS_SHARE_RE.fullmatch(symbol):
+        return symbol.upper().replace(".", "-")
     if detect_market(symbol) == "A":
         code = _cn_code(symbol)
         if code.startswith("bj"):

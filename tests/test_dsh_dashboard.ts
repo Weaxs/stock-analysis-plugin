@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolvePython } from "../scripts/venv-python.mjs";
+import { cliJson, failureMessage } from "../scripts/cli-json.mjs";
 import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
 import { execFileSync, spawn } from "node:child_process";
@@ -443,10 +444,13 @@ try {
   {
     const file = join(temp, "research.json");
     const symbols = ["sh600519", "AAPL", "MSFT", "AMD", "GOOG", "AMZN", "NVDA"];
-    writeWatchlist(file, symbols);
+    writeWatchlist(file, [...symbols, "BRK.B", "BRK-B", "7203.T", "sh000300", "VOD.L"]);
+    let timedOut = false;
     const dashboard = createDashboardHandler({
       webDir, watchlistFile: file,
-      runPy: async (_script, args) => readFileSync(args[2], "utf8"),
+      runPy: async (_script, args) => timedOut
+        ? cliJson("", failureMessage({ killed: true }))
+        : readFileSync(args[2], "utf8"),
     });
     const research = (symbol: string, view: string, params = {}) => dashboard.api("/api/research", "POST",
       new URLSearchParams({symbol, view}), async () => JSON.stringify(params));
@@ -457,10 +461,25 @@ try {
       assert.equal(report.symbol, symbols[0], "subsequent requests must keep the watchlist spelling");
       assert.equal((await research(report.symbol, "dcf")).status, 200);
       const peers = (items: string[]) => research(report.symbol, "peers", { companies: items.map(symbol => ({ symbol })) });
+      for (const spelling of ["BRK.B","BRK-B"]) {
+        const result = await research(spelling, "quality");
+        assert.equal(result.status, 200);
+        assert.equal((result.value as {symbol: string}).symbol, spelling);
+        assert.equal((await peers([report.symbol, spelling])).status, 200);
+      }
+      assert.equal((await peers([report.symbol, "BRK-B", "BRK.B"])).status, 400);
+      for (const symbol of ["7203.T", "sh000300", "VOD.L"]) {
+        assert.equal((await research(symbol, "quality")).status, 400);
+      }
       assert.equal((await peers(symbols.slice(0,6))).status, 200);
       assert.equal((await peers(symbols)).status, 400);
       assert.equal((await peers([report.symbol, "UNWATCHED"])).status, 400);
       assert.equal((await peers([report.symbol, report.symbol])).status, 400);
+      timedOut = true;
+      for (const view of ["dcf", "events", "quality"]) {
+        assert.equal((await research(report.symbol, view)).status, 504, "Python timeout is not invalid financial input");
+      }
+      timedOut = false;
       const req = new Readable({ read() {} }) as IncomingMessage;
       const sample = post("/stock-analysis/api/research?symbol=AAPL&view=quality", {});
       Object.assign(req, { method: sample.method, headers: sample.headers, url: sample.url });

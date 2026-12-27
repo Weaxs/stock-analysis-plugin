@@ -565,7 +565,7 @@ def test_valuation_facts_derive_q4_and_point_in_time_ttm(monkeypatch):
     monkeypatch.setattr(sec_edgar, "company_facts", lambda symbol: data)
     facts = sec_edgar.valuation_facts("EXM")
     assert facts["ttm_net_income"] == [{"filed": "2026-02-01", "end": "2025-12-31", "val": 100}]
-    assert facts["shares"] == [{"filed": "2026-02-01", "end": "2026-01-20", "val": 10}]
+    assert facts["shares"] == [{"filed": "2026-02-01", "end": "2026-01-20", "val": 10, "combined_classes": True}]
     assert facts["share_basis"] == "cover_shares_outstanding"
 
 
