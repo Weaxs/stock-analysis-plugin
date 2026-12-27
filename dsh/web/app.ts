@@ -1,6 +1,6 @@
 // Dashboard page logic; esbuild compiles it to dist/web/app.js as an IIFE loaded by index.html.
 import { showPeers } from "./research.js";
-import { distinctResearchSymbols, fundamentalSymbol, hasCurrentQuote, MAX_COMPARISON, researchSymbol } from "./types.js";
+import { distinctResearchSymbols, fundamentalSymbol, hasCurrentQuote, hasExchangeIdentity, MAX_COMPARISON, researchSymbol } from "./types.js";
 import { comparisonPanel } from "./comparison.js";
 import { $, el, icon, skeleton } from "./dom.js";
 import { showHeatmap } from "./heatmap.js";
@@ -559,7 +559,7 @@ function renderCompareBar() {
     clearBtn,
   );
   const symbols = picked.map(i => i.symbol);
-  if (picked.length <= MAX_COMPARISON && picked.every(i => i.region !== "fund" && researchSymbol(i.symbol))
+  if (picked.length <= MAX_COMPARISON && picked.every(i => hasExchangeIdentity(i) && researchSymbol(i.symbol))
       && distinctResearchSymbols(symbols)) {
     const peers = el("button", "detail-btn", "基本面对比");
     peers.onclick = () => void showPeers(symbols);
@@ -691,7 +691,7 @@ function renderDetailRow(item: WatchItem, digits: number, hitAlert: string | nul
     makeBtn("异动归因", "analyze", item.symbol, false, "anomaly"),
     makeBtn("关键位评估", "analyze", item.symbol, false, "action"),
     makeBtn("跟踪投资逻辑", "analyze", item.symbol, false, "thesis"),
-    ...(item.region === "fund" || item.region === "advisor" || !fundamentalSymbol(item.symbol)
+    ...(!hasExchangeIdentity(item) || !fundamentalSymbol(item.symbol)
       ? [] : [makeBtn("财务与日历", "fundamentals", item.symbol)]),
     makeBtn("分组与提醒", "settings", item.symbol),
     makeBtn("移出自选", "remove", item.symbol),

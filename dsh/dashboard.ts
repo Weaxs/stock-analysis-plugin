@@ -9,7 +9,10 @@ import type { Context } from "@deepseek-ai/cordis";
 import { withJsonInput } from "../scripts/json-input.mjs";
 import { failureMessage } from "../scripts/cli-json.mjs";
 import { loadFundamentals } from "./fundamentals.js";
-import { defaultCnSymbol, distinctResearchSymbols, hasComparableTrend, MAX_COMPARISON, MAX_PARALLEL_RESEARCH, researchSymbol } from "./web/types.js";
+import {
+  defaultCnSymbol, distinctResearchSymbols, hasComparableTrend, hasExchangeIdentity,
+  MAX_COMPARISON, MAX_PARALLEL_RESEARCH, researchSymbol, type Quote,
+} from "./web/types.js";
 
 export const DASHBOARD_BASE = "/stock-analysis";
 export type RunPy = (script: string, args: string[], timeoutMs?: number, signal?: AbortSignal) => Promise<string>;
@@ -464,6 +467,14 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
     return quote?.asset_type === "open_end_fund" ? "fund" : symbolRegion(symbol);
   }
 
+  function requireExchangeIdentity(symbol: string) {
+    const region = watchRegion(symbol);
+    const quote = slots.get(`quote:${symbol}`)?.value as Quote | null | undefined;
+    if (hasExchangeIdentity({ symbol, region, quote: quote ?? null })) return;
+    if (region === "fund" || region === "advisor") throw new HttpError(400, "该标的不支持个股财务分析");
+    throw new HttpError(409, "尚未确认标的类型，请等自选行情更新后重试");
+  }
+
   /** How long a successful value stays fresh: tight while the market trades and someone watches. */
   function freshFor(kind: Kind, region: WatchRegion): number {
     const open = trading(region);
@@ -481,6 +492,13 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
   }
 
   const py = async (script: string, args: string[], timeoutMs: number) => parseJson(await runPy(script, args, timeoutMs, abort.signal));
+
+  function runAnalysis(command: "comparison" | "dcf" | "peers" | "desktop", input: object, signal: AbortSignal) {
+    const queue = command === "comparison" ? limiter : research;
+    const timeout = command === "comparison" ? 10_000 : 41_000;
+    const execute = (path: string) => runPy("stateless_analysis.py", [command, "--input", path], timeout, signal);
+    return queue.run(INTERACTIVE, () => withJsonInput(input, execute, signal), signal);
+  }
 
   const pendingBatches = new Map<string, Array<{ symbol: string; priority: number; resolve: (value: unknown) => void; reject: (error: unknown) => void }>>();
   /**
@@ -824,8 +842,8 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         if (method !== "POST") return reply(405, { error: "Method not allowed" });
         const symbol = normalizeSymbol(query.get("symbol"));
         if (!cachedWatchlist().includes(symbol)) return reply(404, { error: "请先加入自选" });
-        const providerSymbol = (s: string) => watchRegion(s) === "fund" ? null : researchSymbol(s);
-        const code = providerSymbol(symbol);
+        requireExchangeIdentity(symbol);
+        const code = researchSymbol(symbol);
         if (!code) {
           return reply(400, { error: "仅支持 A 股、港股和美股个股，请核对代码和交易所前缀" });
         }
@@ -854,16 +872,16 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
           }
           const symbols = companies.map(item => item?.symbol);
           const watched = new Set(cachedWatchlist());
-          if (!symbols.includes(symbol) || symbols.some(s => !watched.has(s) || !providerSymbol(s)) ||
+          if (!symbols.includes(symbol) || symbols.some(s => !watched.has(s) || !researchSymbol(s)) ||
               !distinctResearchSymbols(symbols)) {
             return reply(400, { error: "请选择不同的自选股票" });
           }
+          for (const s of symbols) requireExchangeIdentity(s);
         }
         const payload = command === "desktop"
           ? { view, symbol: code, cutoff: params.cutoff, events: params.events }
           : params;
-        const raw = await research.run(INTERACTIVE, () => withJsonInput(payload, (path: string) =>
-          runPy("stateless_analysis.py", [command, "--input", path], 41_000, signal)), signal);
+        const raw = await runAnalysis(command, payload, signal);
         signal.throwIfAborted();
         const result = parseJson(raw);
         if (!result || typeof result !== "object" || "error" in result) {
@@ -885,6 +903,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         if (method !== "GET") return reply(405, { error: "Method not allowed" });
         const symbol = normalizeSymbol(query.get("symbol"));
         if (!cachedWatchlist().includes(symbol)) return reply(404, { error: "请先加入自选" });
+        requireExchangeIdentity(symbol);
         const result = await loadFundamentals(symbol, query.get("view"), (script, args) =>
           limiter.run(INTERACTIVE, () => runPy(script, args, 14_000, signal), signal));
         // A calendar may still have useful partial results when one source times out.
@@ -928,8 +947,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
           }
           histories[symbol] = item.trend.slice(-30);
         }
-        const raw = await limiter.run(INTERACTIVE, () => withJsonInput({ histories }, (path: string) =>
-          runPy("stateless_analysis.py", ["comparison", "--input", path], 10_000, signal)), signal);
+        const raw = await runAnalysis("comparison", { histories }, signal);
         signal.throwIfAborted();
         const result = parseJson(raw);
         if (!result || typeof result !== "object" || !("series" in result)) throw new HttpError(502, "走势对比暂不可用");

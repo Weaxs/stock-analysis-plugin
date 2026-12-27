@@ -248,6 +248,42 @@ try {
     }
   }
 
+  // Bare six-digit codes may turn out to be open-end funds after the first quote.
+  {
+    const file = join(temp, "instrument-type.json");
+    writeWatchlist(file, ["018147", "600519", "000002", "AAPL"]);
+    const py = fakePython({ fail: (_script, args) => args[0] === "quote" && args[1] === "000002" });
+    let calls = 0;
+    const dashboard = createDashboardHandler({
+      webDir, watchlistFile: file,
+      runPy: async (script, args) => {
+        if (script !== "stateless_analysis.py") return py.runPy(script, args);
+        calls++;
+        return readFileSync(args[2], "utf8");
+      },
+    });
+    const research = (symbol: string, view = "quality", data = {}) => dashboard.api("/api/research", "POST",
+      new URLSearchParams({symbol, view}), async () => JSON.stringify(data));
+    const peers = (symbol: string) => research("AAPL", "peers", { companies: [{symbol:"AAPL"}, {symbol}] });
+    const sector = () => dashboard.api("/api/fundamentals", "GET", new URLSearchParams("symbol=018147&view=sector"), async () => "");
+    try {
+      assert.equal((await research("018147")).status, 409, "cannot dispatch a fund as a stock on cold start");
+      assert.equal((await sector()).status, 409);
+      assert.equal((await peers("018147")).status, 409);
+      const refresh = dashboard.tick();
+      assert.equal((await research("600519")).status, 409, "waiting on first quote");
+      await refresh;
+      assert.equal((await research("018147")).status, 400);
+      assert.equal((await sector()).status, 400);
+      assert.equal((await peers("018147")).status, 400);
+      assert.equal((await research("000002")).status, 409, "a quote failure is not evidence of an exchange listing");
+      assert.equal(calls, 0);
+      assert.equal((await research("600519")).status, 200);
+      assert.equal((await peers("600519")).status, 200);
+      assert.equal(calls, 2);
+    } finally { dashboard.dispose(); }
+  }
+
   // A slow market must not hold up the other two markets or short queries, even during research.
   {
     const file = join(temp, "research-under-load.json");

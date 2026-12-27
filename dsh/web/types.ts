@@ -80,6 +80,14 @@ export interface WatchItem {
   trendError: string | null;
 }
 
+// Only bare six-digit watchlist codes can fall back to an open-end fund. The exchange
+// path requires a positive price, while a fund supplies NAV and never a trade price.
+export function hasExchangeIdentity({ symbol, region, quote }: Pick<WatchItem, "symbol" | "region" | "quote">): boolean {
+  if (region === "fund" || region === "advisor") return false;
+  return !/^\d{6}$/.test(symbol)
+    || (typeof quote?.price === "number" && Number.isFinite(quote.price) && quote.price > 0);
+}
+
 export function hasCurrentQuote(item: WatchItem): item is WatchItem & { quote: Quote } {
   return !!item.quote && !item.quoteLoading && !item.quoteError && !item.quote.stale;
 }

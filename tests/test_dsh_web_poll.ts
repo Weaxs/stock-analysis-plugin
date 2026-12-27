@@ -199,7 +199,7 @@ async function fetch(path: string, options: { method?: string; body?: string; si
   throw new Error("unexpected fetch: " + path);
 }
 
-const timers = new Map<number, unknown>();
+const timers = new Map<number, { fn: () => void; delay: number }>();
 let nextTimer = 1;
 let fakeNow: number | undefined;
 let expiryTimer: (() => void) | undefined;
@@ -221,7 +221,7 @@ const sandbox = {
   setTimeout: (fn: () => void, delay: number) => {
     if (delay === 60000) expiryTimer = fn;
     const id = nextTimer++;
-    timers.set(id, fn);
+    timers.set(id, { fn, delay });
     return id;
   },
   clearTimeout: (id: number) => { timers.delete(id); },
@@ -394,8 +394,7 @@ byId("symbol-input").value = "guizhoumaotai";
 for (const listener of byId("symbol-input").listeners.get("input") ?? []) {
   listener({});
 }
-const pinyinTimer = [...timers.values()].at(-1) as (() => void) | undefined;
-if (typeof pinyinTimer === "function") pinyinTimer();
+[...timers.values()].at(-1)?.fn();
 await new Promise(resolve => setTimeout(resolve, 10));
 assert(searchCalls.some(p => p.includes("guizhoumaotai")), "full pinyin reaches /api/search");
 assert(JSON.stringify(byId("search-results").children).includes("贵州茅台"));
@@ -422,8 +421,7 @@ byId("symbol-input").value = "茅台";
 for (const listener of byId("symbol-input").listeners.get("input") ?? []) {
   listener({});
 }
-const delayedTimer = [...timers.values()].at(-1) as (() => void) | undefined;
-if (typeof delayedTimer === "function") delayedTimer();
+[...timers.values()].at(-1)?.fn();
 await new Promise(resolve => setTimeout(resolve, 5));
 assert.equal(searchCalls.length, beforeDelayedCount + 1, "delayed search request must start before clearing input");
 assert.equal(typeof pendingSearch.resolve, "function", "delayed search promise resolver must be registered");
@@ -482,9 +480,16 @@ const apple = {
   trend: null,
 } as unknown as (typeof fundAndAdvisor)[number];
 assert(byId("rhythm-action").hidden, "funds and advisory products have no exchange session action");
-fundAndAdvisor.push({ ...apple, quote: { ...apple.quote, change_pct: -4 }, symbol: "600519", region: "cn" } as typeof apple, apple);
+const domestic = { ...apple, quote: null, symbol: "600519", region: "cn" } as unknown as typeof apple;
+fundAndAdvisor.push(domestic, apple);
 currentPhases = { cn: { phase: "closed" } };
 await refresh();
+clickRow("button[data-expand]", { expand: "600519" });
+assert.doesNotMatch(JSON.stringify(byId("rows").children), /财务与日历/, "wait for classification of bare codes");
+Object.assign(domestic, { quote: { ...apple.quote, change_pct: -4 } });
+await refresh();
+assert.match(JSON.stringify(byId("rows").children), /财务与日历/);
+clickRow("button[data-expand]", expandBtn.dataset);
 assert.match(JSON.stringify(byId("rhythm-action").children), /美股 · 时段未知/);
 Object.assign(apple.quote, { change_pct: 4, stale: true, as_of: "2026-03-06" });
 await refresh();
@@ -621,11 +626,19 @@ const peerButton = byId("watch-compare").children.find(child =>
 peerButton.onclick();
 await new Promise(resolve => setTimeout(resolve, 0));
 assert.deepEqual(peerReads, ["AAPL", "MSFT"], "leave browser connections for quote refreshes and short requests");
+const researchTimers = () => [...timers.values()].filter(t => t.delay === 45_000);
+assert.equal(researchTimers().length, 2, "queued requests have no running timeout");
+researchTimers()[0].fn();
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.deepEqual(abortedReports, ["AAPL"], "the 45 s timeout cancels the held request");
+assert.deepEqual([...heldReports.keys()], ["MSFT", "AMD"], "the next symbol takes the freed slot");
+assert.equal(researchTimers().length, 2);
 (document.body.children.at(-1) as { onclose: () => void }).onclose();
 await new Promise(resolve => setTimeout(resolve, 0));
-assert.deepEqual(abortedReports, ["AAPL", "MSFT"]);
+assert.deepEqual(abortedReports, ["AAPL", "MSFT", "AMD"]);
+assert.equal(researchTimers().length, 0);
 assert.equal(heldReports.size, 0);
-assert.deepEqual(peerReads, ["AAPL", "MSFT"], "closing cancels pending symbols before fetch");
+assert.deepEqual(peerReads, ["AAPL", "MSFT", "AMD"], "closing cancels pending symbols before fetch");
 peerReads.length = 0;
 fakeNow = Date.now();
 peerButton.onclick();
