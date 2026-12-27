@@ -257,6 +257,7 @@ try {
     const dashboard = createDashboardHandler({
       webDir, watchlistFile: file,
       runPy: async (script, args) => {
+        if (script === "name_resolver.py") return "[]";
         if (script !== "stateless_analysis.py") return py.runPy(script, args);
         calls++;
         return readFileSync(args[2], "utf8");
@@ -282,6 +283,120 @@ try {
       assert.equal((await peers("600519")).status, 200);
       assert.equal(calls, 2);
     } finally { dashboard.dispose(); }
+  }
+
+  // Exact listing evidence can outlive a quote outage. A partial search result cannot.
+  {
+    const file = join(temp, "listing-evidence.json");
+    writeWatchlist(file, ["600519", "018147"]);
+    const py = fakePython({ fail: (_, args) => args[0] === "quote" || args[0] === "kline" });
+    const calls: string[] = [];
+    let lookups = 0;
+    const dashboard = createDashboardHandler({
+      webDir, watchlistFile: file,
+      runPy: async (script, args) => {
+        if (script === "name_resolver.py") {
+          if (args[1] === "600519" && ++lookups > 1) return '{"error":"directory unavailable"}';
+          return '[{"code":"600519","name":"贵州茅台"}]';
+        }
+        if (args[0] === "announcements") {
+          calls.push(args[1]);
+          return '{"announcements":[{"date":"2026-04-17","title":"年报"}]}';
+        }
+        if (args[0] === "desktop") {
+          calls.push(JSON.parse(readFileSync(args[2], "utf8")).symbol);
+          return "{}";
+        }
+        return py.runPy(script, args);
+      },
+    });
+    const notices = (symbol: string) => dashboard.api("/api/fundamentals", "GET",
+      new URLSearchParams({ symbol, view: "notices" }), async () => "");
+    try {
+      assert.equal((await notices("600519")).status, 200, "cold start can still retrieve filings without prices");
+      await dashboard.tick();
+      assert.equal((await notices("600519")).status, 200);
+      assert.equal((await notices("018147")).status, 409);
+      const query = new URLSearchParams("symbol=600519&view=quality");
+      assert.equal((await dashboard.api("/api/research", "POST", query, async () => "{}")).status, 200);
+      assert.equal(lookups, 1, "reuse a verified listing across tabs during the outage");
+      assert.deepEqual(calls, ["600519", "600519", "600519"]);
+      now += 31 * MINUTE;
+      assert.equal((await notices("600519")).status, 409, "an expired match is not evidence when the directory fails");
+    } finally { dashboard.dispose(); }
+  }
+
+  // A late NAV classification takes precedence over an earlier directory match.
+  for (const view of ["peers", "quality", "notices"]) {
+    const file = join(temp, "late-fund.json");
+    writeWatchlist(file, ["018147", "600519"]);
+    const py = fakePython();
+    let release!: () => void, started!: () => void, peerCalls = 0;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const busy = new Promise<void>(resolve => { started = resolve; });
+    const dashboard = createDashboardHandler({
+      webDir, watchlistFile: file,
+      runPy: async (script, args) => {
+        if (script === "name_resolver.py") {
+          if (args[1] === "600519") { started(); await blocked; }
+          return JSON.stringify([{ code: args[1] }]);
+        }
+        if (args[0] === "peers") { peerCalls++; return "{}"; }
+        if (args[0] === "desktop" || args[0] === "announcements") {
+          started();
+          await blocked;
+          return '{"announcements":[]}';
+        }
+        return py.runPy(script, args);
+      },
+    });
+    try {
+      const data = view === "peers" ? { companies: [{ symbol: "018147" }, { symbol: "600519" }] } : {};
+      const query = new URLSearchParams({ symbol: "018147", view });
+      const response = view === "notices"
+        ? dashboard.api("/api/fundamentals", "GET", query, async () => "")
+        : dashboard.api("/api/research", "POST", query, async () => JSON.stringify(data));
+      await busy;
+      await dashboard.tick();
+      release();
+      assert.equal((await response).status, 400, "never return a stock report for a newly recognized fund");
+      assert.equal(peerCalls, 0, "check all selected symbols before starting the peer calculation");
+    } finally { release(); dashboard.dispose(); }
+  }
+
+  // Some executors finish terminating the child well after receiving the cancellation.
+  {
+    const file = join(temp, "research-shutdown.json");
+    writeWatchlist(file, ["AAPL", "600519"]);
+    let started = 0, close!: () => void, ready!: () => void;
+    const closed = new Promise<void>(resolve => { close = resolve; });
+    const busy = new Promise<void>(resolve => { ready = resolve; });
+    const dashboard = createDashboardHandler({
+      webDir, watchlistFile: file,
+      runPy: async script => {
+        if (++started === 2) ready();
+        if (started <= 2) await closed;
+        return script === "name_resolver.py" ? '[{"code":"600519"}]' : "{}";
+      },
+    });
+    const read = (symbol: string, signal?: AbortSignal) => dashboard.api("/api/research", "POST",
+      new URLSearchParams({ symbol, view: "quality" }), async () => "{}", signal);
+    try {
+      const controller = new AbortController();
+      const responses: number[] = [];
+      const first = ["AAPL", "600519"].map(s => read(s, controller.signal).then(r => responses.push(r.status)));
+      await busy;
+      controller.abort();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(responses, [499, 499], "both report and listing callers can stop waiting before close");
+      await Promise.all(first);
+      const next = read("600519");
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(started, 2, "children still closing must retain their Python slots");
+      close();
+      assert.equal((await next).status, 200);
+      assert.equal(started, 4, "the next listing lookup and its report ran");
+    } finally { close(); dashboard.dispose(); }
   }
 
   // A slow market must not hold up the other two markets or short queries, even during research.
@@ -1181,6 +1296,7 @@ try {
       // 3. Mid-flight timeout kills worker and next call recovers on a fresh PID
       const timedOut = JSON.parse(await pool.run("probe.py", ["sleep"], 150));
       assert.ok(typeof timedOut.error === "string");
+      assert.throws(() => process.kill(r1.pid, 0), { code: "ESRCH" }, "a timed-out worker must have exited before reuse");
       const r3 = JSON.parse(await pool.run("probe.py", ["after_timeout"], 10_000));
       assert.equal(r3.mode, "after_timeout");
       assert.notEqual(r3.pid, r1.pid, "timed-out worker is discarded and replaced");
@@ -1190,6 +1306,7 @@ try {
       setTimeout(() => ac.abort(), 80);
       const midAbort = JSON.parse(await pool.run("probe.py", ["sleep"], 10_000, ac.signal));
       assert.ok(typeof midAbort.error === "string");
+      assert.throws(() => process.kill(r3.pid, 0), { code: "ESRCH" }, "an aborted worker must exit before its slot is free");
 
       // 5. Worker crash (EOF/exit 2) recovers cleanly on next call
       const crashed = JSON.parse(await pool.run("probe.py", ["crash"], 10_000));

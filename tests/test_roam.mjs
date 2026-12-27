@@ -46,6 +46,10 @@ const modules = {
         return spawn(resolvePython(process.cwd()), [join(process.cwd(), "tools", "stateless_analysis.py"), ...args.slice(1)]);
       }
       const child = Object.assign(new EventEmitter(), { pid: children.length + 1, stdout: new EventEmitter() });
+      if (args[0].endsWith("name_resolver.py") && args[2] === "018147") {
+        queueMicrotask(() => { child.stdout.emit("data", Buffer.from("[]")); child.emit("close", 0); });
+        return child;
+      }
       children.push(child);
       return child;
     },
@@ -114,11 +118,12 @@ try {
   const cleaned = Promise.withResolvers();
   let waiting = 0, removed = 0;
   const responses = [];
-  inputFiles.mkdtemp = async prefix => {
+  const stall = async prefix => {
     waiting++;
     await release.promise;
     return mkdtemp(prefix);
   };
+  inputFiles.mkdtemp = stall;
   AbortSignal.timeout = ms => ms === 42_000 ? deadline.signal : timeout(ms);
   const stalled = [1, 2].map(() => request("./api/research?symbol=AAPL&view=quality", { method: "POST", body: "{}" })
     .then(r => responses.push(r.status)));
@@ -132,12 +137,23 @@ try {
     inputFiles.mkdtemp = mkdtemp;
     const next = await request("./api/research?symbol=AAPL&view=dcf", { method: "POST", body: "{}" });
     assert.equal(next.status, 422, "new calculation can run while the old filesystem calls are stalled");
+    inputFiles.mkdtemp = stall;
+    for (let i = 0; i < 6; i++) {
+      const controller = new AbortController();
+      const pending = request("./api/research?symbol=AAPL&view=quality", {
+        method: "POST", body: "{}", signal: controller.signal,
+      });
+      await new Promise(setImmediate);
+      controller.abort();
+      assert.equal((await pending).status, 499);
+    }
+    assert.equal(waiting, 4, "repeated cancellations must not leave unlimited input operations in flight");
   } finally {
     AbortSignal.timeout = timeout;
     inputFiles.mkdtemp = mkdtemp;
     inputFiles.rm = async (...args) => {
       await rm(...args);
-      if (++removed === 2) cleaned.resolve();
+      if (++removed === waiting) cleaned.resolve();
     };
     release.resolve();
   }

@@ -88,9 +88,8 @@ export class PythonWorkerPool {
   }
 
   private discard(slot: WorkerSlot) {
-    this.active.delete(slot.proc);
     try { slot.proc.stdin?.end(); } catch { /* already closed */ }
-    if (slot.proc.exitCode === null) terminateTree(slot.proc);
+    if (slot.proc.exitCode === null && slot.proc.signalCode === null) terminateTree(slot.proc);
   }
 
   async run(script: string, args: string[], timeoutMs?: number, signal?: AbortSignal): Promise<string> {
@@ -114,8 +113,7 @@ export class PythonWorkerPool {
 
     return new Promise<string>(resolve => {
       let settled = false;
-      let timedOut = false;
-      let aborted = false;
+      let stopping: string | undefined;
 
       const cleanupListeners = () => {
         if (timer) clearTimeout(timer);
@@ -131,23 +129,25 @@ export class PythonWorkerPool {
         settled = true;
         cleanupListeners();
         if (reuse) this.release(slot);
-        else this.discard(slot);
+        else if (!stopping) this.discard(slot);
         resolve(output);
       };
 
-      const onAbort = () => {
-        aborted = true;
-        settle(cliJson("", failureMessage({ name: "AbortError" })), false);
+      // Termination may be asynchronous. Keep the worker active until close, and
+      // ignore any late response from the command while the process is exiting.
+      const stop = (message: string) => {
+        if (settled || stopping) return;
+        stopping = message;
+        this.discard(slot);
       };
+      const onAbort = () => stop(failureMessage({ name: "AbortError" }));
       signal?.addEventListener("abort", onAbort, { once: true });
 
-      const timer = budget > 0 ? setTimeout(() => {
-        timedOut = true;
-        settle(cliJson("", failureMessage({ killed: true })), false);
-      }, budget) : null;
+      const timer = budget > 0 ? setTimeout(() => stop(failureMessage({ killed: true })), budget) : null;
       timer?.unref();
 
       const onData = (chunk: Buffer) => {
+        if (stopping) return;
         slot.buffer = slot.buffer.length ? Buffer.concat([slot.buffer, chunk]) : chunk;
         if (slot.buffer.length > MAX_LINE_BYTES) {
           settle(cliJson("", failureMessage({ code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", killed: true })), false);
@@ -161,7 +161,7 @@ export class PythonWorkerPool {
           const parsed = JSON.parse(line) as { returncode?: number; stdout?: string; retire?: boolean };
           const code = typeof parsed.returncode === "number" ? parsed.returncode : 1;
           const stdout = typeof parsed.stdout === "string" ? parsed.stdout : "";
-          const reuse = !parsed.retire && !aborted && !timedOut;
+          const reuse = !parsed.retire;
           const failure = code !== 0 ? failureMessage({ code }) : undefined;
           settle(cliJson(stdout, failure), reuse);
         } catch {
@@ -170,13 +170,11 @@ export class PythonWorkerPool {
       };
 
       const onClose = (code: number | null) => {
-        if (aborted) settle(cliJson("", failureMessage({ name: "AbortError" })), false);
-        else if (timedOut) settle(cliJson("", failureMessage({ killed: true })), false);
-        else settle(cliJson("", failureMessage({ code: code ?? 1 })), false);
+        settle(cliJson("", stopping ?? failureMessage({ code: code ?? 1 })), false);
       };
 
       const onError = () => {
-        settle(cliJson("", failureMessage({ code: 1 })), false);
+        if (!stopping) settle(cliJson("", failureMessage({ code: 1 })), false);
       };
 
       proc.stdout?.on("data", onData);

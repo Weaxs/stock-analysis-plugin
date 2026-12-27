@@ -485,7 +485,7 @@ fundAndAdvisor.push(domestic, apple);
 currentPhases = { cn: { phase: "closed" } };
 await refresh();
 clickRow("button[data-expand]", { expand: "600519" });
-assert.doesNotMatch(JSON.stringify(byId("rows").children), /财务与日历/, "wait for classification of bare codes");
+assert.match(JSON.stringify(byId("rows").children), /财务与日历/, "allow on-demand listing checks before the first quote");
 Object.assign(domestic, { quote: { ...apple.quote, change_pct: -4 } });
 await refresh();
 assert.match(JSON.stringify(byId("rows").children), /财务与日历/);
@@ -654,7 +654,7 @@ fakeNow += 30_000;
 heldReports.get("AMD")!();
 heldReports.get("GOOG")!();
 await new Promise(resolve => setTimeout(resolve, 0));
-assert.deepEqual(peerReads, ["AAPL", ...extra.slice(0, 5)], "each request gets its own timeout after queueing");
+assert.deepEqual(peerReads, ["AAPL", ...extra.slice(0, 5)], "the last pair is still admitted after 60 s of queued work");
 fakeNow = undefined;
 assert.deepEqual(Array.from(peerCompanies, c => c.symbol), ["AAPL", ...extra.slice(0, 4)],
   "preserve the selected order and omit failed reads");

@@ -10,7 +10,7 @@ import { withJsonInput } from "../scripts/json-input.mjs";
 import { failureMessage } from "../scripts/cli-json.mjs";
 import { loadFundamentals } from "./fundamentals.js";
 import {
-  defaultCnSymbol, distinctResearchSymbols, hasComparableTrend, hasExchangeIdentity,
+  defaultCnSymbol, distinctResearchSymbols, hasComparableTrend,
   MAX_COMPARISON, MAX_PARALLEL_RESEARCH, researchSymbol, type Quote,
 } from "./web/types.js";
 
@@ -301,6 +301,7 @@ function safeError(value: unknown, fallback: string): string {
 type Kind = "phase" | "quote" | "indices" | "trend" | "sectors" | "stats";
 interface Slot {
   value: unknown;
+  listedUntil?: number;
   error: string | null;
   updatedAt: number;
   checkedAt: number;
@@ -447,6 +448,9 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
   // Slow reports must not take any of the three regional refresh slots or the short-query slot.
   const limiter = createPriorityLimiter(MAX_MARKET_JOBS);
   const research = createPriorityLimiter(MAX_PARALLEL_RESEARCH);
+  // Allow one additional batch while cancelled inputs finish non-interruptible filesystem calls.
+  const researchFiles = createPriorityLimiter(2 * MAX_PARALLEL_RESEARCH);
+  const comparisonFiles = createPriorityLimiter(2 * MAX_MARKET_JOBS);
   const slots = new Map<string, Slot>();
   const inflight = new Set<Promise<void>>();
   let viewedRegion: Region = "cn";
@@ -467,12 +471,48 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
     return quote?.asset_type === "open_end_fund" ? "fund" : symbolRegion(symbol);
   }
 
-  function requireExchangeIdentity(symbol: string) {
+  function rejectKnownFund(symbol: string) {
     const region = watchRegion(symbol);
-    const quote = slots.get(`quote:${symbol}`)?.value as Quote | null | undefined;
-    if (hasExchangeIdentity({ symbol, region, quote: quote ?? null })) return;
     if (region === "fund" || region === "advisor") throw new HttpError(400, "该标的不支持个股财务分析");
-    throw new HttpError(409, "尚未确认标的类型，请等自选行情更新后重试");
+  }
+
+  // Only bare six-digit codes can fall back from exchange quotes to open-end fund NAV.
+  function needsListingCheck(symbol: string) {
+    rejectKnownFund(symbol);
+    if (!/^\d{6}$/.test(symbol)) return false;
+    const quote = slots.get(`quote:${symbol}`);
+    if (quote?.listedUntil && quote.listedUntil > Date.now()) return false;
+    const price = (quote?.value as Quote | null)?.price;
+    return !(typeof price === "number" && Number.isFinite(price) && price > 0);
+  }
+
+  // Stop waiting at the API deadline. The limiter owns the underlying work until close or cleanup.
+  function interactive<T>(queue: typeof limiter, signal: AbortSignal, work: () => Promise<T>) {
+    return new Promise<T>((resolve, reject) => {
+      signal.throwIfAborted();
+      const cancel = () => reject(signal.reason);
+      signal.addEventListener("abort", cancel, { once: true });
+      queue.run(INTERACTIVE, work, signal).then(resolve, reject)
+        .finally(() => signal.removeEventListener("abort", cancel));
+    });
+  }
+
+  function searchListings(query: string, queue: typeof limiter, timeout: number, signal: AbortSignal) {
+    return interactive(queue, signal, () => runPy("name_resolver.py", ["resolve", query, "--top", "8"], timeout, signal))
+      .then(parseJson);
+  }
+
+  async function checkListing(symbol: string, queue: typeof limiter, signal: AbortSignal) {
+    // The resolver already excludes open-end funds. Only an exact stock code is evidence.
+    const matches = await searchListings(symbol, queue, 5_000, signal).catch(() => null);
+    signal.throwIfAborted();
+    // A quote or a fund classification may have arrived while the lookup was running.
+    if (!needsListingCheck(symbol)) return;
+    if (!Array.isArray(matches) || !matches.some(item => item?.code === symbol)) {
+      throw new HttpError(409, "尚未确认标的类型，请核对股票代码或稍后重试");
+    }
+    // Reuse positive evidence across tabs. Removing the quote slot drops the match too.
+    slot(`quote:${symbol}`).listedUntil = Date.now() + 30 * MINUTE;
   }
 
   /** How long a successful value stays fresh: tight while the market trades and someone watches. */
@@ -493,11 +533,15 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
 
   const py = async (script: string, args: string[], timeoutMs: number) => parseJson(await runPy(script, args, timeoutMs, abort.signal));
 
-  function runAnalysis(command: "comparison" | "dcf" | "peers" | "desktop", input: object, signal: AbortSignal) {
+  function runAnalysis(command: "comparison" | "dcf" | "peers" | "desktop", input: object, signal: AbortSignal, stocks: string[] = []) {
     const queue = command === "comparison" ? limiter : research;
+    const files = command === "comparison" ? comparisonFiles : researchFiles;
     const timeout = command === "comparison" ? 10_000 : 41_000;
-    const execute = (path: string) => runPy("stateless_analysis.py", [command, "--input", path], timeout, signal);
-    return queue.run(INTERACTIVE, () => withJsonInput(input, execute, signal), signal);
+    const execute = (path: string) => queue.run(INTERACTIVE, async () => {
+      stocks.forEach(rejectKnownFund);
+      return runPy("stateless_analysis.py", [command, "--input", path], timeout, signal);
+    }, signal);
+    return interactive(files, signal, () => withJsonInput(input, execute, signal));
   }
 
   const pendingBatches = new Map<string, Array<{ symbol: string; priority: number; resolve: (value: unknown) => void; reject: (error: unknown) => void }>>();
@@ -842,7 +886,6 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         if (method !== "POST") return reply(405, { error: "Method not allowed" });
         const symbol = normalizeSymbol(query.get("symbol"));
         if (!cachedWatchlist().includes(symbol)) return reply(404, { error: "请先加入自选" });
-        requireExchangeIdentity(symbol);
         const code = researchSymbol(symbol);
         if (!code) {
           return reply(400, { error: "仅支持 A 股、港股和美股个股，请核对代码和交易所前缀" });
@@ -862,6 +905,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         if (view === "dcf" && Object.keys(params).some(key => !DCF_FIELDS.has(key))) {
           return reply(400, { error: "反向 DCF 仅支持桌面估值表单中的参数" });
         }
+        let selected = [symbol];
         if (view === "peers") {
           if (Object.keys(params).some(key => key !== "companies")) {
             return reply(400, { error: "基本面对比仅支持自选公司列表" });
@@ -876,13 +920,15 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
               !distinctResearchSymbols(symbols)) {
             return reply(400, { error: "请选择不同的自选股票" });
           }
-          for (const s of symbols) requireExchangeIdentity(s);
+          selected = symbols;
         }
+        for (const s of selected) if (needsListingCheck(s)) await checkListing(s, research, signal);
         const payload = command === "desktop"
           ? { view, symbol: code, cutoff: params.cutoff, events: params.events }
           : params;
-        const raw = await runAnalysis(command, payload, signal);
+        const raw = await runAnalysis(command, payload, signal, selected);
         signal.throwIfAborted();
+        selected.forEach(rejectKnownFund);
         const result = parseJson(raw);
         if (!result || typeof result !== "object" || "error" in result) {
           if (result && typeof result === "object" && "error" in result && result.error === failureMessage({ killed: true })) {
@@ -903,9 +949,13 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         if (method !== "GET") return reply(405, { error: "Method not allowed" });
         const symbol = normalizeSymbol(query.get("symbol"));
         if (!cachedWatchlist().includes(symbol)) return reply(404, { error: "请先加入自选" });
-        requireExchangeIdentity(symbol);
+        if (needsListingCheck(symbol)) await checkListing(symbol, limiter, signal);
         const result = await loadFundamentals(symbol, query.get("view"), (script, args) =>
-          limiter.run(INTERACTIVE, () => runPy(script, args, 14_000, signal), signal));
+          interactive(limiter, signal, async () => {
+            rejectKnownFund(symbol);
+            return runPy(script, args, 14_000, signal);
+          }));
+        rejectKnownFund(symbol);
         // A calendar may still have useful partial results when one source times out.
         if (result.status !== 200 || requestSignal?.aborted || abort.signal.aborted) signal.throwIfAborted();
         return result;
@@ -958,9 +1008,8 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         const q = (query.get("q") ?? "").trim();
         if (!q) return reply(200, { query: "", results: [] });
         if (q.length > 64) throw new HttpError(400, "搜索关键词过长");
-        const raw = await limiter.run(INTERACTIVE, () => runPy("name_resolver.py", ["resolve", q, "--top", "8"], 15_000, signal), signal);
+        const parsed = await searchListings(q, limiter, 15_000, signal);
         signal.throwIfAborted();
-        const parsed = parseJson(raw);
         if (!Array.isArray(parsed)) {
           const err = (parsed as { error?: unknown } | null)?.error;
           throw new HttpError(502, typeof err === "string" ? err : "搜索服务暂时不可用");
@@ -1052,6 +1101,8 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
     timer = undefined;
     limiter.clear();
     research.clear();
+    researchFiles.clear();
+    comparisonFiles.clear();
     abort.abort();
   };
   return handler;
