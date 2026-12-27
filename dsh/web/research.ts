@@ -33,7 +33,12 @@ const warn = (text: string) => el("p", "fin-warning", text);
 const fmt = (v: unknown, suffix = "", scale = 1) =>
   typeof v === "number" && Number.isFinite(v) ? fixed(v * scale, 2) + suffix : "—";
 const pct = (v: Value) => fmt(v, "%", 100);
-const revenueLabel = (r: Row) => [r.revenue_basis, r.revenue_scope].filter(Boolean).join(" · ") || "—";
+function basisRows(rows: Row[]) {
+  const fields = [["Yahoo 收入字段", ...rows.map((r) => r.revenue_basis || "—")]];
+  if (rows.some((r) => r.revenue_scope)) fields.push(["A 股摘要口径", ...rows.map((r) => r.revenue_scope || "—")]);
+  fields.push(["毛利率来源", ...rows.map((r) => r.gross_margin_basis || "—")]);
+  return fields;
+}
 function quoteTime(report: Report) {
   const stamp = report.snapshot.regularMarketTime;
   if (!stamp) return "报价时间未知";
@@ -140,8 +145,7 @@ function quality(body: HTMLElement, report: Report) {
       ["年报", ...dates],
       [
         ["报表币种", ...rows.map((r) => r.currency)],
-        ["收入口径", ...rows.map(revenueLabel)],
-        ["毛利率来源", ...rows.map((r) => r.gross_margin_basis || "—")],
+        ...basisRows(rows),
       ],
     ),
     note(
@@ -298,8 +302,7 @@ export async function showPeers(symbols: string[]) {
       [
         ["板块", ...reports.map((r) => r.sector || "—")],
         ["财期末", ...latest.map((r) => r.period_end)],
-        ["收入口径", ...latest.map(revenueLabel)],
-        ["毛利率来源", ...latest.map((r) => r.gross_margin_basis || "—")],
+        ...basisRows(latest),
         ["报表币种", ...latest.map((r) => r.currency)],
         ["报价时点", ...reports.map(quoteTime)],
         ["交易币种", ...reports.map((r) => r.snapshot.currency || "—")],
@@ -434,7 +437,7 @@ function dcf(body: HTMLElement, report: Report, signal: AbortSignal) {
     note(
       row.period_end +
         " · Yahoo 标准化年报（披露日未知） · " +
-        revenueLabel(row) +
+        ([row.revenue_basis, row.revenue_scope].filter(Boolean).join(" · ") || "收入缺失") +
         " · " +
         currency +
         " · 报价 " +
