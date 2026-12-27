@@ -476,7 +476,7 @@ table { width: 100%; border-collapse: collapse; }
 .research-form { display: grid; grid-template-columns: repeat(auto-fit,minmax(144px,1fr)); gap: 12px; margin: 12px 0; align-items: end; }
 .research-form label { color: var(--muted); font-size: 12px; }
 .research-form input, .research-body select { padding: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: 6px; font: inherit; }
-.research-form input { display: block; width: 100%; margin-top: 5px; font-size: 14px; }
+.research-form input, .research-form select { display: block; width: 100%; margin-top: 5px; font-size: 14px; }
 .research-form details { grid-column: 1 / -1; }
 .research-form summary { cursor: pointer; color: var(--accent); }
 .research-dialog button.research-primary { background: var(--accent); color: var(--on-accent); grid-column: 1 / -1; justify-self: start; padding-inline: 16px; }

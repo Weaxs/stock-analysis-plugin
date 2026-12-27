@@ -128,3 +128,389 @@ def test_financials_do_not_substitute_operating_revenue_for_banks(monkeypatch):
     row = stock_data._yf_dcf_inputs("JPM", 5)["periods"][0]
     assert row["revenue"] is None
     assert row["debt_incomplete"] is True
+
+
+def test_incomplete_debt_never_fills_dcf(monkeypatch):
+    from types import SimpleNamespace
+
+    import yfinance
+
+    col = pd.Timestamp("2025-12-31")
+    ticker = SimpleNamespace(
+        income_stmt=pd.DataFrame({col: {"Total Revenue": 99}}),
+        cashflow=pd.DataFrame(),
+        balance_sheet=pd.DataFrame({col: {"Current Debt": 4}}),
+    )
+    monkeypatch.setattr(yfinance, "Ticker", lambda _: ticker)
+    monkeypatch.setattr(stock_data, "_yf_info", lambda *_: {"financialCurrency": "HKD"})
+    monkeypatch.delenv("LIXINGER_TOKEN", raising=False)
+    data = stock_data._dcf_inputs("0700.HK", 1)
+    row = data["periods"][0]
+    assert row["total_debt"] is None and row["short_debt"] == 4
+    assert "total_debt" in row["missing_fields"] and "total_debt" not in row["field_sources"]
+    assert any("lease" in w for w in data["warnings"])
+    primary = dict(source="primary", periods=[dict(period_end="2025-12-31", currency="HKD")])
+    filled = stock_data._fill_dcf_rows(primary, data)["periods"][0]
+    assert filled["total_debt"] is None and "total_debt" in filled["missing_fields"]
+
+
+def test_desktop_cache_skips_failure_and_keeps_snapshot_time(monkeypatch, caplog):
+    import logging
+    from types import SimpleNamespace
+
+    import _desktop_research as research
+    import yfinance
+
+    col = pd.Timestamp("2025-12-31")
+    calls = []
+
+    def ticker(symbol):
+        calls.append(symbol)
+        logging.getLogger("yfinance").error("MOCK_RAW_PROVIDER_RESPONSE")
+        return SimpleNamespace(
+            income_stmt=pd.DataFrame({col: {"Total Revenue": 123}}),
+            cashflow=pd.DataFrame({col: {"Operating Cash Flow": 23}}),
+            balance_sheet=pd.DataFrame({col: {"Current Debt": 4, "Long Term Debt": 0}}),
+            info=dict(
+                currency="USD", regularMarketTime=1767214800, financialCurrency="USD" if len(calls) > 1 else None
+            ),
+        )
+
+    monkeypatch.setattr(yfinance, "Ticker", ticker)
+    payload = dict(view="quality", symbol="AAPL")
+    assert "error" in research.desktop(payload)
+    second = research.desktop(payload)
+    assert research.desktop(payload) == second
+    assert calls == ["AAPL", "AAPL"]
+    assert second["periods"][-1]["total_debt"] == 4
+    assert second["snapshot"]["regularMarketTime"] == 1767214800
+    assert "MOCK_RAW_PROVIDER_RESPONSE" not in caplog.text
+
+
+def test_desktop_consensus_uses_exchange_and_retains_evidence(monkeypatch):
+    import _desktop_research as research
+    import stock_data as data
+
+    monkeypatch.setenv("TUSHARE_TOKEN", "test")
+    monkeypatch.delenv("RQDATAC_CONF", raising=False)
+    codes = []
+
+    def reports(api, params, fields):
+        codes.append(params["ts_code"])
+        return fields.split(","), [["600519.SH", "20250301", "券商", "2025Q4", 12, None, None, "2025-03-01 16:00"]]
+
+    monkeypatch.setattr(data, "_tushare", reports)
+    value = research.desktop(dict(view="expectations", symbol="600519", cutoff="2025-03-05"))
+    assert codes == ["600519.SH"]
+    assert value["estimates"][0]["mean"] == 12
+    assert value["requested_as_of"] == "2025-03-05" and value["fetched_at"]
+    assert any("reconstructed" in w for w in value["warnings"])
+    monkeypatch.delenv("TUSHARE_TOKEN")
+    empty = research.desktop(dict(view="expectations", symbol="600519", cutoff="2025-03-05"))
+    assert not empty["estimates"] and "No dated consensus" in " ".join(empty["warnings"])
+
+
+def test_current_fiscal_estimates_do_not_suppress_yahoo_trends(monkeypatch):
+    import _consensus
+    import _desktop_research as research
+
+    monkeypatch.setenv("FISCAL_API_KEY", "test")
+    monkeypatch.setattr(
+        _consensus, "_fiscal", lambda *_: [dict(source="fiscal", metric="eps", period="FY2025", mean=2)]
+    )
+    monkeypatch.setattr(
+        _consensus,
+        "_yahoo",
+        lambda *_: [dict(source="yfinance", metric="eps", period="0y", mean=1.9, trend={"7daysAgo": 1.8})],
+    )
+    monkeypatch.setattr(research, "history", lambda *_: {})
+    assert [r["source"] for r in research.expectations("AAPL")["estimates"]] == ["fiscal", "yfinance"]
+    assert [r["source"] for r in research.expectations("AAPL", "2025-01-02")["estimates"]] == ["fiscal"]
+
+
+def test_quality_matches_consolidated_cash_flows_and_capital():
+    a = dict(
+        period_end="2024-12-31",
+        currency="USD",
+        revenue=100,
+        revenue_basis="Total Revenue",
+        net_income=4,
+        consolidated_income=8,
+        equity=50,
+        minority_interest=50,
+        total_assets=125,
+        cash=10,
+        total_debt=10,
+        shares_outstanding=40,
+        accounts_receivable=10,
+    )
+    b = dict(
+        a,
+        period_end="2025-12-31",
+        revenue_basis="Operating Revenue",
+        operating_income=10,
+        operating_cash_flow=12,
+        pretax_income=10,
+        income_tax=2,
+    )
+    latest = run(dict(view="quality", periods=[a, b]))["periods"][-1]
+    assert latest["roe"] == pytest.approx(8)
+    assert latest["profit_growth"] == latest["share_growth"] == 0
+    assert latest["sales_growth"] is None and latest["receivables_growth_minus_revenue_pp"] is None
+    assert latest["roic"] == pytest.approx(8)
+    assert latest["cash_conversion"] == pytest.approx(1.5)
+    assert latest["accruals_to_avg_assets"] == pytest.approx(-4 / 125)
+    assert latest["asset_turnover"] * latest["leverage"] * latest["net_margin"] == pytest.approx(latest["roe"])
+    assert latest["receivable_days"] == pytest.approx(36.5)
+
+
+def test_quality_does_not_infer_missing_balances_or_use_invalid_tax_rates():
+    from _desktop_research import quality
+
+    a = dict(
+        period_end="2024-12-31",
+        currency="USD",
+        equity=50,
+        total_debt=10,
+        cash=10,
+        consolidated_equity=100,
+        net_income=4,
+        consolidated_income=None,
+        operating_cash_flow=8,
+        operating_income=10,
+        pretax_income=10,
+        income_tax=2,
+    )
+    b = dict(a, period_end="2025-12-31")
+    r = quality([a, b])[-1]
+    assert r["roic"] == pytest.approx(8) and r["cash_conversion"] is None
+    assert quality([a, dict(b, income_tax=11)])[-1]["roic"] is None
+    assert quality([a, dict(b, consolidated_equity=None)])[-1]["roic"] is None
+    assert quality([a, dict(b, cash=120)])[-1]["roic"] is None
+    assert quality([a, dict(b, equity=-1)])[-1]["roe"] is None
+
+
+def test_financial_sector_omits_industrial_cash_flow_signals(monkeypatch):
+    from types import SimpleNamespace
+
+    import _desktop_research as research
+    import yfinance
+
+    col = pd.Timestamp("2025-12-31")
+    ticker = SimpleNamespace(
+        income_stmt=pd.DataFrame({col: {"Net Income": 100, "Net Income Including Noncontrolling Interests": 105}}),
+        cashflow=pd.DataFrame({col: {"Operating Cash Flow": -200, "Capital Expenditure": -2}}),
+        balance_sheet=pd.DataFrame(
+            {
+                col: {
+                    "Total Equity Gross Minority Interest": 450,
+                    "Current Debt": 4,
+                    "Long Term Debt": 5,
+                    "Cash And Cash Equivalents": 2,
+                }
+            }
+        ),
+        info=dict(sector="Financial Services", currency="USD", financialCurrency="USD", marketCap=100),
+    )
+    monkeypatch.setattr(yfinance, "Ticker", lambda _: ticker)
+    row = research.statements("JPM")["periods"][-1]
+    assert row["net_income"] == 100 and row["consolidated_income"] == 105 and row["consolidated_equity"] == 450
+    assert all(row.get(k) is None for k in ("fcf_yield", "fcf", "cash_conversion", "net_debt", "short_cover"))
+
+
+@pytest.mark.parametrize(
+    "currency,split,can_bridge",
+    [("CNY", False, True), ("HKD", False, False), (None, False, False), ("CNY", True, False)],
+)
+def test_eps_trend_uses_market_dates_and_comparable_quote_units(monkeypatch, currency, split, can_bridge):
+    from types import SimpleNamespace
+
+    import _desktop_research as research
+    import stock_data as data
+    import yfinance
+
+    estimate = dict(
+        source="yfinance", period="0y", metric="eps", currency="CNY", basis="normalized", mean=6, trend={"7daysAgo": 5}
+    )
+    # 16:30 UTC is already Thursday in Hong Kong.
+    monkeypatch.setattr(
+        data, "_analyst_consensus", lambda *a, **kw: dict(estimates=[estimate], fetched_at="2025-03-12T16:30:00+00:00")
+    )
+    frame = pd.DataFrame(
+        {"Close": [50, 100, 150], "Stock Splits": [0, 0, 2 if split else 0]},
+        index=pd.to_datetime(["2025-03-05", "2025-03-06", "2025-03-12"]),
+    )
+    ticker = SimpleNamespace(history=lambda **kw: frame, history_metadata={"currency": currency})
+    monkeypatch.setattr(yfinance, "Ticker", lambda _: ticker)
+    result = research.expectations("0700.HK")
+    change = result["changes"][0]
+    assert change["previous_date"] == "2025-03-06"
+    assert change["price_return"] == pytest.approx(0.5)
+    assert change["old"] == 5 and change["new"] == 6
+    if can_bridge:
+        assert change["multiple_contribution"] == pytest.approx(0.3)
+    else:
+        assert change["multiple_contribution"] is change["eps_contribution"] is change["multiple_change"] is None
+        assert result["warnings"]
+
+
+def test_missing_prices_preserve_eps_revisions(monkeypatch):
+    import _desktop_research as research
+    import stock_data as data
+
+    estimate = dict(
+        source="yfinance", period="0y", metric="eps", currency="USD", basis="gaap", mean=6, trend={"7daysAgo": 5}
+    )
+    monkeypatch.setattr(
+        data, "_analyst_consensus", lambda *a, **kw: dict(estimates=[estimate], fetched_at="2025-03-12T16:30:00+00:00")
+    )
+
+    def fail(*a, **kw):
+        raise ValueError("MOCK_PROVIDER_BODY")
+
+    monkeypatch.setattr(research, "history", fail)
+    value = research.expectations("AAPL")
+    assert value["warnings"] and "MOCK_PROVIDER_BODY" not in str(value)
+    assert value["changes"][0]["eps_delta"] == 1 and value["changes"][0]["price_return"] is None
+
+
+def test_loss_at_valuation_endpoint_does_not_backdate_bridge(monkeypatch):
+    import _desktop_research as research
+    import value_data
+
+    dates = ["2025-03-10", "2025-03-11", "2025-03-12"]
+    monkeypatch.setattr(research, "history", lambda *_: dict(zip(dates, [100, 120, 60])))
+    rows = [dict(date=day, pe_ttm=pe) for day, pe in zip(dates, [20, 25, -10])]
+    monkeypatch.setattr(value_data, "valuation_history", lambda _: dict(history=rows[::-1], source="test"))
+    value = research.valuation("AAPL")
+    assert [r["date"] for r in value["series"]] == dates
+    assert value["series"][-1]["eps"] is None and value["price_return"] == pytest.approx(-0.4)
+    assert value["multiple_contribution"] is value["eps_contribution"] is None
+    rows[-1]["pe_ttm"] = 30
+    rows[1]["pe_ttm"] = None
+    value = research.valuation("AAPL")
+    assert value["series"][1]["eps"] is None
+    assert value["multiple_contribution"] + value["eps_contribution"] == pytest.approx(-0.4)
+
+
+def test_events_use_price_returns_and_exclude_unfinished_bars(monkeypatch):
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    import _desktop_research as research
+    import trading_calendar
+    import yfinance
+
+    adjusted = []
+
+    def fetch(**kw):
+        adjusted.append(kw["auto_adjust"])
+        return pd.DataFrame({"Close": [10, 11, 12]}, index=pd.to_datetime(["2025-01-02", "2025-01-03", "2025-01-06"]))
+
+    monkeypatch.setattr(yfinance, "Ticker", lambda *_: SimpleNamespace(history=fetch))
+    monkeypatch.setattr(trading_calendar, "market_now", lambda *_: datetime(2025, 1, 6, 12))
+    event = research.events(dict(view="events", symbol="AAPL", events=[dict(date="2025-01-03")]))["events"][0]
+    assert adjusted == [False, False]
+    assert next(w for w in event["windows"] if w["horizon"] == 1)["return_pct"] is None
+
+
+def test_weekend_disclosures_share_one_effective_observation():
+    prices = [dict(date=d, close=p) for d, p in [("2025-01-03", 100), ("2025-01-06", 115), ("2025-01-07", 105)]]
+    report = dict(
+        period="FY2024", currency="USD", basis="GAAP", estimate=1, actual=1.2, as_of="2025-01-02", source="archive"
+    )
+    payload = dict(
+        view="events",
+        symbol="AAPL",
+        stock=prices,
+        benchmark=prices,
+        events=[dict(report, date="2025-01-04"), dict(report, date="2025-01-05", actual=1.5)],
+    )
+    out = run(payload)
+    assert len(out["events"]) == 1
+    assert out["events"][0]["event_date"] == "2025-01-05"
+    assert out["events"][0]["effective_date"] == "2025-01-06"
+    assert out["events"][0]["surprise_pct"] == pytest.approx(50)
+    assert out["pead_summary"]["by_surprise_bucket"]["beat"]["horizons"]["1"]["samples"] == 1
+    payload["events"] = [dict(report, date="2025-01-03", session="2025-01-06")]
+    event = run(payload)["events"][0]
+    assert event["event_date"] == "2025-01-03" and event["effective_date"] == "2025-01-06"
+    payload["events"][0]["as_of"] = "2025-01-03"
+    run(payload, False)
+
+
+@pytest.mark.parametrize(
+    "override", [{"period_type": "quarter", "period": "Q1 2025"}, {"basis": "adjusted"}, {"currency": "CNY"}]
+)
+def test_mixed_eps_samples_have_no_pooled_surprise_summary(override):
+    from _desktop_research import events
+
+    prices = [dict(date=f"2025-01-0{day}", close=10) for day in (2, 3, 6, 7)]
+    report = dict(
+        period="FY2024",
+        period_type="annual",
+        currency="USD",
+        basis="GAAP",
+        estimate=1,
+        actual=1.2,
+        as_of="2025-01-02",
+        source="archive",
+    )
+    out = events(
+        dict(
+            view="events",
+            symbol="AAPL",
+            stock=prices,
+            benchmark=prices,
+            events=[dict(report, date="2025-01-03"), dict(report, date="2025-01-06", **override)],
+        )
+    )
+    assert not out["pead_summary"]["by_surprise_bucket"] and out["comparison_warning"]
+    assert all(e["surprise_pct"] == pytest.approx(20) for e in out["events"])
+
+
+def test_rounded_earnings_use_provider_surprise_and_keep_release_day():
+    prices = [dict(date="2025-01-02", close=10), dict(date="2025-01-03", close=11)]
+    reports = [dict(timestamp="2025-01-02T16:00:00-05:00", estimate=1.25, actual=1.25, surprise_pct=0.18)]
+    result = run(dict(view="earnings", symbol="AAPL", reports=reports, stock=prices, benchmark=prices))
+    event = result["events"][0]
+    assert event["event_date"] == "2025-01-02" and event["effective_date"] == "2025-01-03"
+    assert event["surprise_pct"] == pytest.approx(0.18) and event["surprise_bucket"] == "beat"
+
+
+def test_us_weekly_valuation_keeps_actual_last_session_and_filed_share_basis(monkeypatch):
+    from types import SimpleNamespace
+
+    import _desktop_research as research
+    import sec_edgar
+    import yfinance
+
+    # July 4, 2025 was not a trading day. A Friday filing must not enter Thursday's valuation.
+    closes = pd.DataFrame({"Close": [10, 12, 16]}, index=pd.to_datetime(["2025-06-27", "2025-07-03", "2025-07-09"]))
+    ticker = SimpleNamespace(history=lambda **kwargs: closes, splits=pd.Series(dtype=float))
+    facts = {
+        "shares": [dict(end="2025-01-31", filed="2025-02-04", val=100)],
+        "ttm_net_income": [
+            dict(end="2024-12-31", filed="2025-02-04", val=50),
+            dict(end="2025-06-30", filed="2025-07-04", val=80),
+        ],
+        "equity": [],
+        "share_basis": "cover_shares_outstanding",
+    }
+    monkeypatch.setattr(yfinance, "Ticker", lambda symbol: ticker)
+    monkeypatch.setattr(sec_edgar, "valuation_facts", lambda symbol: facts)
+    result = research.valuation("AAPL")
+    assert [r["date"] for r in result["series"]] == ["2025-06-27", "2025-07-03", "2025-07-09"]
+    assert [r["pe"] for r in result["series"]] == [20, 24, 20]
+    assert result["eps_contribution"] == pytest.approx(0.6)
+    assert result["multiple_contribution"] == pytest.approx(0)
+
+
+def test_us_valuation_reports_missing_sec_identity_before_fetching_prices(monkeypatch):
+    import _desktop_research as research
+    import sec_edgar
+
+    monkeypatch.delenv("SEC_USER_AGENT", raising=False)
+    monkeypatch.setattr(sec_edgar, "valuation_facts", lambda symbol: sec_edgar.identity())
+    monkeypatch.setattr(research, "history", lambda *_: pytest.fail("SEC unavailable, should skip price fetch"))
+    assert research.valuation("AAPL")["reason"] == "missing_sec_identity"

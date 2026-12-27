@@ -1,7 +1,7 @@
 // Exercise the installed bundle shape with a minimal Roam host, no providers or user profile.
 import assert from "node:assert/strict";
 import { build } from "esbuild";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
+import { resolvePython } from "../scripts/venv-python.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "roam-dashboard-"));
 const dist = join(dir, "pi/roam/dist");
@@ -39,6 +40,9 @@ const modules = {
   "node:child_process": {
     spawn(_python, args) {
       assert.ok(args[0].startsWith(join(realpathSync(dir), "tools", "/")));
+      if (args[0].endsWith("stateless_analysis.py") && args[1] === "dcf") {
+        return spawn(resolvePython(process.cwd()), [join(process.cwd(), "tools", "stateless_analysis.py"), ...args.slice(1)]);
+      }
       const child = Object.assign(new EventEmitter(), { pid: children.length + 1, stdout: new EventEmitter() });
       children.push(child);
       return child;
@@ -90,6 +94,18 @@ try {
   const research = await request("./api/research?symbol=MSFT&view=quality", { method: "POST", body: "{}" });
   assert.equal(research.status, 404);
   assert.match((await research.json()).error, /自选/);
+  // The built web facet must pass the body through Roam RPC and into the Python CLI.
+  const price = ((11.5 + 13.464 / 0.06) / 1.1 + 8 - 12 - 1) / 10;
+  const model = await request("./api/research?symbol=AAPL&view=dcf", { method: "POST", body: JSON.stringify({
+    currency: "USD", units: "million", base_revenue: 100, diluted_shares: 10, current_price: price, reverse: true,
+    cash: 8, debt: 12, minority_interests: 1, revenue_growth: [0.1], operating_margin: [0.2], tax_rate: [0.25],
+    wacc: [0.1], terminal_wacc: 0.08, terminal_growth: 0.02, terminal_roic: 0.1, sales_to_capital: 2,
+  }) });
+  assert.equal(model.status, 200);
+  const { valuation, reverse_dcf } = await model.json();
+  assert.ok(Math.abs(valuation.value_per_share - price) < 1e-9);
+  assert.equal(reverse_dcf.status, "unique");
+  assert.ok(Math.abs(reverse_dcf.growth_rates[0] - 0.1) < 1e-9);
   assert.equal(sidebar.token, "weaxs.stock.watchlist");
   const where = { session: "session", conversation: "main" };
   const pane = sidebar.component(where);

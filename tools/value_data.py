@@ -132,7 +132,9 @@ def us_valuation_history(args):
     closes = ticker.history(start=start.isoformat(), auto_adjust=False)["Close"].dropna()
     if closes.empty:
         raise ValueError("US price history unavailable")
-    closes = closes.resample("W-FRI").last().dropna()  # weekly samples keep 10-year output bounded
+    # Keep the actual trading date for shortened weeks and the current partial week.
+    # A Friday resampling label could admit filings made after the sampled close.
+    closes = closes.groupby(pd.Grouper(freq="W-FRI")).tail(1)
     splits = {market_date(stamp, "US"): float(ratio) for stamp, ratio in ticker.splits.items() if ratio > 0}
     events = {key: sorted(facts[key], key=lambda e: e["filed"]) for key in ("ttm_net_income", "equity", "shares")}
     history = []

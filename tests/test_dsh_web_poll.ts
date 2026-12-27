@@ -569,6 +569,16 @@ assert.match(charts, /105.00/);
 assert.match(charts, /3 个收益区间/);
 assert.match(charts, /高相关.*018147.*AAPL/);
 assert.match(charts, /样本较少/);
+assert.doesNotMatch(charts, /基本面对比/, "fund and stock selections are not peers");
+clickRow("button[data-select]", { select: "018147" });
+const extra = ["MSFT", "AMD", "GOOG", "AMZN", "NVDA", "META"];
+fundAndAdvisor.push(...extra.map(symbol => ({...apple, symbol})));
+await refresh();
+for (const select of extra.slice(0, 5)) clickRow("button[data-select]", { select });
+assert.match(JSON.stringify(byId("watch-compare").children), /基本面对比/);
+clickRow("button[data-select]", { select: extra[5] });
+assert.doesNotMatch(JSON.stringify(byId("watch-compare").children), /基本面对比/);
+fundAndAdvisor.splice(-extra.length);
 fundAndAdvisor[0].trend = origTrend;
 fundAndAdvisor.pop();
 

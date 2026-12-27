@@ -17,6 +17,7 @@ interface Report {
     currentPrice?: number;
     currency?: string;
     marketCap?: number;
+    regularMarketTime?: number;
   };
 }
 
@@ -25,6 +26,11 @@ const warn = (text: string) => el("p", "fin-warning", text);
 const fmt = (v: unknown, suffix = "", scale = 1) =>
   typeof v === "number" && Number.isFinite(v) ? fixed(v * scale, 2) + suffix : "—";
 const pct = (v: Value) => fmt(v, "%", 100);
+function quoteTime(report: Report) {
+  const stamp = report.snapshot.regularMarketTime;
+  if (!stamp) return "报价时间未知";
+  return new Date(stamp * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+}
 const colors = ["var(--accent)", "#cb8325", "#139984", "#a660c2", "#e06485", "#557f97"];
 
 function request<T>(symbol: string, view: string, signal: AbortSignal, params: unknown = {}) {
@@ -106,13 +112,13 @@ function chart(dates: string[], series: [string, (string | Value)[]][]) {
 type Metric = [string, string, string?, number?];
 const ratios: Metric[] = [
   ["sales_growth", "营收同比", "%"],
-  ["profit_growth", "净利润同比", "%"],
+  ["profit_growth", "归母净利润同比", "%"],
   ["gross_margin", "毛利率", "%"],
   ["operating_margin", "营业利润率", "%"],
-  ["net_margin", "净利率", "%"],
+  ["net_margin", "归母净利率", "%"],
   ["roe", "ROE", "%"],
   ["roic", "ROIC", "%"],
-  ["cash_conversion", "经营现金流 / 净利润", "×"],
+  ["cash_conversion", "经营现金流 / 合并净利润", "×"],
   ["fcf_yield", "年报自由现金流 / 市值", "%"],
 ];
 
@@ -121,24 +127,32 @@ function quality(body: HTMLElement, report: Report) {
     latest = rows.at(-1)!;
   const dates = rows.map((r) => r.period_end);
   body.append(
+    note("Yahoo 标准化年报 · 金额以百万计 · 日期为来源标注的财期末，披露日未知 · 缺失或不可比显示 —"),
+    table(
+      ["年报", ...dates],
+      [
+        ["报表币种", ...rows.map((r) => r.currency)],
+        ["收入口径", ...rows.map((r) => r.revenue_basis || "—")],
+      ],
+    ),
     note(
-      "Yahoo 年报 · " +
-        latest.currency +
-        " · 金额以百万计 · " +
-        (latest.revenue_basis || "收入缺失") +
-        " · 缺失或不可比显示 —",
+      "市值快照 · " +
+        quoteTime(report) +
+        " · " +
+        (report.snapshot.currency || "币种未知") +
+        " · 仅在报表币种与交易币种相同时计算最近年度自由现金流收益率。",
     ),
   );
-  if (typeof latest.cash_conversion === "number" && latest.cash_conversion < 1)
-    body.append(warn("最近年度经营现金流低于净利润，请结合应收、存货和季节性核对。"));
   if (report.sector === "Financial Services")
-    body.append(warn("金融企业的营运、债务和现金流指标不适合直接与普通企业比较。"));
+    body.append(warn("金融企业的现金流、营运资本和偿债分析需结合监管指标，已略去不适用的比率。"));
+  else if (typeof latest.cash_conversion === "number" && latest.cash_conversion < 1)
+    body.append(warn("最近年度经营现金流低于合并净利润，请结合应收、存货和季节性核对。"));
   if (rows.every((r) => r.currency === latest.currency))
     body.append(
       chart(
         dates,
         [
-          ["净利润", "net_income"],
+          ["合并净利润", "consolidated_income"],
           ["经营现金流", "operating_cash_flow"],
           ["自由现金流", "fcf"],
         ].map(([label, key]) => [label, rows.map((r) => (typeof r[key] === "number" ? r[key] / 1e6 : null))]),
@@ -156,7 +170,8 @@ function quality(body: HTMLElement, report: Report) {
   }
   section("利润与现金", [
     amount("revenue", "营收"),
-    amount("net_income", "净利润"),
+    amount("net_income", "归母净利润"),
+    amount("consolidated_income", "合并净利润"),
     amount("operating_cash_flow", "经营现金流"),
     amount("capital_expenditure", "资本开支"),
     amount("fcf", "自由现金流"),
@@ -173,7 +188,7 @@ function quality(body: HTMLElement, report: Report) {
       ["reported_diluted_eps", "稀释 EPS（元）"],
     ]);
   section("杜邦分解", [
-    ["net_margin", "净利率", "%"],
+    ["net_margin", "归母净利率", "%"],
     ["asset_turnover", "资产周转率", "×"],
     ["leverage", "权益乘数", "×"],
     ["roe", "ROE", "%"],
@@ -198,7 +213,7 @@ function quality(body: HTMLElement, report: Report) {
   ]);
   body.append(
     note(
-      "现金流出按来源符号显示。自由现金流取经营现金流减资本开支。ROIC 使用税后营业利润与平均投入资本（权益加净债务），不含租赁调整。pp 表示百分点。",
+      "现金流出按来源符号显示，资本开支取绝对值。自由现金流为经营现金流减资本开支。应计利润为合并净利润减经营现金流。ROE 使用平均归母权益。ROIC 使用税后营业利润和平均投入资本（含少数股东的权益加长短债减现金，不含租赁调整）。应付天数以营业成本近似采购额。pp 表示百分点。",
     ),
   );
 }
@@ -272,9 +287,12 @@ export async function showPeers(symbols: string[]) {
     table(
       ["快照", ...cols],
       [
-        ["行业", ...reports.map((r) => r.sector || "—")],
-        ["报告期", ...latest.map((r) => r.period_end)],
+        ["板块", ...reports.map((r) => r.sector || "—")],
+        ["财期末", ...latest.map((r) => r.period_end)],
         ["收入口径", ...latest.map((r) => r.revenue_basis || "—")],
+        ["报表币种", ...latest.map((r) => r.currency)],
+        ["报价时点", ...reports.map(quoteTime)],
+        ["交易币种", ...reports.map((r) => r.snapshot.currency || "—")],
         ...(["trailingPE", "forwardPE", "priceToBook"] as const).map((k, i) => [
           ["PE-TTM", "Forward PE", "PB"][i],
           ...reports.map((r) => fmt(r.snapshot[k], "×")),
@@ -288,7 +306,13 @@ export async function showPeers(symbols: string[]) {
     metrics: ratios.map(([name, , unit]) => ({
       name,
       unit,
-      basis: latest[i].revenue_basis || "unknown-" + i,
+      basis: [
+        r.sector === "Financial Services" ? "financial" : r.sector ? "nonfinancial" : "unknown-" + i,
+        ["sales_growth", "gross_margin", "operating_margin", "net_margin"].includes(name)
+          ? latest[i].revenue_basis || "unknown-" + i
+          : "annual",
+        name === "fcf_yield" ? quoteTime(r).slice(0, 10) : "",
+      ].join("/"),
       value: latest[i][name] ?? null,
     })),
   }));
@@ -305,7 +329,11 @@ export async function showPeers(symbols: string[]) {
         ]),
       ),
     );
-    body.append(note("* 有效样本不足或口径、财年不同，仅并列展示。同行由你选择，估值为 Yahoo 快照。"));
+    body.append(
+      note(
+        "* 有效样本不足、金融与非金融企业混合，或口径、日期不一致，仅并列展示。同行由你选择，估值为 Yahoo 快照。年报日期为标准化财期末，披露日未知。",
+      ),
+    );
     if (result.metrics.profit_growth?.comparable) body.append(scatter(reports));
     const select = el("select");
     select.setAttribute("aria-label", "趋势指标");
@@ -393,9 +421,15 @@ function dcf(body: HTMLElement, report: Report, signal: AbortSignal) {
   body.append(
     note(
       row.period_end +
-        " · Yahoo 年报 · " +
+        " · Yahoo 标准化年报（披露日未知） · " +
+        (row.revenue_basis || "收入缺失") +
+        " · " +
         currency +
-        " · 同币种时预填 Yahoo 日缓存价格，使用前请确认。请核实币种、股本和债务，空项需要手动填写。",
+        " · 报价 " +
+        quoteTime(report) +
+        " · " +
+        (report.snapshot.currency || "币种未知") +
+        " · 同币种时预填日缓存价格，请核实币种、股本和债务，空项需要手动填写。",
     ),
     note(
       "期末股数 " +
@@ -409,6 +443,8 @@ function dcf(body: HTMLElement, report: Report, signal: AbortSignal) {
   );
   if (currency !== report.snapshot.currency)
     form.before(warn("交易币种与报表币种不同，请先自行换算每股价格至 " + currency));
+  if (report.warning) form.before(warn(report.warning));
+  if (!report.sector) form.before(warn("行业未知，请先确认企业适用非金融企业 FCFF 模型。"));
   if (row.total_debt == null) form.before(warn("长短期债务数据不全，请根据年报核实债务合计。"));
   form.append(button);
   let version = 0;
@@ -442,15 +478,18 @@ function dcf(body: HTMLElement, report: Report, signal: AbortSignal) {
     button.disabled = true;
     try {
       const scenarios = await Promise.all(
-        [-3, 0, 3].map((shift) =>
-          request<Model>(report.symbol, "dcf", signal, {
+        [-3, 0, 3].map((shift) => {
+          const rate = growth.valueAsNumber + shift;
+          if (shift && (rate < -99 || rate > 1000)) return null;
+          return request<Model>(report.symbol, "dcf", signal, {
             ...params,
-            revenue_growth: annual(growth.valueAsNumber + shift),
-          }),
-        ),
+            reverse: shift === 0,
+            revenue_growth: annual(rate),
+          });
+        }),
       );
       if (id !== version) return;
-      const model = scenarios[1],
+      const model = scenarios[1]!,
         grid = model.sensitivity;
       const reverse = model.reverse_dcf;
       const implied =
@@ -460,7 +499,7 @@ function dcf(body: HTMLElement, report: Report, signal: AbortSignal) {
         note("其余假设不变，求解预测期内恒定增速。终值现值占企业价值 " + fmt(model.valuation.terminal_value_pct, "%")),
         table(
           ["营收增长情景", "增速 −3 pp", "基准", "增速 +3 pp"],
-          [["每股估值 · " + currency, ...scenarios.map((m) => fmt(m.valuation.value_per_share))]],
+          [["每股估值 · " + currency, ...scenarios.map((m) => fmt(m?.valuation.value_per_share))]],
         ),
         el("h3", "", "每股估值敏感性"),
         table(
@@ -497,19 +536,29 @@ interface Estimate {
 interface Expectations {
   estimates: Estimate[];
   attribution?: string;
+  warnings?: string[];
+  fetched_at?: string;
+  quote_currency?: string;
   changes: (Bridge & {
     period: string;
     days: number;
-    previous_date: string;
-    current_date: string;
+    previous_date: string | null;
+    current_date: string | null;
     old: number;
     new: number;
   })[];
 }
 interface Valuation extends Bridge {
   source: string;
-  series: { date: string; close: number; pe: number; eps: number }[];
+  price_through: string;
+  series: { date: string; close: number; pe: Value; eps: Value }[];
 }
+function estimateNotes(parent: HTMLElement, data: Expectations) {
+  if (data.fetched_at) parent.append(note("查询时间 " + new Date(data.fetched_at).toLocaleString() + " · 本地时区"));
+  if (data.attribution) parent.append(note(data.attribution));
+  for (const warning of data.warnings || []) parent.append(warn(warning));
+}
+
 function attribution(body: HTMLElement, symbol: string, signal: AbortSignal) {
   const actual = el("section"),
     forward = el("section");
@@ -525,23 +574,27 @@ function attribution(body: HTMLElement, symbol: string, signal: AbortSignal) {
           dates[0] +
             " 至 " +
             dates.at(-1) +
-            " · Yahoo 收盘价 × " +
+            " · Yahoo 收盘价与 " +
             v.source +
-            " PE-TTM · 仅正 PE 共同日期，隐含 EPS 为股价除以 PE，非披露值。",
+            " PE-TTM · 仅正 PE 可推算隐含 EPS。该数值按交易币种计，可能包含汇率变化。",
         ),
       );
-      for (const [label, value] of [
-        ["盈利贡献", v.eps_contribution],
-        ["估值贡献", v.multiple_contribution],
-      ] as const) {
-        const bar = el("div", "research-bar", label + "  " + fmt(value, " pp", 100));
-        const fill = el("i");
-        fill.style.width = Math.min(100, Math.abs(value ?? 0) * 100) + "%";
-        fill.style.background = (value ?? 0) < 0 ? "var(--down)" : "var(--up)";
-        bar.append(fill);
-        actual.append(bar);
-      }
-      actual.append(note("按先盈利后估值拆分，不含分红。跨源股本口径差异可能影响结果。"));
+      if (v.price_through > dates.at(-1)!)
+        actual.append(note("价格更新至 " + v.price_through + "，估值仅对齐至 " + dates.at(-1)));
+      if (v.eps_contribution == null) actual.append(warn("起点或终点缺少正 PE，保留实际区间，不拆分贡献。"));
+      else
+        for (const [label, value] of [
+          ["盈利贡献", v.eps_contribution],
+          ["估值贡献", v.multiple_contribution],
+        ] as const) {
+          const bar = el("div", "research-bar", label + "  " + fmt(value, " pp", 100));
+          const fill = el("i");
+          fill.style.width = Math.min(100, Math.abs(value ?? 0) * 100) + "%";
+          fill.style.background = (value ?? 0) < 0 ? "var(--down)" : "var(--up)";
+          bar.append(fill);
+          actual.append(bar);
+        }
+      actual.append(note("优先计算隐含 EPS 贡献，剩余价格变化计入估值贡献。不含分红，跨源股本口径差异可能影响结果。"));
       for (const [k, label] of [
         ["close", "收盘价"],
         ["pe", "PE-TTM"],
@@ -549,18 +602,18 @@ function attribution(body: HTMLElement, symbol: string, signal: AbortSignal) {
       ] as const)
         actual.append(chart(dates, [[label, v.series.map((r) => r[k])]]));
     })
-    .catch(() => actual.replaceChildren(warn("缺少同日 PE 与价格。美股历史估值需配置 SEC_USER_AGENT。")));
+    .catch((error: Error) => actual.replaceChildren(warn(error.message)));
   request<Expectations>(symbol, "expectations", signal)
     .then((data) => {
       forward.replaceChildren(el("h3", "", "分析师 EPS 预期"));
-      if (data.attribution) forward.append(note(data.attribution));
+      estimateNotes(forward, data);
       if (!data.estimates.length) {
         forward.append(note("暂无可用预期"));
         return;
       }
       forward.append(
         table(
-          ["来源", "目标期", "均值", "币种", "样本", "口径"],
+          ["来源", "目标期", "均值", "币种", "样本", "口径", "数据日期"],
           data.estimates.map((r) => [
             r.source,
             r.period,
@@ -568,20 +621,23 @@ function attribution(body: HTMLElement, symbol: string, signal: AbortSignal) {
             r.currency || "—",
             String(r.count ?? "—"),
             r.basis || "—",
+            r.as_of || "—",
           ]),
         ),
       );
       if (data.changes.length)
         forward.append(
           note(
-            "Yahoo 同一目标期快照 · 0y 为当前财年，+1y 为下财年。以对应日或之前最近收盘价近似，不含汇率拆分。非正 EPS 不做贡献拆分。",
+            "Yahoo 预期趋势 · 0q / +1q 为本季 / 下季，0y / +1y 为本财年 / 下财年。相对期和分析师样本可能变化。股价（" +
+              (data.quote_currency || "币种未知") +
+              "）取目标日及前 7 天内最近收盘价。非正 EPS 不拆分贡献。",
           ),
           table(
             ["目标期", "回看", "收盘日期", "EPS 变化", "股价", "盈利贡献", "估值贡献"],
             data.changes.map((c) => [
               c.period,
               c.days + " 天",
-              c.previous_date + " → " + c.current_date,
+              (c.previous_date || "—") + " → " + (c.current_date || "—"),
               fmt(c.old) + " → " + fmt(c.new),
               pct(c.price_return),
               fmt(c.eps_contribution, " pp", 100),
@@ -595,6 +651,7 @@ function attribution(body: HTMLElement, symbol: string, signal: AbortSignal) {
 
 interface EventResult {
   retrospective: boolean;
+  comparison_warning?: string;
   price_basis: string;
   benchmark: string;
   events: {
@@ -625,7 +682,7 @@ function eventPanel(
     options = el("div"),
     rows = el("div");
   const date = field(form, "披露日期", notice?.date, "date");
-  const session = field(form, "生效交易日（可选）", notice?.sessionDate || notice?.barDate, "date");
+  const session = field(form, "生效交易日（可选）", notice?.sessionDate, "date");
   session.required = false;
   const lookup = el("button", "", "查询公告前预期");
   lookup.type = "button";
@@ -633,6 +690,17 @@ function eventPanel(
   const info = el("details"),
     fields = el("div", "research-form");
   info.append(el("summary", "", "补充预期差 · 同财期、同币种、同 EPS 口径"), options, fields);
+  const kindLabel = el("label", "", "财期类型");
+  const kind = el("select");
+  kind.required = true;
+  const kinds: Record<string, string> = { "": "请选择", annual: "年报", quarter: "单季", ytd: "年内累计", ttm: "TTM" };
+  for (const [value, label] of Object.entries(kinds)) {
+    const option = el("option", "", label);
+    option.value = value;
+    kind.append(option);
+  }
+  kindLabel.append(kind);
+  fields.append(kindLabel);
   const period = field(fields, "目标期", null, "text"),
     currency = field(fields, "币种", null, "text"),
     basis = field(fields, "EPS 口径", null, "text");
@@ -645,10 +713,8 @@ function eventPanel(
   form.append(info, add);
 
   let generation = 0;
-  async function calculate(retrospective = false) {
-    const id = ++generation;
+  function renderEntries() {
     rows.replaceChildren();
-    result.replaceChildren();
     for (const [key, entry] of events) {
       const remove = el("button", "", String(entry.date) + " ×");
       remove.title = "移除此事件";
@@ -658,6 +724,11 @@ function eventPanel(
       };
       rows.append(remove);
     }
+  }
+  async function calculate(retrospective = false) {
+    const id = ++generation;
+    renderEntries();
+    result.replaceChildren();
     if (!retrospective && !events.size) return;
     result.append(note("正在对齐股票与基准交易日…"));
     try {
@@ -667,19 +738,27 @@ function eventPanel(
         signal,
         retrospective ? {} : { events: Array.from(events.values()) },
       );
-      if (id !== generation) return;
+      if (id !== generation || signal.aborted || !body.contains(form)) return;
+      if (!out.retrospective) {
+        const kept = new Set(out.events.map((event) => event.event_date));
+        for (const key of events.keys()) if (!kept.has(key)) events.delete(key);
+        renderEntries();
+      }
       result.replaceChildren(
         note(
           out.price_basis +
             " · 基准 " +
             out.benchmark +
-            " · 负窗口截至事件前一日，非负窗口自事件前收盘起算。样本重叠时不能视为独立事件。",
+            " · T 按个股有报价的交易日计。负窗口截至事件前收盘，非负窗口自事件前收盘起算。停牌或缺日可延长窗口，重叠样本不独立。",
         ),
       );
       if (out.retrospective)
         result.prepend(
-          warn("Yahoo 历史财报回看 · 预测值没有独立存档日期，仅供回顾，不可视为公告前可得预测。时间按来源时区显示。"),
+          warn(
+            "Yahoo 历史财报回看 · 预测值没有独立存档日期，财期与 EPS 口径未逐期核实，分组仅供回顾。时间按来源时区显示，EPS 显示值可能已取整，预期差优先采用来源百分比。",
+          ),
         );
+      if (out.comparison_warning) result.append(warn(out.comparison_warning));
       const buckets = out.pead_summary.by_surprise_bucket;
       if (Object.keys(buckets).length)
         result.append(
@@ -693,12 +772,23 @@ function eventPanel(
         );
       for (const e of out.events) {
         const record = out.retrospective ? undefined : events.get(e.event_date);
-        result.append(el("h3", "", (e.effective_date || "尚无交易日") + (e.overlaps_other_event ? " · 窗口重叠" : "")));
+        result.append(
+          el(
+            "h3",
+            "",
+            "披露 " +
+              e.event_date +
+              " · 生效 " +
+              (e.effective_date || "尚无交易日") +
+              (e.overlaps_other_event ? " · 窗口重叠" : ""),
+          ),
+        );
         if (e.label) result.append(note(e.label + " · 预期差 " + fmt(e.surprise_pct, "%")));
         if (record?.estimate != null)
           result.append(
             note(
               [
+                kinds[String(record.period_type)],
                 record.period,
                 record.basis,
                 record.currency,
@@ -726,6 +816,7 @@ function eventPanel(
     }
   }
   date.onchange = () => {
+    kind.value = "";
     session.value = "";
     session.required = false;
     options.replaceChildren();
@@ -741,17 +832,23 @@ function eventPanel(
       const data = await request<Expectations>(symbol, "expectations", signal, { cutoff });
       if (date.value !== day) return;
       options.replaceChildren(note("请选择与公告一致的财期，并核实预期与实际 EPS 的口径。Tushare 为研报重建均值。"));
-      if (data.attribution) options.append(note(data.attribution));
+      estimateNotes(options, data);
       const choices = data.estimates.filter((r) => r.as_of && r.as_of < day);
       if (!choices.length) options.append(warn("未取得带日期的历史预期。可手填已核实的数据，或仅计算事件收益。"));
       for (const r of choices) {
-        const pick = el("button", "", [r.source, r.period, r.mean, r.currency, r.as_of].join(" · "));
+        const pick = el(
+          "button",
+          "",
+          [r.source, r.period, r.mean, r.currency, r.basis || "口径待核", r.as_of].join(" · "),
+        );
         pick.type = "button";
         pick.onclick = () => {
           period.value = r.period;
+          kind.value = /^FY\d{4}$/.test(r.period) ? "annual" : "";
           currency.value = r.currency || "";
           asof.value = r.as_of!;
           estimate.value = String(r.mean);
+          actual.value = "";
           basis.value = r.basis || "";
           source.value = r.source;
         };
@@ -772,13 +869,14 @@ function eventPanel(
     }
     if (estimate.value || actual.value) {
       info.open = true;
-      if (![period, currency, basis, source, asof, estimate, actual].every((f) => f.reportValidity())) return;
+      if (![kind, period, currency, basis, source, asof, estimate, actual].every((f) => f.reportValidity())) return;
       if (asof.value >= date.value) {
         result.replaceChildren(warn("预期日期必须早于披露日期"));
         return;
       }
       Object.assign(entry, {
         as_of: asof.value,
+        period_type: kind.value,
         period: period.value,
         currency: currency.value,
         basis: basis.value,
@@ -787,7 +885,8 @@ function eventPanel(
         actual: actual.valueAsNumber,
       });
     }
-    events.set(session.value || date.value, entry);
+    events.delete(date.value);
+    events.set(date.value, entry);
     void calculate();
   };
   const past = el("button", "research-primary", "回看历次财报与超额收益");
@@ -803,7 +902,8 @@ function eventPanel(
   );
   if (notice) {
     body.prepend(el("strong", "", notice.title));
-    if (!notice.time || notice.sessionDate) form.requestSubmit();
+    if (events.has(notice.date)) void calculate();
+    else if (!notice.time || notice.sessionDate) form.requestSubmit();
     else {
       session.required = true;
       body.prepend(warn("无法自动核对交易日，请填写生效交易日。"));

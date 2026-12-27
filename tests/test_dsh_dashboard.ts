@@ -441,6 +441,47 @@ try {
   }
 
   {
+    const file = join(temp, "research.json");
+    const symbols = ["sh600519", "AAPL", "MSFT", "AMD", "GOOG", "AMZN", "NVDA"];
+    writeWatchlist(file, symbols);
+    const dashboard = createDashboardHandler({
+      webDir, watchlistFile: file,
+      runPy: async (_script, args) => readFileSync(args[2], "utf8"),
+    });
+    const research = (symbol: string, view: string, params = {}) => dashboard.api("/api/research", "POST",
+      new URLSearchParams({symbol, view}), async () => JSON.stringify(params));
+    const timeout = AbortSignal.timeout;
+    try {
+      const quality = await research(symbols[0], "quality");
+      const report = quality.value as { symbol: string };
+      assert.equal(report.symbol, symbols[0], "subsequent requests must keep the watchlist spelling");
+      assert.equal((await research(report.symbol, "dcf")).status, 200);
+      const peers = (items: string[]) => research(report.symbol, "peers", { companies: items.map(symbol => ({ symbol })) });
+      assert.equal((await peers(symbols.slice(0,6))).status, 200);
+      assert.equal((await peers(symbols)).status, 400);
+      assert.equal((await peers([report.symbol, "UNWATCHED"])).status, 400);
+      assert.equal((await peers([report.symbol, report.symbol])).status, 400);
+      const req = new Readable({ read() {} }) as IncomingMessage;
+      const sample = post("/stock-analysis/api/research?symbol=AAPL&view=quality", {});
+      Object.assign(req, { method: sample.method, headers: sample.headers, url: sample.url });
+      const deadline = new AbortController();
+      AbortSignal.timeout = ms => ms === 42_000 ? deadline.signal : timeout(ms);
+      const pending = call(dashboard, req);
+      req.push(Buffer.from("{"));
+      deadline.abort();
+      const timer = setTimeout(() => req.push(null), 100);
+      const response = await pending;
+      clearTimeout(timer);
+      assert.equal(response.status(), 504, "the request timeout includes incomplete JSON bodies");
+      assert.equal(req.listenerCount("data"), 0);
+      req.destroy();
+    } finally {
+      AbortSignal.timeout = timeout;
+      dashboard.dispose();
+    }
+  }
+
+  {
     const file = join(temp, "comparison.json");
     writeWatchlist(file, ["600519", "AAPL"]);
     const py = fakePython();

@@ -20,10 +20,14 @@ _last_request = 0.0
 SEC_MIN_INTERVAL = 0.5
 
 
+class MissingSecIdentity(ValueError):
+    """SEC requests need an application name and contact email."""
+
+
 def identity():
     agent = os.environ.get("SEC_USER_AGENT", "").strip()
     if "\n" in agent or "\r" in agent or not re.search(r"[^\s@]+@[^\s@]+\.[^\s@]+", agent):
-        raise ValueError("Set SEC_USER_AGENT to your application name and real contact email")
+        raise MissingSecIdentity("Set SEC_USER_AGENT to your application name and real contact email")
     return agent
 
 

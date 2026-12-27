@@ -2,7 +2,7 @@
 
 from datetime import date, timedelta
 
-from _research_valuation_quality import compute_extended_quality_metrics
+from _research_valuation_quality import INDUSTRY_APPLICABILITY, compute_extended_quality_metrics
 
 
 def ratio(a, b, scale=1):
@@ -13,7 +13,28 @@ def difference(a, b):
     return a - b if a is not None and b is not None else None
 
 
-def quality(periods):
+def _invested_capital(row):
+    equity = row.get("consolidated_equity")
+    if equity is None and row.get("equity") is not None and row.get("minority_interest") is not None:
+        equity = row["equity"] + row["minority_interest"]
+    net = difference(row.get("total_debt"), row.get("cash"))
+    return equity + net if equity is not None and net is not None else None
+
+
+def _annual_metrics(row):
+    # Operating cash flow and total assets include non-controlling interests.
+    values = {
+        **row,
+        "net_income": row.get("consolidated_income", row.get("net_income")),
+        "capex": row.get("capital_expenditure"),
+        "depreciation": row.get("depreciation_amortization"),
+    }
+    return {
+        k: dict(value=v, unit=row["currency"], basis="annual") for k, v in values.items() if type(v) in (int, float)
+    }
+
+
+def quality(periods, *, financial=False):
     result = []
     previous = {}
     for row in sorted(periods, key=lambda r: r["period_end"]):
@@ -21,43 +42,40 @@ def quality(periods):
         if previous and (
             not 350 <= (day - date.fromisoformat(previous["period_end"])).days <= 380
             or previous.get("currency") != row.get("currency")
-            or previous.get("revenue_basis") != row.get("revenue_basis")
         ):
             previous = {}
 
-        def metrics(r):
-            return {
-                k: dict(value=v, unit=r["currency"], basis="annual")
-                for k, v in r.items()
-                if isinstance(v, (int, float))
-            }
+        before = _annual_metrics(previous)
+        if previous.get("revenue_basis") != row.get("revenue_basis"):
+            before.pop("revenue", None)
 
         def avg(key, previous=previous, row=row):
             a, b = previous.get(key), row.get(key)
-            return (a + b) / 2 if a is not None and b is not None else None
+            if a is None or b is None or min(a, b) < 0 or (key in {"equity", "total_assets"} and min(a, b) == 0):
+                return None
+            return (a + b) / 2
 
         def growth(key, previous=previous, row=row):
             return difference(ratio(row.get(key), previous.get(key), 100), 100)
-
-        def capital(r):
-            net = difference(r.get("total_debt"), r.get("cash"))
-            return r["equity"] + net if net is not None and r.get("equity") is not None else None
 
         g = row.get
         sales, income, op = g("revenue"), g("net_income"), g("operating_income")
         assets, equity = avg("total_assets"), avg("equity")
         tax = ratio(g("income_tax"), g("pretax_income"))
+        if tax is not None and not 0 <= tax <= 1:
+            tax = None
         days = (day - date.fromisoformat(previous["period_end"])).days if previous else 365
         ar = ratio(avg("accounts_receivable"), sales, days)
         inv = ratio(avg("inventory"), g("cost"), days)
         ap = ratio(avg("payables"), g("cost"), days)
-        cap = capital(row)
-        prev = capital(previous)
-        roic = ratio(op * (1 - tax), (cap + prev) / 2, 100) if None not in (op, tax, cap, prev) else None
+        cap, prev = _invested_capital(row), _invested_capital(previous)
+        roic = None
+        if None not in (op, tax, cap, prev) and min(cap, prev) > 0:
+            roic = ratio(op * (1 - tax), (cap + prev) / 2, 100)
         result.append(
             dict(
                 row,
-                **compute_extended_quality_metrics(metrics(previous), metrics(row)),
+                **compute_extended_quality_metrics(before, _annual_metrics(row)),
                 fcf=difference(g("operating_cash_flow"), g("capital_expenditure")),
                 roe=ratio(income, equity, 100),
                 net_margin=ratio(income, sales, 100),
@@ -67,7 +85,7 @@ def quality(periods):
                 leverage=ratio(assets, equity),
                 adjusted_growth=growth("adjusted_income"),
                 nonrecurring_share=ratio(difference(g("parent_income"), g("adjusted_income")), g("parent_income"), 100),
-                sales_growth=growth("revenue"),
+                sales_growth=growth("revenue") if "revenue" in before else None,
                 profit_growth=growth("net_income"),
                 share_growth=growth("shares_outstanding"),
                 receivable_days=ar,
@@ -81,6 +99,21 @@ def quality(periods):
                 tax_rate=tax,
             )
         )
+        if financial:
+            for key in (
+                *INDUSTRY_APPLICABILITY["financial"]["exempt"],
+                "fcf",
+                "roic",
+                "net_debt",
+                "short_cover",
+                "interest_cover",
+                "receivable_days",
+                "inventory_days",
+                "payable_days",
+                "cash_cycle",
+                "capex_to_depreciation",
+            ):
+                result[-1][key] = None
         previous = row
     return result
 
@@ -106,7 +139,8 @@ def china_income(symbol, periods):
 def statements(symbol):
     from stock_data import DAY, _yf_dcf_inputs, cached
 
-    raw = cached("desktop-annual-v1:" + symbol, DAY, lambda: _yf_dcf_inputs(symbol, 5))
+    # Cache a single dated snapshot. A partial info read must not poison subsequent attempts.
+    raw = cached("desktop-annual-v2:" + symbol, DAY, lambda: _yf_dcf_inputs(symbol, 5, cache_info=False))
     periods = [
         r
         for r in raw["periods"]
@@ -114,24 +148,35 @@ def statements(symbol):
     ]
     if not periods:
         return {"error": "缺少可核实币种的年度报表"}
-    for row in periods:
-        if row.get("debt_incomplete"):
-            row["total_debt"] = None
-    warning = None
+    warnings = list(raw["warnings"])
     if symbol.isdigit() and len(symbol) == 6:
         try:
             china_income(symbol, periods)
         except Exception:
-            warning = "A 股归母、扣非数据暂不可用"
-    rows = quality(periods)
+            warnings.append("A 股归母、扣非数据暂不可用")
+    rows = quality(periods, financial=raw["sector"] == "Financial Services")
     snap = raw["snapshot"]
     last = rows[-1]
     if snap.get("currency") == last["currency"]:
         last["fcf_yield"] = ratio(last["fcf"], snap.get("marketCap"), 100)
-    return dict(symbol=symbol, warning=warning, periods=rows, source=raw["source"], sector=raw["sector"], snapshot=snap)
+    return dict(
+        symbol=symbol,
+        warning=" · ".join(warnings),
+        periods=rows,
+        source=raw["source"],
+        sector=raw["sector"],
+        snapshot=snap,
+    )
 
 
 def desktop(p):
+    from stock_data import _quiet_yfinance
+
+    with _quiet_yfinance():
+        return _analyze(p)
+
+
+def _analyze(p):
     if p["view"] == "quality":
         return {"periods": quality(p["periods"])} if "periods" in p else statements(p["symbol"])
     if p["view"] == "bridge":
@@ -145,12 +190,35 @@ def desktop(p):
     raise ValueError("unknown view")
 
 
-def history(symbol, adjusted=False):
-    import yfinance as yf
-    from stock_data import _yf_financial_symbol
+def history(symbol, metadata=None):
+    import math
 
-    table = yf.Ticker(_yf_financial_symbol(symbol)).history(period="2y", auto_adjust=adjusted)
-    return {str(day.date()): float(x) for day, x in table["Close"].dropna().items() if x > 0}
+    import yfinance as yf
+    from stock_data import _yf_financial_symbol, detect_market
+    from trading_calendar import _PHASE_CALENDAR, _exchange_day_sessions, market_now
+
+    ticker = yf.Ticker(_yf_financial_symbol(symbol))
+    # Close excludes dividends, consistent with the price indices used for event windows.
+    table = ticker.history(period="2y", auto_adjust=False)
+    prices = {str(day.date()): float(x) for day, x in table["Close"].dropna().items() if x > 0 and math.isfinite(x)}
+    market = "HK" if symbol == "^HSI" else detect_market(symbol)
+    market = "CN" if market == "A" else market
+    now = market_now(market)
+    today = now.date().isoformat()
+    if today in prices:
+        try:
+            sessions = _exchange_day_sessions(_PHASE_CALENDAR[market], now.date())
+        except (ValueError, OSError):
+            sessions = []
+        if not sessions or now.strftime("%H:%M") < sessions[-1][1]:
+            del prices[today]
+    if metadata is not None:
+        metadata["splits"] = [str(d.date()) for d, v in table.get("Stock Splits", {}).items() if v > 0 and v != 1]
+        try:
+            metadata["currency"] = ticker.history_metadata.get("currency")
+        except Exception:
+            metadata["currency"] = None
+    return {day: close for day, close in prices.items() if day <= today}
 
 
 def bridge(series):
@@ -172,75 +240,133 @@ def bridge(series):
 def valuation(symbol):
     from types import SimpleNamespace
 
+    from sec_edgar import MissingSecIdentity
     from value_data import valuation_history
 
+    try:
+        raw = valuation_history(SimpleNamespace(symbol=symbol, years=1))
+    except MissingSecIdentity:
+        return {"error": "美股历史估值需要配置 SEC_USER_AGENT", "reason": "missing_sec_identity"}
     prices = history(symbol)
-    raw = valuation_history(SimpleNamespace(symbol=symbol, years=1))
+    multiples = {r["date"]: r.get("pe_ttm") for r in raw["history"]}
     series = [
-        dict(date=r["date"], close=prices[r["date"]], pe=r["pe_ttm"], eps=prices[r["date"]] / r["pe_ttm"])
-        for r in raw["history"]
-        if r["date"] in prices and r.get("pe_ttm") and r["pe_ttm"] > 0
+        dict(date=d, close=prices[d], pe=multiples[d], eps=ratio(prices[d], multiples[d]))
+        for d in sorted(prices.keys() & multiples.keys())
     ]
     if len(series) < 2:
-        return {"error": "股价和正市盈率没有足够共同日期"}
-    return dict(series=series, source=raw["source"], **bridge(series))
-
-
-def expectations(symbol, cutoff=None):
-    from _consensus import consensus
-    from stock_data import _tushare, _yf_financial_symbol, detect_market
-
-    if cutoff and date.fromisoformat(cutoff) > date.today():
-        raise ValueError("future cutoff")
-    raw = consensus(symbol, detect_market(symbol), _yf_financial_symbol, cutoff, _tushare)
-    estimates = [r for r in raw["estimates"] if r["metric"] == "eps"]
-    out = dict(estimates=estimates, attribution=raw.get("attribution"), changes=[])
-    if cutoff:
-        return out
-    from stateless_analysis import revisions
-
-    try:
-        prices = history(symbol)
-    except Exception:
-        return out
-    for r in estimates:
-        if not r.get("trend") or not r.get("currency") or not prices or not r.get("basis"):
-            continue
-        for n in [7, 30, 60, 90]:
-            eps = r["trend"].get(f"{n}daysAgo")
-            if eps is None:
-                continue
-            target = date.fromisoformat(raw["fetched_at"][:10]) - timedelta(days=n)
-            day = max(
-                (d for d in prices if target - timedelta(days=7) <= date.fromisoformat(d) <= target), default=None
-            )
-            end = max(prices)
-            if day and day < end:
-                delta = revisions(
-                    dict(
-                        period=r["period"],
-                        currency=r["currency"],
-                        previous=dict(date=day, price=prices[day], eps=eps),
-                        current=dict(date=end, price=prices[end], eps=r["mean"]),
-                    )
-                )
-                out["changes"].append(dict(days=n, old=eps, new=r["mean"], **delta))
+        return {"error": "股价和市盈率没有足够共同日期"}
+    first, last = series[0], series[-1]
+    out = dict(series=series, source=raw["source"], price_through=max(prices))
+    if first["eps"] is None or last["eps"] is None:
+        # Keep the actual observation window, including the transition into a loss.
+        out.update(price_return=last["close"] / first["close"] - 1, eps_contribution=None, multiple_contribution=None)
+    else:
+        out.update(bridge(series))
     return out
 
 
-def events(p):
-    from _stock_codes import detect_market
-    from stateless_analysis import event_study, revisions
+def _nearby_close(prices, target):
+    return max((d for d in prices if target - timedelta(days=7) <= date.fromisoformat(d) <= target), default=None)
 
-    symbol = p["symbol"]
-    index = {"A": "sh000300", "HK": "^HSI", "US": "^GSPC"}[detect_market(symbol)]
-    details = []
-    for row in p.get("events", []) if p["view"] == "events" else []:
-        day = row["date"]
-        event = dict(date=row.get("session") or day)
-        if date.fromisoformat(event["date"]) < date.fromisoformat(day):
-            raise ValueError("invalid session")
-        if "estimate" in row:
+
+def expectations(symbol, cutoff=None):
+    from stock_data import _analyst_consensus, detect_market
+    from trading_calendar import market_now
+    from value_data import market_date
+
+    market = detect_market(symbol)
+    if cutoff and date.fromisoformat(cutoff) > market_now("CN" if market == "A" else market).date():
+        raise ValueError("future cutoff")
+    raw = _analyst_consensus(symbol, cutoff, include_trends=True)
+    estimates = [r for r in raw.get("estimates", []) if r["metric"] == "eps"]
+    warnings = list(raw.get("warnings", []))
+    if raw.get("error"):
+        warnings.append(raw["error"])
+    out = dict(
+        estimates=estimates,
+        attribution=raw.get("attribution"),
+        changes=[],
+        warnings=warnings,
+        fetched_at=raw.get("fetched_at"),
+        requested_as_of=raw.get("requested_as_of"),
+    )
+    if cutoff or not any(r.get("trend") for r in estimates):
+        return out
+    from stateless_analysis import revisions
+
+    info = {}
+    try:
+        prices = history(symbol, info)
+    except Exception:
+        prices = {}
+    today = date.fromisoformat(market_date(raw["fetched_at"], market))
+    end = _nearby_close(prices, today)
+    out["quote_currency"] = info.get("currency")
+    for r in estimates:
+        if not r.get("trend"):
+            continue
+        for n in (7, 30, 60, 90):
+            eps = r["trend"].get(f"{n}daysAgo")
+            if eps is None:
+                continue
+            day = _nearby_close(prices, today - timedelta(days=n))
+            change = dict(
+                period=r["period"],
+                days=n,
+                old=eps,
+                new=r["mean"],
+                currency=r.get("currency"),
+                previous_date=day,
+                current_date=end,
+                eps_delta=r["mean"] - eps,
+                eps_change=r["mean"] / eps - 1 if eps > 0 else None,
+                price_return=None,
+                eps_contribution=None,
+                multiple_contribution=None,
+                multiple_change=None,
+            )
+            if not day or not end or day >= end:
+                warnings.append("缺少窗口附近的收盘价，仅列预期变化")
+            else:
+                change["price_return"] = prices[end] / prices[day] - 1
+                if not r.get("currency") or r["currency"] != info.get("currency"):
+                    warnings.append("股价与 EPS 币种不同或未知，无法拆分贡献")
+                elif not r.get("basis") or any(day < split <= end for split in info["splits"]):
+                    warnings.append("EPS 口径不明或区间内有拆并股，无法拆分贡献")
+                else:
+                    change.update(
+                        revisions(
+                            dict(
+                                period=r["period"],
+                                currency=r["currency"],
+                                previous=dict(date=day, price=prices[day], eps=eps),
+                                current=dict(date=end, price=prices[end], eps=r["mean"]),
+                            )
+                        )
+                    )
+            out["changes"].append(change)
+    out["warnings"] = list(dict.fromkeys(warnings))
+    return out
+
+
+def _manual_events(symbol, rows, dates):
+    from _research_events_risk import resolve_event_index
+    from stateless_analysis import iso_day, revisions
+
+    details = {}
+    for row in rows:
+        day = iso_day(row["date"])
+        effective = row.get("session")
+        if effective:
+            if effective < day or effective not in dates:
+                raise ValueError("invalid trading session")
+        else:
+            idx = resolve_event_index(dates, day, None)
+            if idx >= len(dates) or day < dates[0]:
+                raise ValueError("outside history")
+            effective = dates[idx]
+        event = dict(date=effective, disclosure=day)
+        if "estimate" in row or "actual" in row:
             common = dict(period=row["period"], currency=row["currency"], basis=row["basis"], symbol=symbol)
             surprise = revisions(
                 dict(
@@ -254,16 +380,38 @@ def events(p):
                     ),
                 )
             )["eps"]
+            kind = row.get("period_type")
+            if kind is not None and kind not in {"annual", "quarter", "ytd", "ttm"}:
+                raise ValueError("invalid period type")
             event.update(
+                sample_basis=(kind or day, row["currency"].strip().upper(), row["basis"].strip().casefold()),
                 surprise_pct=surprise["surprise_pct"],
                 surprise_bucket={"above": "beat", "below": "miss", "inline": "inline"}[surprise["direction"]],
             )
-        details.append(event)
+        # An edit or a second announcement on the same trading day replaces the earlier observation.
+        details[effective] = event
+    return details
+
+
+def events(p):
+    from _stock_codes import detect_market
+    from stateless_analysis import event_study
+
+    symbol = p["symbol"]
+    index = {"A": "sh000300", "HK": "^HSI", "US": "^GSPC"}[detect_market(symbol)]
 
     def bars(ticker):
-        return [dict(date=k, close=v) for k, v in history(ticker, True).items()]
+        return [dict(date=k, close=v) for k, v in history(ticker).items()]
 
     stock = p["stock"] if "stock" in p else bars(symbol)
+    dates = sorted(r["date"] for r in stock)
+    retrospective = p["view"] == "earnings"
+    if retrospective:
+        details = earnings_details(symbol, p.get("reports"), dates)
+    else:
+        details = _manual_events(symbol, p["events"], dates)
+    if not details:
+        return {"error": "没有可对齐交易日的事件"}
     if "benchmark" in p:
         benchmark = p["benchmark"]
         source = "explicit"
@@ -279,40 +427,39 @@ def events(p):
     else:
         benchmark = bars(index)
         source = "Yahoo"
-    retrospective = p["view"] == "earnings"
-    if retrospective:
-        details = earnings_details(symbol, p.get("reports"), {r["date"] for r in stock})
-    stock_dates = {r["date"] for r in stock}
-    if any(entry.get("session") and entry["session"] not in stock_dates for entry in p.get("events") or []):
-        raise ValueError("explicit trading session missing")
-    if any(row["date"] < min(stock_dates) for row in details):
-        raise ValueError("outside history")
-    return dict(
-        retrospective=retrospective,
-        benchmark=index,
-        **event_study(
-            dict(
-                prices=stock,
-                benchmark_prices=benchmark,
-                price_basis=f"Yahoo 复权收盘价 · {source} 指数点位" if "stock" not in p else "explicit",
-                event_details=details,
-                horizons=[-20, -5, 0, 1, 5, 20],
-            )
-        ),
+    result = event_study(
+        dict(
+            prices=stock,
+            benchmark_prices=benchmark,
+            price_basis=f"Yahoo 收盘价（调拆并股，不含分红） · {source} 指数点位" if "stock" not in p else "explicit",
+            event_details=list(details.values()),
+            horizons=[-20, -5, 0, 1, 5, 20],
+        )
     )
+    for event in result["events"]:
+        event["event_date"] = details[event["effective_date"]]["disclosure"]
+    if len({d["sample_basis"] for d in details.values() if "sample_basis" in d}) > 1:
+        result["pead_summary"]["by_surprise_bucket"] = {}
+        result["comparison_warning"] = "财期类型、币种或 EPS 口径不一致或未知，仅展示单次预期差。"
+    return dict(retrospective=retrospective, benchmark=index, **result)
 
 
 def earnings_details(symbol, reports, dates):
     """Provider's retrospective series has no dated consensus archive."""
-    from stock_data import _yf_financial_symbol, detect_market
-    from value_data import _with_sessions
+    from stock_data import _parse_float, _sanitize, _yf_financial_symbol, detect_market
+    from value_data import _with_sessions, market_date
 
     if reports is None:
         import yfinance as yf
 
         frame = yf.Ticker(_yf_financial_symbol(symbol)).earnings_dates
         reports = [
-            dict(timestamp=t.isoformat(), estimate=float(row["EPS Estimate"]), actual=float(row["Reported EPS"]))
+            dict(
+                timestamp=t.isoformat(),
+                estimate=float(row["EPS Estimate"]),
+                actual=float(row["Reported EPS"]),
+                surprise_pct=_sanitize(_parse_float(row.get("Surprise(%)"))),
+            )
             for t, row in frame.dropna(subset=["EPS Estimate", "Reported EPS"]).iterrows()
         ]
     records = [dict(r, published_at=r["timestamp"]) for r in reports]
@@ -325,10 +472,16 @@ def earnings_details(symbol, reports, dates):
             continue
         estimate, actual = r["estimate"], r["actual"]
         delta = actual - estimate
+        # Yahoo rounds the displayed EPS. Preserve the provider's more precise surprise where consistent.
+        surprise = r.get("surprise_pct")
+        if surprise is None or (delta and surprise * delta <= 0):
+            surprise = ratio(delta, abs(estimate), 100)
+        direction = surprise or delta
         result[day] = dict(
             date=day,
+            disclosure=market_date(r["timestamp"], market),
             label=f"{r['timestamp']} · EPS {estimate:g} → {actual:g}",
-            surprise_pct=ratio(delta, abs(estimate), 100),
-            surprise_bucket="beat" if delta > 0 else "miss" if delta < 0 else "inline",
+            surprise_pct=surprise,
+            surprise_bucket="beat" if direction > 0 else "miss" if direction < 0 else "inline",
         )
-    return list(result.values())
+    return result

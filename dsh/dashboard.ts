@@ -8,7 +8,7 @@ import type { Context } from "@deepseek-ai/cordis";
 
 import { withJsonInput } from "../scripts/json-input.mjs";
 import { loadFundamentals } from "./fundamentals.js";
-import { hasComparableTrend } from "./web/types.js";
+import { hasComparableTrend, isResearchSymbol, MAX_COMPARISON } from "./web/types.js";
 
 export const DASHBOARD_BASE = "/stock-analysis";
 export type RunPy = (script: string, args: string[], timeoutMs?: number, signal?: AbortSignal) => Promise<string>;
@@ -232,22 +232,37 @@ function sendJson(res: ServerResponse, status: number, value: unknown) {
   res.end(JSON.stringify(value));
 }
 
-async function readBodyText(req: IncomingMessage, max = 16 * 1024): Promise<string> {
+const MAX_BODY = 16 * 1024;
+async function readBodyText(req: IncomingMessage, signal: AbortSignal): Promise<string> {
   if (!/^application\/json\b/.test(req.headers["content-type"] ?? "")) throw new HttpError(415, "请使用 JSON 请求");
+  signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     let size = 0;
-    let tooLarge = false;
     const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => {
+    function cleanup() {
+      signal.removeEventListener("abort", abort);
+      req.off("data", data);
+      req.off("end", end);
+      req.off("error", fail);
+    }
+    function fail(error: unknown) {
+      cleanup();
+      reject(error);
+    }
+    function abort() { fail(signal.reason); }
+    function data(chunk: Buffer) {
       size += chunk.length;
-      if (size > max) tooLarge = true;
+      if (size > MAX_BODY) fail(new HttpError(413, "请求内容过大"));
       else chunks.push(chunk);
-    });
-    req.on("end", () => {
-      if (tooLarge) return reject(new HttpError(413, "请求内容过大"));
+    }
+    function end() {
+      cleanup();
       resolve(Buffer.concat(chunks).toString("utf8"));
-    });
-    req.on("error", reject);
+    }
+    signal.addEventListener("abort", abort, { once: true });
+    req.on("data", data);
+    req.once("end", end);
+    req.once("error", fail);
   });
 }
 
@@ -408,7 +423,7 @@ export interface DashboardOptions {
 
 type DashboardApi = (
   rest: string, method: string | undefined, query: URLSearchParams,
-  readBody: () => Promise<string>, requestSignal?: AbortSignal,
+  readBody: (signal: AbortSignal) => Promise<string>, requestSignal?: AbortSignal,
 ) => Promise<{ status: number; value: unknown }>;
 
 type DashboardHandler = ((req: IncomingMessage, res: ServerResponse) => Promise<void>) & {
@@ -801,20 +816,34 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         if (method !== "POST") return reply(405, { error: "Method not allowed" });
         const symbol = normalizeSymbol(query.get("symbol"));
         if (!cachedWatchlist().includes(symbol)) return reply(404, { error: "请先加入自选" });
-        if (!["cn", "hk", "us"].includes(watchRegion(symbol)) || /^(sh000|sz399)\d{3}$/.test(symbol)) {
+        const supported = (s: string) => isResearchSymbol(s) && watchRegion(s) !== "fund";
+        if (!supported(symbol)) {
           return reply(400, { error: "仅支持 A 股、港股和美股个股" });
         }
         const view = query.get("view") || "";
         if (!["quality", "valuation", "expectations", "events", "earnings", "dcf", "peers"].includes(view)) {
           return reply(400, { error: "不支持的研究视图" });
         }
-        const text = await readBody();
-        if (text.length > 16384) return reply(413, { error: "研究输入过长" });
+        const text = await readBody(signal);
+        signal.throwIfAborted();
+        if (Buffer.byteLength(text) > MAX_BODY) return reply(413, { error: "研究输入过长" });
         let params: Record<string, unknown>;
         try { params = JSON.parse(text || "{}"); }
         catch { return reply(400, { error: "JSON 请求格式不正确" }); }
         if (!params || typeof params !== "object" || Array.isArray(params)) return reply(400, { error: "无效参数" });
         const command = view === "dcf" || view === "peers" ? view : "desktop";
+        if (view === "peers") {
+          const companies = params.companies;
+          if (!Array.isArray(companies) || companies.length < 2 || companies.length > MAX_COMPARISON) {
+            return reply(400, { error: "请选择 2 至 6 家公司" });
+          }
+          const symbols = companies.map(item => item?.symbol);
+          const watched = new Set(cachedWatchlist());
+          if (!symbols.includes(symbol) || new Set(symbols).size !== symbols.length ||
+              symbols.some(s => !watched.has(s) || !supported(s))) {
+            return reply(400, { error: "请选择不同的自选股票" });
+          }
+        }
         const payload = command === "desktop"
           ? { view, symbol: symbol.replace(/^(sh|sz|bj)(?=\d{6}$)/, ""), cutoff: params.cutoff, events: params.events }
           : params;
@@ -823,10 +852,14 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         signal.throwIfAborted();
         const result = parseJson(raw);
         if (!result || typeof result !== "object" || "error" in result) {
+          if (view === "valuation" && result && typeof result === "object" && "reason" in result && result.reason === "missing_sec_identity") {
+            return reply(502, { error: "美股历史估值需要配置 SEC_USER_AGENT" });
+          }
           return command === "desktop" ? reply(502, {error: view === "events" ? "请检查事件日期、预期口径和行情覆盖" : "数据源暂不可用或缺少可比数据"})
             : reply(422, {error:"请检查参数、折现率和终值假设"});
         }
-        return reply(200, result);
+        // Providers use bare A-share codes. Subsequent DCF and peer actions use the saved spelling.
+        return reply(200, view === "quality" ? { ...result, symbol } : result);
       }
       if (rest === "/api/fundamentals") {
         if (method !== "GET") return reply(405, { error: "Method not allowed" });
@@ -848,7 +881,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
       if (rest === "/api/watchlist") {
         if (method === "GET") return reply(200, { symbols: cachedWatchlist() });
         if (method === "POST") {
-          const text = await readBody();
+          const text = await readBody(signal);
           let body: { op?: string; symbols?: unknown } | null;
           try { body = JSON.parse(text || "{}"); }
           catch { throw new HttpError(400, "JSON 请求格式不正确"); }
@@ -864,7 +897,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         if (method !== "GET") return reply(405, { error: "Method not allowed" });
         const symbols = query.getAll("symbol");
         const watched = new Set(cachedWatchlist());
-        if (symbols.length < 2 || symbols.length > 6 || new Set(symbols).size !== symbols.length || symbols.some(s => !watched.has(s))) {
+        if (symbols.length < 2 || symbols.length > MAX_COMPARISON || new Set(symbols).size !== symbols.length || symbols.some(s => !watched.has(s))) {
           throw new HttpError(400, "请选择 2 至 6 只不同的自选标的");
         }
         const histories: Record<string, unknown> = {};
@@ -922,7 +955,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         assertApiAccess(req);
         const client = rest === "/api/research" || rest === "/api/comparison" || rest === "/api/fundamentals" ? new AbortController() : undefined;
         if (client) res.once("close", () => { if (!res.writableEnded) client.abort(); });
-        const { status, value } = await api(rest, req.method, url.searchParams, () => readBodyText(req), client?.signal);
+        const { status, value } = await api(rest, req.method, url.searchParams, signal => readBodyText(req, signal), client?.signal);
         if (!client?.signal.aborted) sendJson(res, status, value);
         return;
       }

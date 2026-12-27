@@ -1,5 +1,11 @@
 export type Region = "cn" | "hk" | "us" | "jp" | "kr" | "tw";
 export type WatchRegion = Region | "fund" | "advisor";
+export const MAX_COMPARISON = 6;
+
+export function isResearchSymbol(symbol: string): boolean {
+  if (/^(?:(?:sh000|sz399)\d{3}|TIAA\d{6})$/.test(symbol)) return false;
+  return /^(?:(?:sh|sz|bj)?\d{6}|\d{1,5}\.HK|[A-Z][A-Z0-9-]*)$/.test(symbol);
+}
 export type Numeric = number | string | null | undefined;
 export type Direction = "up" | "down" | "flat";
 export type SortKey = "order" | "price" | "change_pct" | "change" | "turnover" | "trend";
