@@ -26,7 +26,8 @@ const STATIC_FILES = new Map([
 ] as const);
 const MAX_WATCHLIST = 30;
 const MAX_PYTHON = 4;
-const INTERACTIVE = -1;
+const INTERACTIVE = -2;
+const RESEARCH = -1;
 const TICK_MS = 10_000;
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -313,18 +314,18 @@ interface Job {
 /** Small priority queue so a burst of trend/stat work never delays quotes. */
 function createPriorityLimiter(limit: number) {
   let active = 0;
-  let background = 0;
+  let longRunning = 0;
   let held = 0;
   const waiting: Array<{ priority: number; start: () => void; cancel: () => void }> = [];
   const next = () => {
     if (held > 0) return;
     while (active < limit && waiting.length) {
       waiting.sort((a, b) => a.priority - b.priority);
-      // Background refreshes leave one slot free for a new user request. When all
-      // workers are serving users, the first vacancy goes to any waiting refresh.
-      if (waiting[0].priority !== INTERACTIVE && background >= limit - 1) return;
-      const refresh = background === 0 && active === limit - 1
-        ? waiting.findIndex(job => job.priority !== INTERACTIVE) : -1;
+      // Research and refresh share the long-running slots. Reserve one for short
+      // requests, and still give refresh the first vacancy after an interactive burst.
+      if (waiting[0].priority !== INTERACTIVE && longRunning >= limit - 1) return;
+      const refresh = longRunning === 0 && active === limit - 1
+        ? waiting.findIndex(job => job.priority > RESEARCH) : -1;
       active++;
       waiting.splice(Math.max(0, refresh), 1)[0].start();
     }
@@ -342,9 +343,9 @@ function createPriorityLimiter(limit: number) {
           priority,
           start: () => {
             signal?.removeEventListener("abort", cancel);
-            if (priority !== INTERACTIVE) background++;
+            if (priority !== INTERACTIVE) longRunning++;
             fn().then(resolve, reject).finally(() => {
-              if (priority !== INTERACTIVE) background--;
+              if (priority !== INTERACTIVE) longRunning--;
               active--;
               next();
             });
@@ -848,7 +849,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         const payload = command === "desktop"
           ? { view, symbol: symbol.replace(/^(sh|sz|bj)(?=\d{6}$)/, ""), cutoff: params.cutoff, events: params.events }
           : params;
-        const raw = await limiter.run(INTERACTIVE, () => withJsonInput(payload, (path: string) =>
+        const raw = await limiter.run(RESEARCH, () => withJsonInput(payload, (path: string) =>
           runPy("stateless_analysis.py", [command, "--input", path], 41_000, signal)), signal);
         signal.throwIfAborted();
         const result = parseJson(raw);

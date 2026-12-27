@@ -72,6 +72,10 @@ def quality(periods, *, financial=False):
         roic = None
         if None not in (op, tax, cap, prev) and min(cap, prev) > 0:
             roic = ratio(op * (1 - tax), (cap + prev) / 2, 100)
+        # A consolidated total may include interest revenue while cost of sales excludes interest.
+        margin, margin_source = g("reported_gross_margin"), "AKShare"
+        if margin is None:
+            margin, margin_source = ratio(g("gross_profit"), sales, 100), "Yahoo"
         result.append(
             dict(
                 row,
@@ -79,7 +83,8 @@ def quality(periods, *, financial=False):
                 fcf=difference(g("operating_cash_flow"), g("capital_expenditure")),
                 roe=ratio(income, equity, 100),
                 net_margin=ratio(income, sales, 100),
-                gross_margin=ratio(g("gross_profit"), sales, 100),
+                gross_margin=None if financial else margin,
+                gross_margin_basis=margin_source if not financial and margin is not None else None,
                 operating_margin=ratio(op, sales, 100),
                 asset_turnover=ratio(sales, assets),
                 leverage=ratio(assets, equity),
@@ -128,7 +133,11 @@ def china_income(symbol, periods):
         end = r["period_end"].replace("-", "")
         if end not in frame or r["currency"] != "CNY":
             continue
+        total = _sanitize(_parse_float(frame[end].get("营业总收入")))
+        if total is not None and total == r.get("revenue"):
+            r["revenue_scope"] = "营业总收入"
         for name, key in [
+            ("毛利率", "reported_gross_margin"),
             ("归母净利润", "parent_income"),
             ("扣非净利润", "adjusted_income"),
             ("稀释每股收益", "reported_diluted_eps"),
@@ -141,7 +150,7 @@ def statements(symbol):
     from stock_data import DAY, _yf_dcf_inputs, cached
 
     # Cache a single dated snapshot. A partial info read must not poison subsequent attempts.
-    raw = cached("desktop-annual-v2:" + symbol, DAY, lambda: _yf_dcf_inputs(symbol, 5, cache_info=False))
+    raw = cached("desktop-annual-v2:" + symbol, DAY, lambda: _yf_dcf_inputs(symbol, 5, desktop=True))
     periods = [
         r
         for r in raw["periods"]
@@ -154,7 +163,7 @@ def statements(symbol):
         try:
             china_income(symbol, periods)
         except Exception:
-            warnings.append("A 股归母、扣非数据暂不可用")
+            warnings.append("A 股财务摘要暂不可用，毛利率仅按可用的 Yahoo 年报数据计算")
     rows = quality(periods, financial=raw["sector"] == "Financial Services")
     snap = raw["snapshot"]
     class_share = bool(_US_CLASS_SHARE_RE.fullmatch(symbol))
@@ -271,13 +280,16 @@ def _nearby_close(prices, target):
 
 
 def expectations(symbol, cutoff=None):
+    from stateless_analysis import iso_day, revisions
     from stock_data import _analyst_consensus, detect_market
     from trading_calendar import market_now
     from value_data import market_date
 
     market = detect_market(symbol)
-    if cutoff and date.fromisoformat(cutoff) > market_now("CN" if market == "A" else market).date():
-        raise ValueError("future cutoff")
+    if cutoff is not None:
+        today = market_now("CN" if market == "A" else market).date()
+        if not isinstance(cutoff, str) or iso_day(cutoff) > today.isoformat():
+            raise ValueError("invalid or future cutoff")
     raw = _analyst_consensus(symbol, cutoff, include_trends=True)
     estimates = [r for r in raw.get("estimates", []) if r["metric"] == "eps"]
     warnings = list(raw.get("warnings", []))
@@ -293,8 +305,6 @@ def expectations(symbol, cutoff=None):
     )
     if cutoff or not any(r.get("trend") for r in estimates):
         return out
-    from stateless_analysis import revisions
-
     info = {}
     try:
         prices = history(symbol, info)

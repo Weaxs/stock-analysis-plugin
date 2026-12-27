@@ -4,7 +4,13 @@ import { api } from "./io.js";
 import type { Notice } from "../fundamentals.js";
 
 type Value = number | null | undefined;
-type Row = Record<string, Value | string> & { period_end: string; currency: string; revenue_basis?: string };
+type Row = Record<string, Value | string> & {
+  period_end: string;
+  currency: string;
+  revenue_basis?: string;
+  revenue_scope?: string;
+  gross_margin_basis?: string;
+};
 interface Report {
   symbol: string;
   class_share?: boolean;
@@ -27,6 +33,7 @@ const warn = (text: string) => el("p", "fin-warning", text);
 const fmt = (v: unknown, suffix = "", scale = 1) =>
   typeof v === "number" && Number.isFinite(v) ? fixed(v * scale, 2) + suffix : "—";
 const pct = (v: Value) => fmt(v, "%", 100);
+const revenueLabel = (r: Row) => [r.revenue_basis, r.revenue_scope].filter(Boolean).join(" · ") || "—";
 function quoteTime(report: Report) {
   const stamp = report.snapshot.regularMarketTime;
   if (!stamp) return "报价时间未知";
@@ -133,7 +140,8 @@ function quality(body: HTMLElement, report: Report) {
       ["年报", ...dates],
       [
         ["报表币种", ...rows.map((r) => r.currency)],
-        ["收入口径", ...rows.map((r) => r.revenue_basis || "—")],
+        ["收入口径", ...rows.map(revenueLabel)],
+        ["毛利率来源", ...rows.map((r) => r.gross_margin_basis || "—")],
       ],
     ),
     note(
@@ -290,7 +298,8 @@ export async function showPeers(symbols: string[]) {
       [
         ["板块", ...reports.map((r) => r.sector || "—")],
         ["财期末", ...latest.map((r) => r.period_end)],
-        ["收入口径", ...latest.map((r) => r.revenue_basis || "—")],
+        ["收入口径", ...latest.map(revenueLabel)],
+        ["毛利率来源", ...latest.map((r) => r.gross_margin_basis || "—")],
         ["报表币种", ...latest.map((r) => r.currency)],
         ["报价时点", ...reports.map(quoteTime)],
         ["交易币种", ...reports.map((r) => r.snapshot.currency || "—")],
@@ -303,22 +312,21 @@ export async function showPeers(symbols: string[]) {
   );
   if (reports.some((r) => r.class_share))
     body.append(note("分类股份的每股净资产可能对应其他类别，PB 留空。"));
-  const companies = reports.map((r, i) => ({
-    symbol: r.symbol,
-    period: latest[i].period_end,
-    metrics: ratios.map(([name, , unit]) => ({
-      name,
-      unit,
-      basis: [
-        r.sector === "Financial Services" ? "financial" : r.sector ? "nonfinancial" : "unknown-" + i,
-        ["sales_growth", "gross_margin", "operating_margin", "net_margin"].includes(name)
-          ? latest[i].revenue_basis || "unknown-" + i
-          : "annual",
-        name === "fcf_yield" ? quoteTime(r).slice(0, 10) : "",
-      ].join("/"),
-      value: latest[i][name] ?? null,
-    })),
-  }));
+  const companies = reports.map((r, i) => {
+    const row = latest[i];
+    const unknown = "unknown-" + i;
+    const industry = r.sector === "Financial Services" ? "financial" : r.sector ? "nonfinancial" : unknown;
+    const revenue = row.revenue_basis ? [row.revenue_basis, row.revenue_scope].join("/") : unknown;
+    const quote = r.snapshot.regularMarketTime ? quoteTime(r).slice(0, 10) : unknown;
+    const metrics = ratios.map(([name, , unit]) => {
+      let basis = "annual";
+      if (["sales_growth", "operating_margin", "net_margin"].includes(name)) basis = revenue;
+      if (name === "gross_margin") basis = revenue + "/" + (row.gross_margin_basis || unknown);
+      if (name === "fcf_yield") basis = quote;
+      return { name, unit, basis: industry + "/" + basis, value: row[name] ?? null };
+    });
+    return { symbol: r.symbol, period: row.period_end, metrics };
+  });
   try {
     const result = await request<{ metrics: Record<string, { comparable: boolean }> }>(cols[0], "peers", ctrl.signal, {
       companies,
@@ -426,7 +434,7 @@ function dcf(body: HTMLElement, report: Report, signal: AbortSignal) {
     note(
       row.period_end +
         " · Yahoo 标准化年报（披露日未知） · " +
-        (row.revenue_basis || "收入缺失") +
+        revenueLabel(row) +
         " · " +
         currency +
         " · 报价 " +

@@ -2231,7 +2231,7 @@ def _yf_financial_symbol(symbol: str) -> str:
     return _yf_hk_symbol(symbol)
 
 
-def _yf_dcf_inputs(symbol: str, periods: int, *, cache_info=True) -> dict:
+def _yf_dcf_inputs(symbol: str, periods: int, *, desktop=False) -> dict:
     import yfinance as yf
 
     ticker = yf.Ticker(_yf_financial_symbol(symbol))
@@ -2240,7 +2240,8 @@ def _yf_dcf_inputs(symbol: str, periods: int, *, cache_info=True) -> dict:
     if any(table is None or table.empty for table in tables):
         warnings.append("Yahoo annual statements incomplete")
     try:
-        info = _yf_info(symbol, ticker) if cache_info else ticker.info
+        # The desktop caches statements and quote together. The shared CLI caches info separately.
+        info = ticker.info if desktop else _yf_info(symbol, ticker)
         currency, reason = info.get("financialCurrency"), "not reported"
     except Exception:
         info, currency, reason = {}, None, "request failed"
@@ -2299,7 +2300,12 @@ def _yf_dcf_inputs(symbol: str, periods: int, *, cache_info=True) -> dict:
             entry[key] = abs(value) if key == "capital_expenditure" and value is not None else value
         if entry["revenue"] is not None:
             entry["revenue_basis"] = "Total Revenue"
-        elif info.get("sector") and info["sector"] != "Financial Services" and cell(0, "Operating Revenue") is not None:
+        elif (
+            desktop
+            and info.get("sector")
+            and info["sector"] != "Financial Services"
+            and cell(0, "Operating Revenue") is not None
+        ):
             entry["revenue"] = cell(0, "Operating Revenue")
             entry["revenue_basis"] = "Operating Revenue"
         # Yahoo "Total Debt" adds lease liabilities; SEC/Lixinger total_debt excludes them.

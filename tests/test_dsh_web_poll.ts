@@ -124,7 +124,22 @@ function payload(tradeDate: string | null = null) {
 }
 let snapshotFailed = false;
 let refreshFailed = false;
+let peerCompanies: { symbol: string; metrics: { name: string; basis: string }[] }[] = [];
 async function fetch(path: string, options: { method?: string; body?: string } = {}) {
+  if (path.startsWith("./api/research?")) {
+    const query = new URL(path, "http://dashboard.local").searchParams;
+    const symbol = query.get("symbol")!;
+    if (query.get("view") === "peers") {
+      peerCompanies = JSON.parse(options.body!).companies;
+      return { ok: true, status: 200, json: async () => ({ metrics: {} }) };
+    }
+    return { ok: true, status: 200, json: async () => ({
+      symbol, sector: "Technology",
+      snapshot: { regularMarketTime: ["AMD", "GOOG"].includes(symbol) ? 1767214800 : null },
+      periods: [{ period_end: "2025-12-31", revenue_basis: "Total Revenue", fcf_yield: 4,
+        gross_margin: 20, gross_margin_basis: symbol === "AAPL" ? "source1" : "source2" }],
+    }) };
+  }
   if (path.startsWith("./api/snapshot")) {
     snapshotCalls.push(path);
     if (snapshotFailed) throw new Error("offline");
@@ -576,6 +591,15 @@ fundAndAdvisor.push(...extra.map(symbol => ({...apple, symbol})));
 await refresh();
 for (const select of extra.slice(0, 5)) clickRow("button[data-select]", { select });
 assert.match(JSON.stringify(byId("watch-compare").children), /基本面对比/);
+const peerButton = byId("watch-compare").children.find(child =>
+  (child as { textContent: string }).textContent === "基本面对比") as { onclick: () => void };
+peerButton.onclick();
+await new Promise(resolve => setTimeout(resolve, 0));
+const peerBasis = (symbol: string, name: string) => peerCompanies.find(c => c.symbol === symbol)!
+  .metrics.find(metric => metric.name === name)!.basis;
+assert.notEqual(peerBasis("AAPL", "fcf_yield"), peerBasis("MSFT", "fcf_yield"), "missing quote dates are not a match");
+assert.equal(peerBasis("AMD", "fcf_yield"), peerBasis("GOOG", "fcf_yield"));
+assert.notEqual(peerBasis("AAPL", "gross_margin"), peerBasis("MSFT", "gross_margin"));
 clickRow("button[data-select]", { select: extra[5] });
 assert.doesNotMatch(JSON.stringify(byId("watch-compare").children), /基本面对比/);
 fundAndAdvisor.splice(-extra.length);

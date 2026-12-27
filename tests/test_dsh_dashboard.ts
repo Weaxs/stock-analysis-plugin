@@ -248,6 +248,43 @@ try {
     }
   }
 
+  // A slow peer comparison cannot occupy the slot needed by short financial requests.
+  {
+    const file = join(temp, "research-under-load.json");
+    const symbols = ["AAPL", "MSFT", "GOOG", "AMD", "AMZN", "NVDA"];
+    writeWatchlist(file, symbols);
+    let started = 0;
+    let valuationStarted = false;
+    let markBusy!: () => void;
+    const busy = new Promise<void>(resolve => { markBusy = resolve; });
+    const dashboard = createDashboardHandler({
+      webDir, watchlistFile: file,
+      runPy: async (_script, args, _timeout, signal) => {
+        if (args[0] === "valuation_history") {
+          valuationStarted = true;
+          return '{"metrics":{"pb":{"current":3}}}';
+        }
+        signal?.throwIfAborted();
+        if (++started === 3) markBusy();
+        return new Promise<string>((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+      },
+    });
+    const requests = symbols.map(symbol => dashboard.api("/api/research", "POST",
+      new URLSearchParams({ symbol, view: "quality" }), async () => "{}"));
+    try {
+      await busy;
+      const valuation = dashboard.api("/api/fundamentals", "GET", new URLSearchParams("symbol=AAPL&view=valuation"), async () => "");
+      assert(valuationStarted, "a short request must reach Python before any provider returns");
+      assert.equal((await valuation).status, 200);
+      assert.equal(started, 3);
+    } finally {
+      dashboard.dispose();
+      const results = await Promise.all(requests);
+      assert(results.every(r => r.status === 499));
+      assert.equal(started, 3, "queued research must not start after cancellation");
+    }
+  }
+
   // Hold every background worker until disposal. A user request must still start.
   {
     const file = join(temp, "busy.json");

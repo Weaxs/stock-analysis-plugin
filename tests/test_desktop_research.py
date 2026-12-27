@@ -21,11 +21,36 @@ def test_statement_coverage(monkeypatch):
         balance_sheet=pd.DataFrame({col: {"Inventory": 20, "Accounts Receivable": 10}}),
     )
     monkeypatch.setattr(yfinance, "Ticker", lambda _: ticker)
-    monkeypatch.setattr(stock_data, "_yf_info", lambda *_: {"financialCurrency": "USD", "sector": "Technology"})
-    row = stock_data._yf_dcf_inputs("AAPL", 5)["periods"][0]
+    ticker.info = {"financialCurrency": "USD", "sector": "Technology"}
+    row = stock_data._yf_dcf_inputs("AAPL", 5, desktop=True)["periods"][0]
     assert row["revenue"] == 100 and row["revenue_basis"] == "Operating Revenue"
     assert row["inventory"] == 20 and row["net_income"] == 12 and row["accounts_receivable"] == 10
     assert row["capital_expenditure"] == 4
+
+
+def test_shared_dcf_does_not_promote_operating_revenue(monkeypatch):
+    from types import SimpleNamespace
+
+    import yfinance
+
+    col = pd.Timestamp("2025-12-31")
+    ticker = SimpleNamespace(
+        income_stmt=pd.DataFrame({col: {"Operating Revenue": 100, "Net Income": 10}}),
+        cashflow=pd.DataFrame({col: {"Operating Cash Flow": 14}}),
+        balance_sheet=pd.DataFrame({col: {"Inventory": 20}}),
+    )
+    monkeypatch.setattr(yfinance, "Ticker", lambda _: ticker)
+    monkeypatch.setattr(stock_data, "_yf_info", lambda *_: {"financialCurrency": "CNY", "sector": "Technology"})
+    monkeypatch.delenv("LIXINGER_TOKEN", raising=False)
+    yahoo = stock_data._dcf_inputs("600519", 1)
+    primary = dict(source="primary", periods=[dict(period_end="2025-12-31", currency="CNY")])
+    for result in (yahoo, stock_data._fill_dcf_rows(primary, yahoo)):
+        row = result["periods"][0]
+        assert row["revenue"] is None and "revenue" in row["missing_fields"]
+        assert "revenue" not in row["field_sources"]
+    ticker.income_stmt.loc["Total Revenue"] = [120]
+    row = stock_data._dcf_inputs("600519", 1)["periods"][0]
+    assert row["revenue"] == 120 and row["revenue_basis"] == "Total Revenue"
 
 
 def run(payload, ok=True):
@@ -124,8 +149,8 @@ def test_financials_do_not_substitute_operating_revenue_for_banks(monkeypatch):
         balance_sheet=pd.DataFrame({col: {"Current Debt": 4}}),
     )
     monkeypatch.setattr(yfinance, "Ticker", lambda _: ticker)
-    monkeypatch.setattr(stock_data, "_yf_info", lambda *_: {"financialCurrency": "USD", "sector": "Financial Services"})
-    row = stock_data._yf_dcf_inputs("JPM", 5)["periods"][0]
+    ticker.info = {"financialCurrency": "USD", "sector": "Financial Services"}
+    row = stock_data._yf_dcf_inputs("JPM", 5, desktop=True)["periods"][0]
     assert row["revenue"] is None
     assert row["debt_incomplete"] is True
 
@@ -604,3 +629,35 @@ def test_class_share_snapshot_does_not_compare_wrong_book_value(monkeypatch):
         assert result["snapshot"]["priceToBook"] is None
         assert result["class_share"] and result["snapshot"]["trailingPE"] == 16.45
     assert research.statements("JPM")["snapshot"]["priceToBook"] == 0.001096
+
+
+def test_china_sales_margin_uses_matching_cny_statement(monkeypatch):
+    import _desktop_research as research
+    import stock_data as provider
+
+    # The provider may include interest in total revenue but subtract only cost of sales.
+    frame = pd.DataFrame({"指标": ["营业总收入", "毛利率"], "20251231": [110, 60], "20241231": [105, 0]})
+    monkeypatch.setattr(provider, "_cached_frame", lambda *args: frame)
+    row = dict(period_end="2025-12-31", currency="CNY", revenue=110, revenue_basis="Operating Revenue", gross_profit=70)
+    rows = [row, dict(row, period_end="2024-12-31", revenue=105), dict(row, period_end="2023-12-31")]
+    research.china_income("600519", rows)
+    missing, zero, latest = research.quality(rows)
+    assert latest["gross_margin"] == 60 and latest["gross_margin_basis"] == "AKShare"
+    assert latest["revenue_scope"] == "营业总收入" and latest["sales_growth"] == pytest.approx(100 * (110 / 105 - 1))
+    assert zero["gross_margin"] == 0
+    assert missing["gross_margin"] == pytest.approx(70 / 110 * 100) and missing["gross_margin_basis"] == "Yahoo"
+    assert research.quality(rows, financial=True)[-1]["gross_margin"] is None
+    usd = [dict(period_end="2025-12-31", currency="USD", revenue=110, gross_profit=70)]
+    research.china_income("600519", usd)
+    assert research.quality(usd)[0]["gross_margin_basis"] == "Yahoo"
+
+
+@pytest.mark.parametrize("cutoff", ["20250301", "2025-W09-6", ""])
+def test_desktop_rejects_ambiguous_cutoffs_before_provider(monkeypatch, cutoff):
+    import _desktop_research as research
+    import stock_data as provider
+
+    monkeypatch.setattr(provider, "_analyst_consensus", lambda *_a, **_kw: pytest.fail("must validate before fetching"))
+    with pytest.raises(ValueError):
+        research.expectations("AAPL", cutoff)
+    run(dict(view="expectations", symbol="AAPL", cutoff=cutoff), ok=False)
