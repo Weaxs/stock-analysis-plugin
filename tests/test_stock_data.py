@@ -1053,3 +1053,63 @@ class Ticker:
         if "--include-consensus" in flags:
             assert result["consensus"]["error"]
             assert "yfinance eps unavailable" in result["consensus"]["warnings"]
+
+
+def test_quotes_in_worker_retires_only_on_timeout(monkeypatch):
+    import json
+    import sys
+    import threading
+    import time
+
+    import stock_data as sd
+
+    import tools._worker as worker
+
+    monkeypatch.setitem(sys.modules, "_worker", worker)
+    monkeypatch.setattr(worker, "_MODULES", {"stock_data.py": sd})
+    monkeypatch.setattr(sd, "QUOTES_DEADLINE", 0.05)
+
+    # Normal batch: no timeout -> retire=False, no os._exit
+    monkeypatch.setattr(sd, "cmd_quote", lambda args: {"symbol": args.symbol, "price": 10.0})
+    ok = worker._execute("stock_data.py", ["quotes", "600519"])
+    assert ok["returncode"] == 0
+    assert ok["retire"] is False
+    assert json.loads(ok["stdout"]) == [{"symbol": "600519", "price": 10.0}]
+
+    # Timed-out batch: thread outlives deadline -> retire=True, no os._exit
+    gate = threading.Event()
+    try:
+
+        def slow_quote(args):
+            gate.wait(2.0)
+            return {"symbol": args.symbol, "price": 10.0}
+
+        monkeypatch.setattr(sd, "cmd_quote", slow_quote)
+        timed = worker._execute("stock_data.py", ["quotes", "600519"])
+        assert timed["returncode"] == 0
+        assert timed["retire"] is True
+        assert json.loads(timed["stdout"]) == [{"error": "quote timed out"}]
+    finally:
+        gate.set()
+        time.sleep(0.01)
+
+    # Hanging Tencent prefetch thread also triggers retire=True even if batch rows finish
+    prefetch_gate = threading.Event()
+    try:
+
+        def slow_prefetch(codes):
+            prefetch_gate.wait(2.0)
+            return {}
+
+        monkeypatch.setattr(sd, "QUOTES_DEADLINE", 5.0)
+        monkeypatch.setattr(sd, "QUOTES_PREFETCH_DEADLINE", 0.02)
+        monkeypatch.setattr(sd, "_tencent_batch_fields", slow_prefetch)
+        monkeypatch.setattr(sd, "cmd_quote", sd._DEFAULT_CMD_QUOTE)
+        monkeypatch.setattr(sd, "_quote_tencent", sd._DEFAULT_QUOTE_TENCENT)
+        monkeypatch.setattr(sd, "_batch", lambda *a, **kw: [{"symbol": "600519", "price": 10.0}])
+        hanging = worker._execute("stock_data.py", ["quotes", "600519,000001"])
+        assert hanging["returncode"] == 0
+        assert hanging["retire"] is True
+    finally:
+        prefetch_gate.set()
+        time.sleep(0.01)

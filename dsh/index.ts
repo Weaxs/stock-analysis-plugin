@@ -12,7 +12,7 @@ import type {} from "@deepseek-ai/dsh-skill";
 import { resolvePython, venvPythonPath } from "../scripts/venv-python.mjs";
 import { registerStockTools } from "./discovery.js";
 import { registerDashboard } from "./dashboard.js";
-import { PythonWorkerPool } from "./worker-pool.js";
+import { PythonWorkerPool } from "../scripts/worker-pool.mjs";
 
 // Indirected so tests can replace the executor without touching node:child_process.
 export const __defaultExecutor = executePython;

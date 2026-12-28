@@ -13,9 +13,22 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from _subproc import utf8_stdio  # noqa: E402
+from _subproc import scrub_secrets, utf8_stdio  # noqa: E402
 
 _MODULES: dict[str, object] = {}
+_active = False
+_retire_requested = False
+
+
+def is_active() -> bool:
+    """True while _worker.py is executing a tool command in-process."""
+    return _active
+
+
+def request_retire() -> None:
+    """Signal that this worker should exit after returning the current response."""
+    global _retire_requested
+    _retire_requested = True
 
 
 def _load_script(script: str):
@@ -44,10 +57,13 @@ def _load_script(script: str):
 
 
 def _execute(script: str, argv: list[str]) -> dict:
+    global _active, _retire_requested
     buf = io.StringIO()
     old_argv = sys.argv
     old_stdin = sys.stdin
     returncode = 0
+    _active = True
+    _retire_requested = False
     try:
         module = _load_script(script)
         main_fn = getattr(module, "main", None)
@@ -67,13 +83,21 @@ def _execute(script: str, argv: list[str]) -> dict:
             returncode = code
         else:
             returncode = 1
-    except Exception:
+    except Exception as exc:
         returncode = 1
+        if not buf.getvalue().strip():
+            buf.write(
+                json.dumps(
+                    {"error": scrub_secrets(f"Python command failed ({type(exc).__name__})")},
+                    ensure_ascii=False,
+                )
+            )
     finally:
+        _active = False
         sys.argv = old_argv
         sys.stdin = old_stdin
     inproc = sys.modules.get("_inproc") or sys.modules.get("tools._inproc")
-    retire = bool(inproc and getattr(inproc, "is_poisoned", lambda: False)())
+    retire = _retire_requested or bool(inproc and getattr(inproc, "is_poisoned", lambda: False)())
     return {"returncode": returncode, "stdout": buf.getvalue(), "retire": retire}
 
 
@@ -107,4 +131,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    sys.modules.setdefault("_worker", sys.modules["__main__"])
     main()

@@ -152,7 +152,7 @@ def _article(url, portfolio_name):
             "source": "youzhiyouxing",
             "partial": True,
         }
-    except Exception:
+    except (requests.RequestException, ValueError, OSError):
         return None
 
 
