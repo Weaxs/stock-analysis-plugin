@@ -207,7 +207,7 @@ def _us_holidays(year: int) -> set[tuple[int, int]]:
     return holidays
 
 
-_CALENDAR_ERRORS = (ImportError, KeyError, ValueError, RuntimeError, OSError)
+_CALENDAR_ERRORS = (ImportError, KeyError, TypeError, ValueError, RuntimeError, OSError)
 
 
 def is_trading_day(market: str, date_str: str = None) -> dict:

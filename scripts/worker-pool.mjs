@@ -148,16 +148,23 @@ export class PythonWorkerPool {
     }
     if (this.inFlight < this.maxConcurrent) {
       this.inFlight += 1;
-      return this.runAcquired(script, args, timeoutMs, signal).finally(() => this.releaseSlot());
+      return this.runAcquired(script, args, timeoutMs, signal, () => this.releaseSlot());
     }
     return this.enqueueSlot(signal).then(
-      () => this.runAcquired(script, args, timeoutMs, signal).finally(() => this.releaseSlot()),
+      () => this.runAcquired(script, args, timeoutMs, signal, () => this.releaseSlot()),
       () => cliJson("", failureMessage({ name: "AbortError" })),
     );
   }
 
-  async runAcquired(script, args, timeoutMs, signal) {
+  async runAcquired(script, args, timeoutMs, signal, releaseSlot) {
+    let slotReleased = false;
+    const releaseSlotOnce = () => {
+      if (slotReleased) return;
+      slotReleased = true;
+      releaseSlot();
+    };
     if (this.disposed || signal?.aborted) {
+      releaseSlotOnce();
       return cliJson("", failureMessage({ name: "AbortError" }));
     }
     if (!this.canPool()) {
@@ -167,6 +174,7 @@ export class PythonWorkerPool {
         return await this.opts.fallback(script, args, timeoutMs, signal);
       } finally {
         this.fallbackActive -= 1;
+        releaseSlotOnce();
       }
     }
     const slot = this.acquireWorker();
@@ -185,15 +193,33 @@ export class PythonWorkerPool {
         proc.stdout?.off("data", onData);
         proc.off("close", onClose);
         proc.off("error", onError);
-        this.active.delete(proc);
       };
 
       const settle = (output, reuse) => {
         if (settled) return;
         settled = true;
         cleanupListeners();
-        if (reuse) this.releaseWorker(slot);
-        else if (!stopping) this.discard(slot);
+        if (reuse) {
+          this.active.delete(proc);
+          this.releaseWorker(slot);
+          releaseSlotOnce();
+        } else if (proc.exitCode === null && proc.signalCode === null) {
+          // Keep the concurrency slot occupied until the retiring worker finishes exiting.
+          const finishRetire = () => {
+            proc.off("close", finishRetire);
+            proc.off("error", finishRetire);
+            this.active.delete(proc);
+            releaseSlotOnce();
+          };
+          proc.once("close", finishRetire);
+          proc.once("error", finishRetire);
+          setProcRef(proc, false);
+          if (!stopping) this.discard(slot);
+        } else {
+          this.active.delete(proc);
+          if (!stopping) this.discard(slot);
+          releaseSlotOnce();
+        }
         resolve(output);
       };
 

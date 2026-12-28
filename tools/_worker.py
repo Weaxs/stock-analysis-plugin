@@ -65,12 +65,12 @@ def _execute(script: str, argv: list[str]) -> dict:
     _active = True
     _retire_requested = False
     try:
+        sys.argv = [str(TOOLS_DIR / script), *argv]
+        sys.stdin = io.StringIO("")
         module = _load_script(script)
         main_fn = getattr(module, "main", None)
         if main_fn is None:
             raise AttributeError(f"{script} has no main()")
-        sys.argv = [str(TOOLS_DIR / script), *argv]
-        sys.stdin = io.StringIO("")
         with contextlib.redirect_stdout(buf):
             ret = main_fn()
         if isinstance(ret, int) and not isinstance(ret, bool):
