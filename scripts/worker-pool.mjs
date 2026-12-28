@@ -177,7 +177,13 @@ export class PythonWorkerPool {
         releaseSlotOnce();
       }
     }
-    const slot = this.acquireWorker();
+    let slot;
+    try {
+      slot = this.acquireWorker();
+    } catch (error) {
+      releaseSlotOnce();
+      throw error;
+    }
     const { proc } = slot;
     setProcRef(proc, true);
     this.active.add(proc);
@@ -213,7 +219,6 @@ export class PythonWorkerPool {
           };
           proc.once("close", finishRetire);
           proc.once("error", finishRetire);
-          setProcRef(proc, false);
           if (!stopping) this.discard(slot);
         } else {
           this.active.delete(proc);

@@ -1445,6 +1445,27 @@ try {
       });
       assert.notStrictEqual(sharedC, sharedA, "sharedWorkerPool replaces disposed pool");
       sharedC.dispose();
+
+      // 11. synchronous setup failure in acquireWorker() releases its concurrency slot
+      let failSetup = true;
+      const flaky = new PythonWorkerPool({
+        pythonBin: () => {
+          if (failSetup) throw new Error("spawn setup failed");
+          return resolvePython(repoRoot);
+        },
+        toolsDir: poolDir,
+        fallback: async () => JSON.stringify({ fallback: true }),
+        maxIdle: 1,
+        maxConcurrent: 1,
+      });
+      try {
+        await assert.rejects(() => flaky.run("probe.py", ["ok1"], 10_000), /spawn setup failed/);
+        failSetup = false;
+        const recovered = JSON.parse(await flaky.run("probe.py", ["ok2"], 10_000));
+        assert.equal(recovered.mode, "ok2", "slot released after synchronous acquireWorker() failure");
+      } finally {
+        flaky.dispose();
+      }
     } finally {
       pool.dispose();
     }
