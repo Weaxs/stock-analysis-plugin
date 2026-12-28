@@ -404,6 +404,21 @@ def _xueqiu_heat(symbol: str) -> dict:
 # --------------- Social Sentiment (market-aware) ---------------
 
 
+def _fetch_sentiment_sources(url_for_source, headers: dict) -> tuple[dict, dict]:
+    """Query the configured sentiment endpoints serially over the pooled Keep-Alive session."""
+    data, errors = {}, {}
+    for source in ("reddit", "twitter", "polymarket"):
+        try:
+            resp = http_get(url_for_source(source), headers=headers, timeout=10)
+            if resp.ok:
+                data[source] = resp.json()
+            else:
+                errors[source] = f"HTTP {resp.status_code}"
+        except Exception as exc:
+            errors[source] = type(exc).__name__
+    return data, errors
+
+
 def get_social_sentiment(symbol: str) -> dict:
     """Market-aware social sentiment. A-shares: eastmoney + xueqiu. US/HK: Reddit/X/Polymarket."""
     result = {"symbol": symbol, "sources": {}}
@@ -433,15 +448,12 @@ def get_social_sentiment(symbol: str) -> dict:
             import requests  # noqa: F401 — verify requests is installed before querying
 
             headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-            # Query the single configured sentiment endpoint serially over the pooled Keep-Alive
-            # session to reuse TCP/TLS without bursting against one bearer credential.
-            for source in ["reddit", "twitter", "polymarket"]:
-                try:
-                    resp = http_get(f"{api_url}/sentiment/{source}/{symbol}", headers=headers, timeout=10)
-                    if resp.ok:
-                        result["sources"][source] = resp.json()
-                except Exception:
-                    continue
+            data, source_errors = _fetch_sentiment_sources(
+                lambda source: f"{api_url}/sentiment/{source}/{symbol}", headers
+            )
+            result["sources"].update(data)
+            if source_errors:
+                result["source_errors"] = source_errors
         except ImportError:
             result["error"] = "requests library not available"
 
@@ -475,15 +487,10 @@ def get_trending_sentiment() -> dict:
         import requests  # noqa: F401 — verify requests is installed before querying
 
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-        # Query the single configured trending endpoint serially over the pooled Keep-Alive
-        # session to reuse TCP/TLS without bursting against one bearer credential.
-        for source in ["reddit", "twitter", "polymarket"]:
-            try:
-                resp = http_get(f"{api_url}/trending/{source}", headers=headers, timeout=10)
-                if resp.ok:
-                    result["trending"][source] = resp.json()
-            except Exception:
-                continue
+        data, source_errors = _fetch_sentiment_sources(lambda source: f"{api_url}/trending/{source}", headers)
+        result["trending"].update(data)
+        if source_errors:
+            result["source_errors"] = source_errors
     except ImportError:
         result["error"] = "requests library not available"
 

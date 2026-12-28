@@ -5,7 +5,6 @@ import argparse
 import contextlib
 import contextvars
 import json
-import logging
 import math
 import os
 import re
@@ -17,12 +16,20 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+if __name__ in ("tools.stock_data", "__main__"):
+    sys.modules.setdefault("stock_data", sys.modules[__name__])
+elif __name__ == "stock_data":
+    with contextlib.suppress(ImportError):
+        import tools as _tools_pkg
+
+        sys.modules.setdefault("tools.stock_data", sys.modules[__name__])
+        if not hasattr(_tools_pkg, "stock_data"):
+            _tools_pkg.stock_data = sys.modules["tools.stock_data"]
 from _cache import CACHE_DIR, DAY, WEEK, atomic_write, cached, cached_values  # noqa: E402
 from _stock_codes import (  # noqa: E402
     _A_INDEX_RE,
     _A_PREFIXED_RE,
     _TENCENT_HK_INDEX,
-    _US_CLASS_SHARE_RE,
     detect_market,
     normalize_stock_code,
 )
@@ -1490,11 +1497,14 @@ def cmd_quote(args):
 QUOTES_DEADLINE = 30  # dsh/dashboard.ts allows the whole process 40 s
 QUOTES_PREFETCH_DEADLINE = 8  # Bound prefetch inside the same total deadline so slow downloads stay isolated
 QUOTES_MAX = 40
+_BATCH_TIMED_OUT = False
 
 
 def _batch(symbols_arg: str, one, label: str, *, deadline: float | None = None, before_slot=None) -> list | dict:
     """Run `one(symbol)` for several symbols in one process for the dsh dashboard; rows follow input order,
     a failure or a row still running at the deadline stays per row."""
+    global _BATCH_TIMED_OUT
+    _BATCH_TIMED_OUT = False
     symbols = [symbol.strip() for symbol in symbols_arg.split(",") if symbol.strip()]
     if not 0 < len(symbols) <= QUOTES_MAX:
         return {"error": f"{label}s takes 1-{QUOTES_MAX} comma-separated symbols"}
@@ -1521,6 +1531,8 @@ def _batch(symbols_arg: str, one, label: str, *, deadline: float | None = None, 
         deadline = time.monotonic() + QUOTES_DEADLINE
     for thread in threads:
         thread.join(max(0, deadline - time.monotonic()))
+    if any(thread.is_alive() for thread in threads):
+        _BATCH_TIMED_OUT = True
     return list(rows)
 
 
@@ -1529,9 +1541,11 @@ _DEFAULT_QUOTE_TENCENT = _quote_tencent
 
 
 def cmd_quotes(args):
+    global _BATCH_TIMED_OUT
     watchlist = getattr(args, "watchlist", False)
     deadline = time.monotonic() + QUOTES_DEADLINE
     prefetch_handle = None
+    prefetch_thread = None
     before_slot = None
     if cmd_quote is _DEFAULT_CMD_QUOTE and _quote_tencent is _DEFAULT_QUOTE_TENCENT:
         symbols = [symbol.strip() for symbol in args.symbols.split(",") if symbol.strip()]
@@ -1562,18 +1576,22 @@ def cmd_quotes(args):
 
                 # Start prefetch asynchronously and wait before acquiring worker slots so non-A rows
                 # never queue behind waiting A-share threads even when 8+ A-share symbols precede them.
-                threading.Thread(target=_run_prefetch, daemon=True).start()
+                prefetch_thread = threading.Thread(target=_run_prefetch, daemon=True)
+                prefetch_thread.start()
                 prefetch_handle = (frozenset(a_codes), _resolve_prefetch)
                 before_slot = lambda symbol: _resolve_prefetch() if symbol in a_symbols else None  # noqa: E731
     token = _TENCENT_PREFETCH.set(prefetch_handle)
     try:
-        return _batch(
+        rows = _batch(
             args.symbols,
             lambda symbol: cmd_quote(argparse.Namespace(symbol=symbol, watchlist=watchlist)),
             "quote",
             deadline=deadline,
             before_slot=before_slot,
         )
+        if prefetch_thread is not None and prefetch_thread.is_alive():
+            _BATCH_TIMED_OUT = True
+        return rows
     finally:
         _TENCENT_PREFETCH.reset(token)
 
@@ -2032,583 +2050,27 @@ def cmd_news(args):
         return _news_search_intel_fallback(args.symbol)
 
 
-# --------------- financials ---------------
+# --------------- financials (extracted to _stock_financials.py) ---------------
 
-
-def _financials_a_row(r) -> dict:
-    return _clean_row(
-        {
-            "report_date": r.get("日期"),
-            "roe": r.get("净资产收益率(%)"),
-            "net_profit_margin": r.get("销售净利率(%)"),
-            "gross_margin": r.get("销售毛利率(%)"),
-            "debt_ratio": r.get("资产负债率(%)"),
-            "current_ratio": r.get("流动比率"),
-        }
-    )
-
-
-def _cached_frame(key, fetch):
-    import pandas as pd
-
-    rows = cached(key, DAY, lambda: [_clean_row(r) for r in fetch().to_dict("records")])
-    return pd.DataFrame(rows)
-
-
-def _yf_info(symbol, ticker):
-    def fetch():
-        info = ticker.info
-        if not isinstance(info, dict) or not any(
-            info.get(k) for k in ("shortName", "longName", "currency", "exchange")
-        ):
-            raise ValueError("Yahoo basic information unavailable")
-        return info
-
-    return cached(f"yf-basic-info:{_yf_hk_symbol(symbol)}", DAY, fetch)
-
-
-def _financials_a_frame(symbol, periods=1, annual=False):
-    """Sina serves one page per report year, and akshare's default start_year=1900 walks every year
-    since listing (~30 requests). Start at the current year and step back only until `periods` rows exist."""
-    import akshare as ak
-    import pandas as pd
-
-    year = _cn_now().year
-    # This year's annual report never exists within this year; one step back covers reports not yet out.
-    first = year - periods if annual else year - -(-periods // 4) + 1
-    for start in (first, first - 1):
-        df = _cached_frame(
-            f"financial-source:{symbol}:{start}",
-            lambda start=start: _akshare_retry(
-                ak.stock_financial_analysis_indicator, symbol=symbol, start_year=str(start)
-            ),
-        )
-        dates = df["日期"].astype(str) if "日期" in df.columns else pd.Series(dtype=str)
-        if (dates.str.endswith("12-31").sum() if annual else len(dates)) >= periods:
-            break
-    return df.sort_values("日期", ascending=False) if "日期" in df.columns else df
-
-
-def financials_a(symbol: str, periods: int = 1, annual: bool = False) -> dict:
-    try:
-        df = _financials_a_frame(symbol, periods, annual)
-        if annual and not df.empty:
-            df = df[df["日期"].astype(str).str.endswith("12-31")]
-        if df is None or df.empty:
-            # error + note coexist (additive): consumers check either key
-            return {"symbol": symbol, "error": "No financial data", "note": "No financial data"}
-        result = {"symbol": symbol, **_financials_a_row(df.iloc[0])}
-        if periods > 1:
-            result["periods"] = [_financials_a_row(r) for r in df.head(periods).to_dict("records")]
-            result["available_periods"] = len(result["periods"])
-        return result
-    except Exception:
-        return {"symbol": symbol, "error": "Financial data unavailable", "note": "Financial data unavailable"}
-
-
-def _yf_financial_periods(t, periods: int) -> list:
-    """Best-effort annual history from yfinance's income statement (t.info is a
-    snapshot only). Silent [] on any failure — multi-period is a bonus, never a blocker."""
-    try:
-        fin = t.financials
-        if fin is None or fin.empty:
-            return []
-        rows = []
-        for col in list(fin.columns)[:periods]:
-            revenue = _sanitize(_parse_float(fin[col].get("Total Revenue")))
-            profit = _sanitize(_parse_float(fin[col].get("Net Income")))
-            gross = _sanitize(_parse_float(fin[col].get("Gross Profit")))
-            rows.append(
-                _clean_row(
-                    {
-                        "period_end": col,
-                        "total_revenue": revenue,
-                        "net_income": profit,
-                        "net_profit_margin": profit / revenue * 100
-                        if profit is not None and revenue and revenue > 0
-                        else None,
-                        "gross_margin": gross / revenue * 100
-                        if gross is not None and revenue and revenue > 0
-                        else None,
-                    }
-                )
-            )
-        return rows
-    except Exception:
-        return []
-
-
-def financials_yf(symbol: str, periods: int = 1, annual: bool = False) -> dict:
-    import yfinance as yf
-
-    t = yf.Ticker(_yf_hk_symbol(symbol))
-    warnings = []
-    try:
-        info = _yf_info(symbol, t)
-    except Exception:
-        info = {}
-        warnings.append("Yahoo snapshot unavailable")
-    result = _clean_row(
-        {
-            "symbol": symbol,
-            "name": info.get("shortName"),
-            "currency": info.get("financialCurrency"),
-            "market_cap": info.get("marketCap"),
-            "market_cap_currency": info.get("currency"),
-            "pe": info.get("trailingPE"),
-            "forward_pe": info.get("forwardPE"),
-            "pb": info.get("priceToBook"),
-            "total_revenue": info.get("totalRevenue"),
-            "net_income": info.get("netIncomeToCommon"),
-            "profit_margin": info.get("profitMargins"),
-            "roe": info.get("returnOnEquity"),
-            "debt_to_equity": info.get("debtToEquity"),
-            "dividend_yield": info.get("dividendYield"),
-            "snapshot_units": {
-                "pe": "trailing",
-                "roe": "ratio",
-                "profit_margin": "ratio",
-                "debt_to_equity": "percent",
-                "dividend_yield": "ratio",
-            },
-        }
-    )
-    if warnings:
-        result["warnings"] = warnings
-    if periods > 1 or (annual and detect_market(symbol) == "HK"):
-        history = cached(f"yf-income-history:{_yf_hk_symbol(symbol)}", DAY, lambda: _yf_financial_periods(t, 40))[
-            :periods
-        ]
-        if detect_market(symbol) == "HK" and annual:
-            try:
-                import akshare as ak
-
-                hk_symbol = _yf_hk_symbol(symbol).split(".")[0].zfill(5)
-                df = _cached_frame(
-                    f"hk-annual-indicators:{hk_symbol}",
-                    lambda: _akshare_retry(
-                        ak.stock_financial_hk_analysis_indicator_em, symbol=hk_symbol, indicator="年度"
-                    ),
-                )
-                if df.empty:
-                    raise ValueError("HK annual indicators unavailable")
-                if df is not None and not df.empty:
-                    df = df.sort_values("REPORT_DATE", ascending=False)
-                    history = [
-                        _clean_row(
-                            {
-                                "report_date": str(r.get("REPORT_DATE"))[:10],
-                                "roe": r.get("ROE_AVG"),
-                                "gross_margin": r.get("GROSS_PROFIT_RATIO"),
-                                "net_profit_margin": r.get("NET_PROFIT_RATIO"),
-                                "currency": r.get("CURRENCY"),
-                            }
-                        )
-                        for r in df.head(periods).to_dict("records")
-                    ]
-            except Exception:
-                result.setdefault("warnings", []).append(
-                    "HK annual indicators unavailable; available Yahoo history retained"
-                )
-        if history:
-            result["periods"] = history
-            result["available_periods"] = len(history)
-            result["requested_periods"] = periods
-            result["history_units"] = {"roe": "percent", "gross_margin": "percent", "net_profit_margin": "percent"}
-    if not info and not result.get("periods"):
-        result["error"] = "Financial data unavailable"
-    return result
-
-
-def _yf_financial_symbol(symbol: str) -> str:
-    if _US_CLASS_SHARE_RE.fullmatch(symbol):
-        return symbol.upper().replace(".", "-")
-    if detect_market(symbol) == "A":
-        code = _cn_code(symbol)
-        if code.startswith("bj"):
-            raise ValueError("Yahoo has no Beijing Stock Exchange statements")
-        return f"{code[2:]}.{'SS' if code.startswith('sh') else 'SZ'}"
-    return _yf_hk_symbol(symbol)
-
-
-def _yf_dcf_inputs(symbol: str, periods: int, *, desktop=False) -> dict:
-    import yfinance as yf
-
-    ticker = yf.Ticker(_yf_financial_symbol(symbol))
-    tables = [ticker.income_stmt, ticker.cashflow, ticker.balance_sheet]
-    warnings = []
-    if any(table is None or table.empty for table in tables):
-        warnings.append("Yahoo annual statements incomplete")
-    try:
-        # The desktop caches statements and quote together. The shared CLI caches info separately.
-        info = ticker.info if desktop else _yf_info(symbol, ticker)
-        currency, reason = info.get("financialCurrency"), "not reported"
-    except Exception:
-        info, currency, reason = {}, None, "request failed"
-    if not currency:
-        warnings.append(f"Yahoo financial currency unavailable ({reason}); rows cannot fill other sources")
-    fields = {
-        "revenue": (0, "Total Revenue"),
-        "net_income": (0, "Net Income"),
-        "consolidated_income": (0, "Net Income Including Noncontrolling Interests"),
-        "gross_profit": (0, "Gross Profit"),
-        "cost": (0, "Cost Of Revenue"),
-        "interest": (0, "Interest Expense"),
-        "eps": (0, "Diluted EPS"),
-        "inventory": (2, "Inventory"),
-        "accounts_receivable": (2, "Accounts Receivable"),
-        "payables": (2, "Accounts Payable"),
-        "total_assets": (2, "Total Assets"),
-        "equity": (2, "Stockholders Equity"),
-        "consolidated_equity": (2, "Total Equity Gross Minority Interest"),
-        "short_debt": (2, "Current Debt"),
-        "buybacks": (1, "Repurchase Of Capital Stock"),
-        "issuance": (1, "Issuance Of Capital Stock"),
-        "dividends": (1, "Cash Dividends Paid"),
-        "stock_compensation": (1, "Stock Based Compensation"),
-        "operating_income": (0, "Operating Income"),
-        "pretax_income": (0, "Pretax Income"),
-        "income_tax": (0, "Tax Provision"),
-        "diluted_shares": (0, "Diluted Average Shares"),
-        "operating_cash_flow": (1, "Operating Cash Flow"),
-        "capital_expenditure": (1, "Capital Expenditure"),
-        "depreciation_amortization": (1, "Depreciation And Amortization"),
-        "cash": (2, "Cash And Cash Equivalents"),
-        "lease_liabilities": (2, "Capital Lease Obligations"),
-        "minority_interest": (2, "Minority Interest"),
-        "shares_outstanding": (2, "Ordinary Shares Number"),
-    }
-    ends = sorted(
-        {str(col)[:10] for table in tables if table is not None and not table.empty for col in table.columns},
-        reverse=True,
-    )[:periods]
-    rows = []
-    for end in ends:
-        entry = {"period_end": end, "currency": currency}
-
-        def cell(index, label, end=end):
-            table = tables[index]
-            column = next((col for col in getattr(table, "columns", []) if str(col)[:10] == end), None)
-            return (
-                _sanitize(_parse_float(table.loc[label, column]))
-                if column is not None and label in table.index
-                else None
-            )
-
-        for key, (index, label) in fields.items():
-            value = cell(index, label)
-            entry[key] = abs(value) if key == "capital_expenditure" and value is not None else value
-        if entry["revenue"] is not None:
-            entry["revenue_basis"] = "Total Revenue"
-        elif (
-            desktop
-            and info.get("sector")
-            and info["sector"] != "Financial Services"
-            and cell(0, "Operating Revenue") is not None
-        ):
-            entry["revenue"] = cell(0, "Operating Revenue")
-            entry["revenue_basis"] = "Operating Revenue"
-        # Yahoo "Total Debt" adds lease liabilities; SEC/Lixinger total_debt excludes them.
-        debt = [value for value in (cell(2, "Current Debt"), cell(2, "Long Term Debt")) if value is not None]
-        entry["debt_incomplete"] = len(debt) != 2
-        entry["total_debt"] = sum(debt) if not entry["debt_incomplete"] else None
-        rows.append(entry)
-    if not rows:
-        raise ValueError("Yahoo annual statements unavailable")
-    return {
-        "source": "yfinance",
-        "sector": info.get("sector"),
-        "snapshot": {
-            key: info.get(key)
-            for key in (
-                "trailingPE",
-                "forwardPE",
-                "priceToBook",
-                "currency",
-                "currentPrice",
-                "marketCap",
-                "regularMarketTime",
-            )
-        },
-        "periods": rows,
-        "warnings": warnings,
-    }
-
-
-DCF_FIELDS = (
-    "revenue",
-    "operating_income",
-    "pretax_income",
-    "income_tax",
-    "operating_cash_flow",
-    "capital_expenditure",
-    "depreciation_amortization",
-    "cash",
-    "total_debt",
-    "lease_liabilities",
-    "minority_interest",
-    "diluted_shares",
-    "shares_outstanding",
+from _stock_financials import (  # noqa: E402, F401
+    DCF_FIELDS,
+    _analyst_consensus,
+    _cached_frame,
+    _dcf_inputs,
+    _fill_dcf_rows,
+    _financials,
+    _financials_a_frame,
+    _financials_a_row,
+    _financials_without_dcf,
+    _quiet_yfinance,
+    _yf_dcf_inputs,
+    _yf_financial_periods,
+    _yf_financial_symbol,
+    _yf_info,
+    cmd_financials,
+    financials_a,
+    financials_yf,
 )
-
-
-def _fill_dcf_rows(result: dict, fallback: dict | None) -> dict:
-    """Fill null primary fields from Yahoo for the same fiscal period and currency, recording each field's source."""
-    for row in result["periods"]:
-        match = None
-        if fallback:
-            end = datetime.fromisoformat(row["period_end"]).date()
-            match = next(
-                (
-                    other
-                    for other in fallback["periods"]
-                    if abs((datetime.fromisoformat(other["period_end"]).date() - end).days) <= 10
-                    and other.get("currency")
-                    and other.get("currency") == row.get("currency")
-                ),
-                None,
-            )
-        sources = {}
-        for key in DCF_FIELDS:
-            # Yahoo leases are finance-lease-only "Capital Lease Obligations"; never mix them into another source.
-            if row.get(key) is None and match and match.get(key) is not None and key != "lease_liabilities":
-                row[key], sources[key] = match[key], fallback["source"]
-                if key == "revenue" and match.get("revenue_basis"):
-                    row["revenue_basis"] = match["revenue_basis"]
-            elif row.get(key) is not None:
-                sources[key] = result["source"]
-            else:
-                row[key] = None
-        pretax, tax = row["pretax_income"], row["income_tax"]
-        row["effective_tax_rate"] = tax / pretax if tax is not None and pretax and pretax > 0 else None
-        row["field_sources"] = sources
-        row["missing_fields"] = [key for key in DCF_FIELDS if row[key] is None]
-    result["units"] = {"amounts": "reported currency units", "shares": "shares", "effective_tax_rate": "ratio"}
-    return result
-
-
-def _dcf_inputs(symbol: str, periods: int) -> dict:
-    market = detect_market(symbol)
-    if market not in ("A", "HK", "US"):
-        return {"error": "DCF inputs support A, HK and US stocks only"}
-    warnings, primary = [], None
-    if market == "US" or os.environ.get("LIXINGER_TOKEN"):
-        label = "SEC companyfacts" if market == "US" else f"Lixinger {market}"
-        try:
-            if market == "US":
-                import sec_edgar
-
-                primary = sec_edgar.dcf_inputs(symbol, periods)
-            else:
-                import lixinger
-
-                code = _cn_code(symbol)[2:] if market == "A" else symbol.split(".")[0].zfill(5)
-                primary = lixinger.dcf_inputs("cn" if market == "A" else "hk", code, periods)
-        except Exception as e:
-            warnings.append(f"{label} unavailable: {error_message(e)}; Yahoo fallback used")
-    try:
-        yahoo = _yf_dcf_inputs(symbol, periods)
-    except Exception as e:
-        if primary is None:
-            return {"error": f"DCF inputs unavailable: {error_message(e)}", "warnings": warnings}
-        yahoo = None
-        warnings.append(f"Yahoo fill unavailable: {error_message(e)}")
-    result = _fill_dcf_rows(primary or yahoo, yahoo if primary else None)
-    if yahoo:
-        warnings.append("Yahoo standardized annual statements; verify against filings before valuation.")
-        if primary:
-            warnings.extend(yahoo["warnings"])
-        else:
-            warnings.append("lease_liabilities is Yahoo Capital Lease Obligations (may omit operating leases).")
-    result["warnings"] = warnings + result["warnings"]
-    return result
-
-
-@contextlib.contextmanager
-def _quiet_yfinance():
-    # yfinance logs full HTTP response bodies even when it returns empty tables.
-    logger = logging.getLogger("yfinance")
-    thread = threading.get_ident()
-
-    def other_thread(record):
-        return record.thread != thread
-
-    logger.addFilter(other_thread)
-    try:
-        yield
-    finally:
-        logger.removeFilter(other_thread)
-
-
-def cmd_financials(args):
-    with _quiet_yfinance():
-        return _financials(args)
-
-
-def _analyst_consensus(symbol, cutoff, **options):
-    from _consensus import consensus
-
-    market = detect_market(symbol)
-    code = _cn_code(symbol) if market == "A" else symbol
-    return consensus(code, market, _yf_financial_symbol, cutoff, _tushare, **options)
-
-
-def _financials(args):
-    periods = getattr(args, "periods", 1)
-    if not 1 <= periods <= 40:
-        return {"error": f"periods must be between 1 and 40, got {periods}"}
-    annual = getattr(args, "annual", False)
-    market = detect_market(args.symbol)
-    as_of = getattr(args, "as_of", None)
-    if as_of is not None:
-        try:
-            as_of_day = date.fromisoformat(as_of)
-            if as_of_day.isoformat() != as_of or as_of_day > datetime.now(timezone.utc).date():
-                raise ValueError
-        except (TypeError, ValueError):
-            return {"error": "as_of must be YYYY-MM-DD, no later than today (UTC)"}
-    cutoff = getattr(args, "consensus_as_of", None)
-    if cutoff is not None:
-        try:
-            day = date.fromisoformat(cutoff)
-            if day.isoformat() != cutoff or day > datetime.now(timezone.utc).date():
-                raise ValueError
-        except (TypeError, ValueError):
-            return {"error": "consensus_as_of must be YYYY-MM-DD, no later than today (UTC)"}
-    if as_of is not None and cutoff is not None and cutoff > as_of:
-        return {"error": "consensus_as_of cannot be later than as_of"}
-    if as_of is not None and getattr(args, "include_dcf_inputs", False):
-        return {"error": "include_dcf_inputs is not supported with as_of (DCF inputs are not point-in-time)"}
-    if as_of is not None and market == "US":
-        try:
-            from sec_edgar import pit_financials
-
-            pit = pit_financials(args.symbol, as_of=as_of, periods=periods, annual=annual)
-            result = {
-                "symbol": args.symbol,
-                "name": pit.get("name"),
-                "source": pit["source"],
-                "currency": pit["currency"],
-                "as_of": as_of,
-                "report_date": pit["periods"][0]["report_date"] if pit["periods"] else None,
-                "periods": pit["periods"],
-                "available_periods": len(pit["periods"]),
-                "pit": pit,
-                "warnings": list(pit.get("warnings", [])),
-            }
-        except Exception as e:
-            result = {"error": error_message(e)}
-    else:
-        raw_result = _financials_without_dcf(args, periods, annual, market)
-        if as_of is not None and "error" not in raw_result:
-            raw_periods = raw_result.get("periods")
-            if raw_periods is None:
-                raw_periods = [raw_result] if raw_result.get("report_date") else []
-            has_disclosure_dates = any(isinstance(row, dict) and row.get("disclosure_date") for row in raw_periods)
-            base_warnings = list(raw_result.get("warnings") or [])
-            if has_disclosure_dates:
-                filtered = [
-                    row
-                    for row in raw_periods
-                    if isinstance(row, dict) and row.get("disclosure_date") and row["disclosure_date"] <= as_of
-                ][:periods]
-                pit_info = {
-                    "as_of": as_of,
-                    "pit_status": "disclosure_date_filtered_no_revision_history",
-                    "periods_before_filter": len(raw_periods),
-                    "periods_after_filter": len(filtered),
-                    "subsequent_revisions": [],
-                    "warnings": [
-                        "Filtered by disclosure_date <= as_of; provider returns latest restated figures and does not expose pre-restatement filing history."
-                    ],
-                }
-            else:
-                filtered = []
-                pit_info = {
-                    "as_of": as_of,
-                    "pit_status": "restated_only_unavailable",
-                    "periods_before_filter": len(raw_periods),
-                    "periods_after_filter": 0,
-                    "subsequent_revisions": [],
-                    "warnings": [
-                        f"Point-in-time financials as of {as_of} are unavailable for market {market} from current free provider (no disclosure_date or filing revision history); restated latest periods and top-level snapshot fields were withheld to prevent look-ahead bias."
-                    ],
-                }
-            # Rebuild a clean dict so latest top-level snapshot metrics never leak past as_of.
-            result = {
-                "symbol": raw_result.get("symbol", args.symbol),
-                **({"name": raw_result["name"]} if raw_result.get("name") is not None else {}),
-                **({"source": raw_result["source"]} if raw_result.get("source") is not None else {}),
-                **({"currency": filtered[0]["currency"]} if filtered and filtered[0].get("currency") else {}),
-                **{
-                    key: raw_result[key]
-                    for key in ("history_units", "accounting_basis")
-                    if filtered and key in raw_result
-                },
-                "as_of": as_of,
-                "report_date": filtered[0].get("report_date") if filtered else None,
-                "periods": filtered,
-                "available_periods": len(filtered),
-                "pit": pit_info,
-                "warnings": base_warnings + pit_info["warnings"],
-            }
-        else:
-            result = raw_result
-    if getattr(args, "include_dcf_inputs", False) and "error" not in result:
-        result["dcf_inputs"] = _dcf_inputs(args.symbol, periods)
-    if cutoff or getattr(args, "include_consensus", False):
-        result["consensus"] = _analyst_consensus(args.symbol, cutoff or as_of)
-        if "error" in result and "error" not in result["consensus"]:
-            result["financials_error"] = result.pop("error")
-            result["symbol"] = args.symbol
-    return result
-
-
-def _financials_without_dcf(args, periods, annual, market):
-    try:
-        if market == "HK":
-            if os.environ.get("LIXINGER_TOKEN"):
-                try:
-                    from lixinger import financials_hk
-
-                    historical = getattr(args, "as_of", None) is not None
-                    result = {
-                        "symbol": args.symbol,
-                        **financials_hk(args.symbol.split(".")[0].zfill(5), None if historical else periods, annual),
-                    }
-                    if historical:
-                        return result
-                    snapshot = financials_yf(args.symbol, 1, False)
-                    result.update(
-                        {
-                            key: value
-                            for key, value in snapshot.items()
-                            if key not in ("warnings", "error") and (not snapshot.get("error") or value is not None)
-                        }
-                    )
-                    result["snapshot_available"] = not snapshot.get("error")
-                    result["snapshot_source"] = "yfinance" if result["snapshot_available"] else None
-                    if result["snapshot_available"]:
-                        result["report_date"] = snapshot.get("report_date")
-                    if snapshot.get("warnings"):
-                        result.setdefault("warnings", []).extend(snapshot["warnings"])
-                    return result
-                except Exception:
-                    warning = "Lixinger HK unavailable (permissions/company type/provider); existing sources retained"
-            else:
-                warning = "LIXINGER_TOKEN not configured; extended HK financial history unavailable"
-            result = financials_yf(args.symbol, periods, annual)
-            result.setdefault("warnings", []).append(warning)
-            result.setdefault("source", "yfinance/eastmoney")
-            if len(result.get("periods", [])) < periods:
-                result["warnings"].append("Requested HK financial history incomplete")
-            return result
-        return (
-            financials_a(args.symbol, periods, annual) if market == "A" else financials_yf(args.symbol, periods, annual)
-        )
-    except Exception as e:
-        return {"error": error_message(e)}
-
 
 # --------------- market_snapshot ---------------
 
@@ -3411,7 +2873,7 @@ def _disk_cache_get(key: str):
         path = _DATA_CACHE_DIR / f"{key}.json"
         if path.exists() and time.time() - path.stat().st_mtime < _DATA_CACHE_TTL:
             return json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
+    except (OSError, ValueError, TypeError):
         pass
     return None
 
@@ -3420,7 +2882,7 @@ def _disk_cache_set(key: str, data):
     try:
         with atomic_write(_DATA_CACHE_DIR / f"{key}.json") as stream:
             json.dump(data, stream, ensure_ascii=False, allow_nan=False)
-    except Exception:
+    except (OSError, ValueError, TypeError):
         pass
 
 
@@ -4043,403 +3505,23 @@ def cmd_fundamental_context(args):
         return {"error": error_message(e)}
 
 
-# --------------- short-term sentiment: limit_up_pool / dragon_tiger / hot_stocks (A-share only) ---------------
+# --------------- short-term sentiment / margin / northbound (extracted to _stock_short_term.py) ---------------
 
-
-def _resolve_cn_data_date(raw: str) -> tuple[datetime, datetime]:
-    """Resolve a requested date (YYYYMMDD) to the CN trading day its data belongs to.
-
-    eastmoney's zt-pool/LHB endpoints silently clamp any date later than the latest
-    trading day to that day and answer EMPTY for past non-trading days, so the
-    requested date never proves the data's date (issue #31). Returns
-    (requested, data_date) as datetimes — data_date is the last trading day at or
-    before min(requested, today): weekends, holidays and future dates all resolve
-    backward. Raises ValueError on malformed input."""
-    from trading_calendar import cn_trade_dates  # flat sibling import
-
-    req = datetime.strptime(raw, "%Y%m%d")
-    d = min(req, _cn_now().replace(hour=0, minute=0, second=0, microsecond=0))
-    trade_dates = cn_trade_dates(d.year)
-    if d.month == 1:  # the walk-back can cross into December of the previous year
-        trade_dates |= cn_trade_dates(d.year - 1)
-    for _ in range(20):  # 春节/国庆 plus adjoining weekends fit well within 20 days
-        # empty trade-date set (calendar fetch failed) → weekday-only approximation
-        if d.weekday() < 5 and (not trade_dates or d.strftime("%Y-%m-%d") in trade_dates):
-            break
-        d -= timedelta(days=1)
-    return req, d
-
-
-def cmd_limit_up_pool(args):
-    """A-share limit-up pool (涨停池) for one trading day via eastmoney.
-
-    The requested date is first resolved to the trading day the data belongs to
-    (_resolve_cn_data_date); when they differ the payload carries requested_date
-    and stale=True so a weekend/future request can't be misread as that day's pool.
-    Known limitation: on a trading day before that day's pool is published, the
-    request resolves to itself and no stale label is emitted (the zt-pool payload
-    carries no date column to cross-check against)."""
-    try:
-        req, data_day = _resolve_cn_data_date((args.date or _cn_now().strftime("%Y%m%d")).replace("-", ""))
-    except ValueError:
-        return {"error": f"limit_up_pool: invalid --date {args.date!r} (want YYYYMMDD)"}
-    date = data_day.strftime("%Y%m%d")
-    requested = req.strftime("%Y%m%d")
-    result = {"date": date}
-    if req != data_day:
-        result["requested_date"] = requested
-        result["stale"] = True
-        result["note"] = f"{requested} is not a trading day or has no data yet; showing the last trading day {date}"
-    try:
-        import akshare as ak
-
-        df = _akshare_retry(ak.stock_zt_pool_em, date=date)
-        if df is None or df.empty:
-            result["count"] = 0
-            result["max_consecutive_boards"] = 0
-            result["pool"] = []
-            if date != requested:
-                result["note"] = (
-                    f"{requested} is not a trading day or has no data yet; "
-                    f"last trading day {date} has no limit-up pool data"
-                )
-            else:
-                result["note"] = f"no limit-up pool data for {date}"
-            return result
-        col_map = {
-            "代码": "code",
-            "名称": "name",
-            "涨跌幅": "change_pct",
-            "最新价": "price",
-            "成交额": "turnover",
-            "流通市值": "float_market_cap",
-            "总市值": "total_market_cap",
-            "换手率": "turnover_rate",
-            "封板资金": "seal_amount",
-            "首次封板时间": "first_seal_time",
-            "最后封板时间": "last_seal_time",
-            "炸板次数": "break_count",
-            "涨停统计": "limit_up_stat",
-            "连板数": "consecutive_boards",
-            "所属行业": "industry",
-        }
-        df = df.rename(columns=col_map)
-        keep = [c for c in col_map.values() if c in df.columns]
-        pool = [_clean_row(r) for r in df[keep].to_dict("records")]
-        boards = [r["consecutive_boards"] for r in pool if isinstance(r.get("consecutive_boards"), (int, float))]
-        result["count"] = len(pool)
-        result["max_consecutive_boards"] = max(boards) if boards else 0
-        result["pool"] = pool
-        return result
-    except Exception as e:
-        return {"error": f"limit_up_pool date={requested}: {error_message(e)}"}
-
-
-def _dragon_tiger_em(raw: str) -> list:
-    """Eastmoney 龙虎榜 via akshare stock_lhb_detail_em."""
-    import akshare as ak
-    import pandas as pd
-
-    df = _akshare_retry(ak.stock_lhb_detail_em, start_date=raw, end_date=raw)
-    if df is None or df.empty:
-        return []
-    col_map = {
-        "代码": "code",
-        "名称": "name",
-        "上榜日": "list_date",
-        "收盘价": "close",
-        "涨跌幅": "change_pct",
-        "龙虎榜净买额": "net_buy",
-        "龙虎榜买入额": "buy_amount",
-        "龙虎榜卖出额": "sell_amount",
-        "龙虎榜成交额": "lhb_turnover",
-        "上榜原因": "reason",
-        "解读": "interpretation",
-    }
-    df = df.rename(columns=col_map)
-    keep = [c for c in col_map.values() if c in df.columns]
-    df = df[keep]
-    if "net_buy" in df.columns:
-        df["net_buy"] = pd.to_numeric(df["net_buy"], errors="coerce")
-    return [_clean_row(r) for r in df.to_dict("records")]
-
-
-def _dragon_tiger_sina(raw: str) -> list:
-    """Sina 龙虎榜每日详情 via akshare stock_lhb_detail_daily_sina.
-
-    Sina has no 涨跌幅/净买额/买入额/卖出额/上榜日/解读 — its 指标 column is the
-    listing reason and list_date is filled from the query date. A stock listed for
-    several reasons appears once per reason (sina's page layout)."""
-    import akshare as ak
-
-    df = _akshare_retry(ak.stock_lhb_detail_daily_sina, date=raw)
-    if df is None or df.empty:
-        return []
-    col_map = {
-        "股票代码": "code",
-        "股票名称": "name",
-        "收盘价": "close",
-        "指标": "reason",
-    }
-    df = df.rename(columns=col_map)
-    keep = [c for c in col_map.values() if c in df.columns]
-    rows = [_clean_row(r) for r in df[keep].to_dict("records")]
-    date_iso = f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}"
-    for r in rows:
-        r["list_date"] = date_iso
-    return rows
-
-
-def cmd_dragon_tiger(args):
-    """A-share dragon-tiger list (龙虎榜) for one trading day: eastmoney → sina.
-
-    Same date resolution as cmd_limit_up_pool (issue #31): a non-trading or future
-    date is served the last trading day's list, labeled with requested_date and
-    stale=True."""
-    try:
-        req, data_day = _resolve_cn_data_date((args.date or _cn_now().strftime("%Y-%m-%d")).replace("-", ""))
-    except ValueError:
-        return {"error": f"dragon_tiger: invalid --date {args.date!r} (want YYYY-MM-DD)"}
-    raw = data_day.strftime("%Y%m%d")
-    date = data_day.strftime("%Y-%m-%d")
-    requested_iso = req.strftime("%Y-%m-%d")
-    sources = [
-        _sourced("eastmoney", lambda: _dragon_tiger_em(raw)),
-        _sourced("sina", lambda: _dragon_tiger_sina(raw)),
-    ]
-    try:
-        rows = _failover(sources, label=f"dragon_tiger:{raw}")
-    except Exception as e:
-        return {"error": error_message(e)}
-    stale = req != data_day
-    if not rows:
-        result = {"date": date, "count": 0, "items": []}
-        if stale:
-            result["requested_date"] = requested_iso
-            result["stale"] = True
-            result["note"] = (
-                f"{requested_iso} is not a trading day or has no data yet; "
-                f"last trading day {date} has no dragon-tiger data"
-            )
-        else:
-            result["note"] = f"no dragon-tiger data for {date}"
-        return result
-    source = rows[0]["source"]
-    if args.symbol:
-        m = re.fullmatch(r"(?:sh|sz|bj)(\d{6})", str(args.symbol), re.IGNORECASE)
-        want = m.group(1) if m else str(args.symbol)
-        rows = [r for r in rows if str(r.get("code")) == want]
-    if any(isinstance(r.get("net_buy"), (int, float)) for r in rows):
-        rows = sorted(
-            rows,
-            key=lambda r: abs(r["net_buy"]) if isinstance(r.get("net_buy"), (int, float)) else 0,
-            reverse=True,
-        )
-    items = [{k: v for k, v in r.items() if k != "source"} for r in rows[: args.top]]
-    result = {"date": date, "count": len(items), "items": items, "source": source}
-    if stale:
-        result["requested_date"] = requested_iso
-        result["stale"] = True
-        result["note"] = f"{requested_iso} is not a trading day or has no data yet; showing the last trading day {date}"
-    return result
-
-
-def _strip_exchange_prefix(row: dict) -> dict:
-    """Bare the exchange prefix on row["code"] ("SZ000001" → "000001", original kept in
-    code_full). Bare 6-digit codes pass through unchanged."""
-    m = re.fullmatch(r"(sh|sz|bj)(\d{6})", str(row.get("code") or ""), re.IGNORECASE)
-    if m:
-        row["code_full"] = row["code"]
-        row["code"] = m.group(2)
-    return row
-
-
-def _hot_stocks_em() -> list:
-    """Eastmoney 人气榜 via akshare stock_hot_rank_em."""
-    import akshare as ak
-
-    df = _akshare_retry(ak.stock_hot_rank_em)
-    if df is None or df.empty:
-        return []
-    col_map = {
-        "当前排名": "rank",
-        "代码": "code",
-        "股票名称": "name",
-        "最新价": "price",
-        "涨跌幅": "change_pct",
-    }
-    df = df.rename(columns=col_map)
-    keep = [c for c in col_map.values() if c in df.columns]
-    return [_strip_exchange_prefix(_clean_row(r)) for r in df[keep].to_dict("records")]
-
-
-def _hot_stocks_baidu() -> list:
-    """Baidu 股市通热搜 via akshare stock_hot_search_baidu. No code/price columns —
-    only the stock name — and 涨跌幅 strings carry a % suffix."""
-    import akshare as ak
-
-    df = _akshare_retry(
-        ak.stock_hot_search_baidu,
-        symbol="A股",
-        date=_cn_now().strftime("%Y%m%d"),
-        time="今日",
-    )
-    if df is None or df.empty:
-        return []
-    rows = []
-    for i, r in enumerate(df.to_dict("records"), 1):
-        pct = str(r.get("涨跌幅") or "").replace("%", "")
-        rows.append(_clean_row({"rank": i, "name": r.get("名称/代码"), "change_pct": _parse_float(pct)}))
-    return rows
-
-
-def cmd_hot_stocks(args):
-    """A-share popularity ranking (人气榜): eastmoney → baidu.
-
-    The xueqiu leg was dropped: akshare's stock_hot_follow_xq accepts no user token
-    and its built-in xq_a_token is stale (xueqiu answers 400016), so the leg could
-    never win — failover errors now name only the sources that actually ran."""
-    sources = [
-        _sourced("eastmoney", _hot_stocks_em),
-        _sourced("baidu", _hot_stocks_baidu),
-    ]
-    try:
-        rows = _failover(sources, label="hot_stocks")
-    except Exception as e:
-        return {"error": error_message(e)}
-    if not rows:
-        return {"count": 0, "items": [], "note": "no hot-rank data available"}
-    items = [{k: v for k, v in r.items() if k != "source"} for r in rows[: args.top]]
-    return {"count": len(items), "items": items, "source": rows[0]["source"]}
-
-
-# --------------- margin_trading / northbound_flow (A-share only) ---------------
-
-# Eastmoney per-stock margin detail (RPTA_WEB_RZRQ_GGMX) → output keys
-_MARGIN_COLUMNS = {
-    "SCODE": "symbol",
-    "SECNAME": "name",
-    "RZYE": "margin_balance",
-    "RZMRE": "margin_buy",
-    "RZCHE": "margin_repay",
-    "RQYL": "short_balance_shares",
-    "RQMCL": "short_sell_shares",
-    "RQCHL": "short_repay_shares",
-    "RQYE": "short_balance",
-    "RZRQYE": "total_balance",
-}
-
-
-def cmd_margin_trading(args):
-    """Per-stock margin trading detail (融资融券) for the last N trading days, newest first.
-
-    One server-filtered eastmoney query returns exactly this stock's rows (两融明细 T 日晚间才发布 —
-    a morning run ends at the previous day)."""
-    if detect_market(args.symbol) != "A":
-        return {"error": "margin_trading only available for A-shares"}
-    days = getattr(args, "days", 10)
-    if days < 1:
-        return {"error": f"days must be a positive integer, got {days}"}
-    days = min(days, 60)
-    bare = _cn_code(args.symbol)[2:]
-    try:
-        with socket_timeout(25):
-            _, records = _em_datacenter("RPTA_WEB_RZRQ_GGMX", f'(SCODE="{bare}")', "DATE", days)
-        rows = [
-            _clean_row(
-                {"date": str(r.get("DATE", ""))[:10]} | {key: r.get(col) for col, key in _MARGIN_COLUMNS.items()}
-            )
-            for r in records
-        ]
-        if not rows:
-            return {"symbol": args.symbol, "error": f"no margin trading data for {args.symbol} (可能不是两融标的)"}
-        if getattr(args, "include_ratio", False):
-            try:
-                with socket_timeout(25):
-                    history = (
-                        _failover(
-                            [
-                                ("akshare", lambda: _kline_akshare(bare, "daily", days + 10)),
-                                ("efinance", lambda: _kline_efinance(bare, "daily", days + 10)),
-                                ("baostock", lambda: _kline_baostock(bare, "daily", days + 10)),
-                            ],
-                            label=f"margin_turnover:{bare}",
-                        )
-                        or []
-                    )
-                    turnovers = {str(r.get("date"))[:10]: _sanitize(_parse_float(r.get("turnover"))) for r in history}
-            except Exception:
-                turnovers = {}
-            for row in rows:
-                turnover = turnovers.get(row["date"])
-                buy = _sanitize(_parse_float(row.get("margin_buy")))
-                row["turnover"] = turnover
-                row["margin_buy_ratio_pct"] = (
-                    round(buy / turnover * 100, 4) if buy is not None and turnover and turnover > 0 else None
-                )
-                if row["margin_buy_ratio_pct"] is None:
-                    row["margin_buy_ratio_note"] = "matching-date CNY turnover unavailable"
-        return rows
-    except Exception as e:
-        return {"error": error_message(e)}
-
-
-def _northbound_row_is_shell(row: dict) -> bool:
-    """停披期空壳行：date 之外每个数据字段都是 None。持股市值在停披后被回填 0.0
-    （北向持仓市值约 1.9 万亿，0 是缺失哨兵而非真实值），视同 None。"""
-    for k, v in row.items():
-        if k == "date" or v is None:
-            continue
-        if k == "hold_market_cap" and not v:
-            continue
-        return False
-    return True
-
-
-def cmd_northbound_flow(args):
-    """Market-level northbound (北向资金) flow history via eastmoney hsgt history.
-
-    Data caliber: the exchanges stopped publishing daily northbound net-buy after
-    2024-08-16 — later rows are shells (date only, flow fields all None,
-    持股市值 backfilled 0.0) except quarter-end rows, which still disclose
-    持股市值. Shell rows are filtered out of the tail(days) window; when nothing
-    real remains, a clean error explains the disclosure stop (increase days to
-    reach pre-2024-08 history). The series comes back ascending — returned
-    newest-first."""
-    days = getattr(args, "days", 10)
-    if days < 1:
-        return {"error": f"days must be a positive integer, got {days}"}
-    try:
-        import akshare as ak
-
-        with socket_timeout(25):
-            df = _akshare_retry(ak.stock_hsgt_hist_em, symbol="北向资金")
-        if df is None or df.empty:
-            return {"error": "northbound flow data unavailable"}
-        col_map = {
-            "日期": "date",
-            "当日成交净买额": "net_buy",
-            "买入成交额": "buy_turnover",
-            "卖出成交额": "sell_turnover",
-            "历史累计净买额": "accum_net_buy",
-            "持股市值": "hold_market_cap",
-        }
-        df = df.rename(columns=col_map)
-        keep = [c for c in col_map.values() if c in df.columns]
-        rows = [_clean_row(r) for r in df[keep].tail(days).to_dict("records")]
-        rows = [r for r in rows if not _northbound_row_is_shell(r)]
-        if not rows:
-            return {
-                "error": (
-                    "北向资金日度净买额自 2024-08-16 起交易所停止披露，仅此前历史数据可用"
-                    f"（当前 days={days} 窗口内无有效数据，加大 days 可取历史）"
-                )
-            }
-        rows.reverse()
-        return rows
-    except Exception as e:
-        return {"error": error_message(e)}
-
+from _stock_short_term import (  # noqa: E402, F401
+    _MARGIN_COLUMNS,
+    _dragon_tiger_em,
+    _dragon_tiger_sina,
+    _hot_stocks_baidu,
+    _hot_stocks_em,
+    _northbound_row_is_shell,
+    _resolve_cn_data_date,
+    _strip_exchange_prefix,
+    cmd_dragon_tiger,
+    cmd_hot_stocks,
+    cmd_limit_up_pool,
+    cmd_margin_trading,
+    cmd_northbound_flow,
+)
 
 # --------------- CLI ---------------
 
@@ -4550,6 +3632,8 @@ def _build_parser(*, exit_on_error: bool = True) -> argparse.ArgumentParser:
 
 
 def main():
+    global _BATCH_TIMED_OUT
+    _BATCH_TIMED_OUT = False
     parser = _build_parser()
     args = parser.parse_args()
     if not args.command:
@@ -4587,10 +3671,14 @@ def main():
     output(result)
     if isinstance(result, dict) and "error" in result:
         sys.exit(1)
-    if args.command in ("quotes", "klines"):
-        # Timed-out daemon threads may hold stderr; normal shutdown would then abort and drop valid rows.
-        sys.stdout.flush()
-        os._exit(0)
+    if args.command in ("quotes", "klines") and _BATCH_TIMED_OUT:
+        worker = sys.modules.get("_worker") or sys.modules.get("tools._worker")
+        if worker is not None and getattr(worker, "is_active", lambda: False)():
+            worker.request_retire()
+        else:
+            # Timed-out daemon threads may hold stderr; normal shutdown would then abort and drop valid rows.
+            sys.stdout.flush()
+            os._exit(0)
 
 
 if __name__ == "__main__":

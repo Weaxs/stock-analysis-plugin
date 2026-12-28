@@ -1249,7 +1249,7 @@ try {
 
   // ---------- persistent Python worker pool ----------
   {
-    const { PythonWorkerPool } = await import("../dsh/worker-pool.js");
+    const { PythonWorkerPool, sharedWorkerPool } = await import("../scripts/worker-pool.mjs");
     const { resolvePython } = await import("../scripts/venv-python.mjs");
     const { copyFileSync, mkdirSync, writeFileSync } = await import("node:fs");
     const poolDir = join(temp, "worker-pool-tools");
@@ -1267,6 +1267,11 @@ try {
         "        time.sleep(30)",
         "    if mode == 'crash':",
         "        os._exit(2)",
+        "    if mode == 'retire':",
+        "        import _worker",
+        "        _worker.request_retire()",
+        "    if mode == 'boom':",
+        "        raise RuntimeError('token=secret123 exploded')",
         "    print(json.dumps({'mode': mode, 'pid': os.getpid()}))",
       ].join("\n") + "\n",
     );
@@ -1288,7 +1293,7 @@ try {
       assert.equal(r2.mode, "ok2");
       assert.equal(r1.pid, r2.pid, "consecutive pooled calls reuse the same warm worker");
 
-      // 2. quotes and klines bypass the pool via fallback and evict idle workers to stay within maxIdle budget
+      // 2. quotes/klines share the warm pool; retire retires the worker; fallback evicts idle workers within maxIdle
       const singleBudgetPool = new PythonWorkerPool({
         pythonBin: () => resolvePython(repoRoot),
         toolsDir: poolDir,
@@ -1300,13 +1305,22 @@ try {
       });
       try {
         const before = JSON.parse(await singleBudgetPool.run("probe.py", ["ok1"], 10_000));
-        const q = JSON.parse(await singleBudgetPool.run("stock_data.py", ["quotes", "600519"], 10_000));
-        const k = JSON.parse(await singleBudgetPool.run("stock_data.py", ["klines", "600519"], 10_000));
-        const after = JSON.parse(await singleBudgetPool.run("probe.py", ["ok2"], 10_000));
-        assert.equal(q.fallback, true);
-        assert.equal(k.fallback, true);
-        assert.notEqual(after.pid, before.pid, "fallback execution evicted the idle worker to stay within maxIdle=1");
-        assert.deepEqual(fallbacks, ["stock_data.py:quotes", "stock_data.py:klines"]);
+        const retired = JSON.parse(await singleBudgetPool.run("probe.py", ["retire"], 10_000));
+        assert.equal(retired.pid, before.pid, "retire command ran on the warm worker");
+        const afterRetire = JSON.parse(await singleBudgetPool.run("probe.py", ["ok2"], 10_000));
+        assert.notEqual(afterRetire.pid, before.pid, "retire=true discarded the worker so the next call gets a fresh PID");
+        const boom = JSON.parse(await singleBudgetPool.run("probe.py", ["boom"], 10_000));
+        assert.equal(boom.error, "Python command failed (RuntimeError)", "unhandled worker exception surfaces scrubbed error type");
+        process.env.STOCK_DSH_NO_POOL = "1";
+        try {
+          const q = JSON.parse(await singleBudgetPool.run("stock_data.py", ["quotes", "600519"], 10_000));
+          assert.equal(q.fallback, true);
+        } finally {
+          delete process.env.STOCK_DSH_NO_POOL;
+        }
+        const afterFallback = JSON.parse(await singleBudgetPool.run("probe.py", ["ok3"], 10_000));
+        assert.notEqual(afterFallback.pid, afterRetire.pid, "fallback execution evicted the idle worker to stay within maxIdle=1");
+        assert.deepEqual(fallbacks, ["stock_data.py:quotes"]);
       } finally {
         singleBudgetPool.dispose();
       }
@@ -1337,6 +1351,121 @@ try {
       preAbort.abort();
       const preRes = JSON.parse(await pool.run("probe.py", ["ok"], 10_000, preAbort.signal));
       assert.ok(typeof preRes.error === "string");
+
+      // 7. maxConcurrent bounds parallel executions and queued aborts reject immediately without leaking slots
+      let current = 0;
+      let peak = 0;
+      const bounded = new PythonWorkerPool({
+        pythonBin: () => resolvePython(repoRoot),
+        toolsDir: poolDir,
+        fallback: async () => {
+          current += 1;
+          peak = Math.max(peak, current);
+          await new Promise(r => setTimeout(r, 40));
+          current -= 1;
+          return JSON.stringify({ ok: true });
+        },
+        maxIdle: 2,
+        maxConcurrent: 2,
+      });
+      process.env.STOCK_NO_POOL = "1";
+      try {
+        const queuedAbort = new AbortController();
+        const jobs = [
+          bounded.run("probe.py", ["ok"], 10_000),
+          bounded.run("probe.py", ["ok"], 10_000),
+          bounded.run("probe.py", ["ok"], 10_000, queuedAbort.signal),
+          bounded.run("probe.py", ["ok"], 10_000),
+        ];
+        queuedAbort.abort();
+        const results = (await Promise.all(jobs)).map(s => JSON.parse(s));
+        assert.equal(peak, 2, "maxConcurrent=2 caps concurrent executions");
+        assert.ok(typeof results[2].error === "string", "queued abort returns error immediately");
+        assert.equal(results[0].ok, true);
+        assert.equal(results[1].ok, true);
+        assert.equal(results[3].ok, true);
+      } finally {
+        delete process.env.STOCK_NO_POOL;
+        bounded.dispose();
+      }
+
+      // 8. dispose() drains queued waiters and never falls back after disposal
+      let fallbackAfterDispose = 0;
+      const draining = new PythonWorkerPool({
+        pythonBin: () => resolvePython(repoRoot),
+        toolsDir: poolDir,
+        fallback: async () => {
+          fallbackAfterDispose += 1;
+          return JSON.stringify({ fallback: true });
+        },
+        maxIdle: 1,
+        maxConcurrent: 1,
+      });
+      const inFlight = draining.run("probe.py", ["sleep"], 10_000);
+      const queued = draining.run("probe.py", ["ok1"], 10_000);
+      await new Promise(r => setTimeout(r, 40));
+      draining.dispose();
+      const [inFlightRes, queuedRes, afterDisposeRes] = (await Promise.all([
+        inFlight,
+        queued,
+        draining.run("probe.py", ["ok2"], 10_000),
+      ])).map(s => JSON.parse(s));
+      assert.ok(typeof inFlightRes.error === "string", "active call settles with error on dispose");
+      assert.ok(typeof queuedRes.error === "string", "queued call settles with error on dispose");
+      assert.ok(typeof afterDisposeRes.error === "string", "post-dispose call settles with error");
+      assert.equal(fallbackAfterDispose, 0, "dispose must never spawn fallback processes for queued/late calls");
+
+      // 9. envFingerprint invalidates idle workers when process.env changes
+      const beforeEnv = JSON.parse(await pool.run("probe.py", ["env1"], 10_000));
+      process.env.STOCK_TEST_ENV_FLIP = "v1";
+      try {
+        const afterEnv = JSON.parse(await pool.run("probe.py", ["env2"], 10_000));
+        assert.notEqual(afterEnv.pid, beforeEnv.pid, "env change discards stale idle worker and spawns fresh PID");
+      } finally {
+        delete process.env.STOCK_TEST_ENV_FLIP;
+      }
+
+      // 10. sharedWorkerPool reuses one instance per key until disposed
+      const sharedA = sharedWorkerPool("test:shared", {
+        pythonBin: () => resolvePython(repoRoot),
+        toolsDir: poolDir,
+        fallback: async () => JSON.stringify({ fallback: true }),
+      });
+      const sharedB = sharedWorkerPool("test:shared", {
+        pythonBin: () => resolvePython(repoRoot),
+        toolsDir: poolDir,
+        fallback: async () => JSON.stringify({ fallback: true }),
+      });
+      assert.strictEqual(sharedA, sharedB, "sharedWorkerPool returns same pool for same key");
+      sharedA.dispose();
+      const sharedC = sharedWorkerPool("test:shared", {
+        pythonBin: () => resolvePython(repoRoot),
+        toolsDir: poolDir,
+        fallback: async () => JSON.stringify({ fallback: true }),
+      });
+      assert.notStrictEqual(sharedC, sharedA, "sharedWorkerPool replaces disposed pool");
+      sharedC.dispose();
+
+      // 11. synchronous setup failure in acquireWorker() releases its concurrency slot
+      let failSetup = true;
+      const flaky = new PythonWorkerPool({
+        pythonBin: () => {
+          if (failSetup) throw new Error("spawn setup failed");
+          return resolvePython(repoRoot);
+        },
+        toolsDir: poolDir,
+        fallback: async () => JSON.stringify({ fallback: true }),
+        maxIdle: 1,
+        maxConcurrent: 1,
+      });
+      try {
+        await assert.rejects(() => flaky.run("probe.py", ["ok1"], 10_000), /spawn setup failed/);
+        failSetup = false;
+        const recovered = JSON.parse(await flaky.run("probe.py", ["ok2"], 10_000));
+        assert.equal(recovered.mode, "ok2", "slot released after synchronous acquireWorker() failure");
+      } finally {
+        flaky.dispose();
+      }
     } finally {
       pool.dispose();
     }

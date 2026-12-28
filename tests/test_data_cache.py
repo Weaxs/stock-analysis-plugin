@@ -235,3 +235,29 @@ def test_cached_forwards_custom_lock_timeout(monkeypatch, tmp_path):
     monkeypatch.setattr(_cache, "file_lock", fake_lock)
     assert _cache.cached("slow:item", 60, lambda: {"ok": 1}, lock_timeout=15) == {"ok": 1}
     assert seen_timeouts == [15]
+
+
+def test_prune_throttles_repeated_scans_for_long_ttl(monkeypatch, tmp_path):
+    import os
+
+    import _cache
+
+    monkeypatch.setattr(_cache, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(_cache, "_PRUNED_AT", {})
+    now = [10_000.0]
+    monkeypatch.setattr(_cache.time, "time", lambda: now[0])
+
+    scans = []
+    real_scandir = os.scandir
+
+    def counting_scandir(path):
+        scans.append(path)
+        return real_scandir(path)
+
+    monkeypatch.setattr(_cache.os, "scandir", counting_scandir)
+    _cache.cached("long:a", 3600, lambda: {"n": 1})
+    _cache.cached("long:b", 3600, lambda: {"n": 2})
+    assert len(scans) == 1
+    now[0] += 301.0
+    _cache.cached("long:c", 3600, lambda: {"n": 3})
+    assert len(scans) == 2

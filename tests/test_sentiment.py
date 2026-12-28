@@ -137,9 +137,27 @@ class TestTrendingSentiment:
 
     @patch("requests.get")
     def test_api_failure_returns_note(self, mock_get):
-        mock_get.side_effect = Exception("network error")
+        mock_get.side_effect = RuntimeError("bearer secret_token_xyz failed")
         result = get_trending_sentiment()
         assert "note" in result
+        assert result["source_errors"] == {
+            "reddit": "RuntimeError",
+            "twitter": "RuntimeError",
+            "polymarket": "RuntimeError",
+        }
+        assert "secret_token_xyz" not in str(result)
+
+    @patch("requests.get")
+    def test_social_sentiment_records_http_and_exception_source_errors(self, mock_get):
+        mock_get.side_effect = [
+            MagicMock(ok=True, json=lambda: {"score": 0.8}),
+            MagicMock(ok=False, status_code=503),
+            TimeoutError("upstream secret_key_abc timed out"),
+        ]
+        result = get_social_sentiment("AAPL")
+        assert result["sources"] == {"reddit": {"score": 0.8}}
+        assert result["source_errors"] == {"twitter": "HTTP 503", "polymarket": "TimeoutError"}
+        assert "secret_key_abc" not in str(result)
 
     def test_wisburg_context_present(self):
         with patch("requests.get", return_value=MagicMock(ok=True, json=lambda: [])):

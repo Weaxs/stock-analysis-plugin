@@ -6,6 +6,31 @@ import { $, el, icon, skeleton } from "./dom.js";
 import { showHeatmap } from "./heatmap.js";
 import { showFundamentals } from "./fundamentals.js";
 import {
+  BREADTH_REGIONS,
+  breadthBar,
+  groupByRegion,
+  INDEX_NAMES,
+  indexPanel,
+  isStale,
+  panel,
+  REGION_NAMES,
+  sectorsPanel,
+  sessionPanel,
+  staleTitle,
+  statsCounts,
+  statsPanel,
+} from "./market-panels.js";
+import {
+  alertHit as matchAlertHit,
+  buildAnalyzePrompt as composeAnalyzePrompt,
+  fmtCurrencyPrice,
+  formatAlertLevels,
+  formatQuoteMeta,
+  quoteContext as buildQuoteContext,
+  STARTERS,
+  watchPrice,
+} from "./prompts.js";
+import {
   clock,
   currencySymbol,
   dir,
@@ -48,18 +73,11 @@ const POLL_BUSY = 5000;
 const CACHE_KEY = "stock-dashboard:v3:snapshot";
 const PREF_KEY = "stock-dashboard:v2:prefs";
 const CACHE_TTL = 24 * 60 * 60 * 1000;
-const REGION_NAMES: Record<Region, string> = { cn: "A股", hk: "港股", us: "美股", jp: "日股", kr: "韩股", tw: "台股" };
 const REGIONS = Object.keys(REGION_NAMES) as Region[];
 const WATCH_REGION_NAMES: Record<WatchRegion, string> = { ...REGION_NAMES, fund: "场外基金", advisor: "投顾组合" };
 const TRADING = new Set(["morning", "afternoon", "intraday"]);
 const INTRADAY_RHYTHM = new Set(["morning", "lunch_break", "afternoon", "intraday"]);
 const PROMPT_MODES = new Set<PromptMode>(["full", "anomaly", "action", "thesis"]);
-const STARTERS = [
-  ["看懂一家公司", "我想看懂一家公司。先问我公司名称，再用财报解释它靠什么赚钱、近期变化、市场预期和最大风险，最后给出可跟踪的条件。"],
-  ["检查持仓", "请先问我持有哪些标的以及各自权重，再检查集中度、重叠敞口和主要风险。不要把自选当作持仓。"],
-  ["筛选股票", "先问我目标市场和筛选偏好，再用 stock-screener 列出符合条件的公司，说明筛选口径和数据缺失。"],
-  ["复盘市场", "请用 market-review 复盘最近一个完成交易日的 A 股市场，指出影响判断的变化和后续验证条件。"],
-];
 const EMPTY_PRESETS: ReadonlyArray<{ id: string; label: string; symbols: string[] }> = [
   { id: "cn-core", label: "一键体验：A股核心", symbols: ["600519", "300750", "510300"] },
   { id: "hk-us-tech", label: "港美科技", symbols: ["00700.HK", "AAPL", "NVDA"] },
@@ -68,36 +86,11 @@ const EMPTY_PRESETS: ReadonlyArray<{ id: string; label: string; symbols: string[
 const escapeCssAttr = (value: string) =>
   typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(value) : value.replace(/["\\]/g, "\\$&");
 
-function fmtCurrencyPrice(value: Numeric, ccy: string, digits: number): string {
-  return num(value) === null ? "—" : `${ccy}${fmtPrice(value, digits)}`;
-}
-
-function formatAlertLevels(rule: PriceAlert | undefined, style: "prompt" | "badge"): string {
-  if (!rule) return "";
-  const sep = style === "prompt" ? " / " : "，";
-  const up = style === "prompt" ? `上方 ${rule.above}` : `≥ ${rule.above}`;
-  const dn = style === "prompt" ? `下方 ${rule.below}` : `≤ ${rule.below}`;
-  return [rule.above !== undefined ? up : "", rule.below !== undefined ? dn : ""].filter(Boolean).join(sep);
-}
-
-function formatQuoteMeta(item: WatchItem): { source?: string; timeLabel?: string } {
-  const q = item.quote;
-  const quotedAt = item.region === "fund" ? q?.nav_date : q?.as_of || q?.data_as_of;
-  const timeLabel = quotedAt ? (item.region === "fund" ? `净值日 ${quotedAt}` : stamp(quotedAt)) : undefined;
-  return { source: q?.source, timeLabel };
-}
-
 function toggleExpanded(symbol: string, restoreSelector?: string) {
   state.expanded = state.expanded === symbol ? null : symbol;
   renderRows(new Map());
   if (restoreSelector) document.querySelector<HTMLElement>(restoreSelector)?.focus();
 }
-const INDEX_NAMES: Record<string, string> = {
-  sh000001: "上证指数", sz399001: "深证成指", sz399006: "创业板指", sh000688: "科创50", sh000300: "沪深300", sh000016: "上证50",
-  "^HSI": "恒生指数", "^HSCE": "国企指数", "^HSTECH": "恒生科技",
-  "^DJI": "道琼斯", "^IXIC": "纳斯达克", "^GSPC": "标普500", "^RUT": "罗素2000",
-  "^N225": "日经225", "^TOPX": "东证指数", "^KS11": "KOSPI", "^KQ11": "KOSDAQ", "^TWII": "台湾加权",
-};
 const SORT_KEYS = new Set<SortKey>(["order", "price", "change_pct", "change", "turnover", "trend"]);
 const EXACT_CODE_RE = /^(?:(?:sh|sz|bj)?\d{6}|\d{1,5}\.HK|\d{4}\.(?:T|TW|TWO)|\d{6}\.(?:KS|KQ)|TIAA\d{6})$/i;
 
@@ -169,37 +162,17 @@ function copyPrompt(prompt: string, successMessage: string) {
   }
 }
 
-function quoteContext(item: WatchItem): string[] {
-  if (state.fromCache || state.error || !hasCurrentQuote(item)) return [];
-  const parts: string[] = [];
-  const px = watchPrice(item);
-  if (px !== null) {
-    const value = fmtCurrencyPrice(px, currencySymbol(item.region), priceDigits(item.symbol, item.region, px, false));
-    const dataTime = item.region === "fund" ? formatQuoteMeta(item).timeLabel : item.quote?.data_as_of || item.quote?.as_of;
-    parts.push([item.region === "fund" ? `单位净值 ${value}` : `参考价 ${value}`, dataTime || "数据时间未知", item.quote?.source || "来源未知"].filter(Boolean).join("，"));
-    if (num(item.quote?.change_pct) !== null) parts.push(`日涨跌 ${fmtPct(item.quote?.change_pct)}`);
-  }
-  const trend = item.trendError ? null : item.trend;
-  const change = periodChange(trend);
-  const start = trend?.[0]?.date;
-  const end = trend?.[trend.length - 1]?.date;
-  if (change !== null && start && end) parts.push(`${start} 至 ${end} ${fmtPct(change)}`);
-  return parts;
-}
+const quoteContext = (item: WatchItem) => buildQuoteContext(item, !state.fromCache && !state.error);
 
 function buildAnalyzePrompt(item: WatchItem | undefined, symbol: string, label: string, mode: PromptMode = "full"): string {
-  const parts = item ? quoteContext(item) : [];
-  const levels = formatAlertLevels(state.alerts[symbol], "prompt");
-  if (levels) parts.push(`关注价位：${levels}`);
-  const ctx = parts.length ? `（${parts.join("；")}）` : "";
-  if (mode === "thesis") return `请用 thesis-review 复核我关注 ${label}（${symbol}）的理由${ctx}。若没有已确认的规则，先问我关注的原因，拟定验证和失效条件，等我确认再保存。`;
-  if (mode === "anomaly") {
-    return `请分析 ${label}（${symbol}）${ctx} 近期价格与量价异动的原因，核实公告时间和行业表现，区分事实和推断，证据不足就说明原因尚未证实。`;
-  }
-  if (mode === "action") {
-    return `请评估 ${label}（${symbol}）${ctx} 当前的关键支撑位、压力位与观察条件，分别给出空仓观察与已持仓的应对思路。`;
-  }
-  return `请用 stock-analysis 全面分析 ${label}（${symbol}）${ctx}。`;
+  return composeAnalyzePrompt({
+    item,
+    symbol,
+    label,
+    mode,
+    includeQuote: !state.fromCache && !state.error,
+    rule: state.alerts[symbol],
+  });
 }
 
 const RHYTHMS: Record<RhythmId, [string, string]> = {
@@ -271,10 +244,6 @@ function renderStatus() {
   $("refresh").classList.toggle("busy", !state.fromCache && snap.pending > 0);
 }
 
-function isStale(row: IndexRow): boolean {
-  return Boolean(row.error && row.quote);
-}
-
 function renderVersion() {
   if (sidebar) return;
   const plugin = state.snap?.plugin;
@@ -286,20 +255,6 @@ function renderVersion() {
   const tip = `新版本 v${plugin.latest} 已发布（当前 v${plugin.version}），${state.pluginPage ? "点击前往插件页更新" : "点击查看发布说明"}`;
   update.title = tip;
   update.setAttribute("aria-label", tip);
-}
-
-function staleTitle(row: IndexRow): string {
-  return `更新失败，显示上次报价${row.updatedAt ? `（${clock(row.updatedAt)}）` : ""}`;
-}
-
-function groupByRegion(list: IndexRow[]): Map<Region, IndexRow[]> {
-  const groups = new Map<Region, IndexRow[]>();
-  for (const item of list) {
-    const group = groups.get(item.region) ?? [];
-    group.push(item);
-    groups.set(item.region, group);
-  }
-  return groups;
 }
 
 function renderRibbon() {
@@ -367,32 +322,8 @@ function renderRibbon() {
   }
 }
 
-function breadthBar(up: number, flat: number, down: number): HTMLSpanElement {
-  const total = up + flat + down || 1;
-  const bar = el("span", "breadth-bar");
-  bar.setAttribute("role", "img");
-  bar.setAttribute("aria-label", `上涨 ${up} 家，平盘 ${flat} 家，下跌 ${down} 家`);
-  for (const [cls, count] of [["u", up], ["f", flat], ["d", down]] as const) {
-    const part = el("span", cls);
-    part.style.width = `${count / total * 100}%`;
-    bar.append(part);
-  }
-  return bar;
-}
-
-function statsCounts(stats: Stats): [number, number, number] {
-  return [num(stats.up_count) ?? 0, num(stats.flat_count) ?? 0, num(stats.down_count) ?? 0];
-}
-
-const BREADTH_REGIONS = ["cn", "hk", "us"] as const;
-
 function alertHit(symbol: string, price: number | null): string | null {
-  if (price === null) return null;
-  const rule = state.alerts[symbol];
-  if (!rule) return null;
-  if (typeof rule.above === "number" && Number.isFinite(rule.above) && price >= rule.above) return `触达 ≥ ${rule.above}`;
-  if (typeof rule.below === "number" && Number.isFinite(rule.below) && price <= rule.below) return `触达 ≤ ${rule.below}`;
-  return null;
+  return matchAlertHit(state.alerts[symbol], price);
 }
 
 function renderFilters() {
@@ -439,10 +370,6 @@ function renderFilters() {
     chip.setAttribute("aria-pressed", String(state.filter === key));
     node.append(chip);
   }
-}
-
-function watchPrice(item: WatchItem): number | null {
-  return num(item.region === "fund" ? item.quote?.nav : item.quote?.price);
 }
 
 function sortValue(item: WatchItem, key: Exclude<SortKey, "order">): number | null {
@@ -899,139 +826,6 @@ function renderTabs() {
     if (phase?.phase_label) tab.title = phase.phase_label;
     node.append(tab);
   }
-}
-
-function panel(title: string, note: string): HTMLDivElement {
-  const node = el("div", "panel");
-  const head = el("div", "panel-head");
-  head.append(el("h3", "", title));
-  if (note) head.append(el("span", "", note));
-  node.append(head);
-  return node;
-}
-
-function phaseNote(phase: Phase | null | undefined): string {
-  if (!phase) return "";
-  return [phase.phase_label, phase.local_time && `当地 ${phase.local_time.slice(11, 16)}`].filter(Boolean).join(" · ");
-}
-
-function indexPanel(market: Snapshot["market"], phase: Phase | null | undefined): HTMLDivElement {
-  const node = panel("指数", phaseNote(phase));
-  const table = el("table", "idx");
-  const body = el("tbody");
-  for (const row of market.indices) {
-    const tr = el("tr");
-    const name = el("td");
-    name.append(el("span", "iname", INDEX_NAMES[row.code] || row.quote?.name || row.code), el("span", "icode", row.code));
-    const price = el("td", `iprice ${dir(row.quote?.change_pct)}`);
-    const pct = el("td", `ipct ${dir(row.quote?.change_pct)}`);
-    if (row.quote && num(row.quote.price) !== null) {
-      price.textContent = fmtPrice(row.quote.price, 2);
-      pct.textContent = `${fmtSigned(row.quote.change, 2)}  ${fmtPct(row.quote.change_pct)}`;
-      if (isStale(row)) {
-        tr.classList.add("is-stale");
-        tr.title = staleTitle(row);
-      }
-    } else if (row.loading) {
-      price.append(skeleton(64));
-      pct.append(skeleton(80));
-    } else {
-      price.textContent = "—";
-      pct.textContent = row.error || "暂不可用";
-      pct.className = "ipct flat";
-    }
-    const chartCell = el("td", "ispark");
-    const chart = sparkCached(`idx:${row.code}`, row.trend, 110, 26);
-    if (chart) chartCell.append(chart);
-    tr.append(name, price, pct, chartCell);
-    body.append(tr);
-  }
-  table.append(body);
-  node.append(table);
-  return node;
-}
-
-function statsPanel(region: Region, slot: Slot<Stats> | undefined): HTMLDivElement {
-  const stats = slot?.value;
-  const aShare = region === "cn";
-  const tradeDate = aShare && stats ? (stats.trade_date ? `交易日 ${stats.trade_date}` : "日期未知") : "";
-  const updated = slot?.updatedAt ? `更新于 ${clock(slot.updatedAt)}` : "";
-  const node = panel("涨跌分布", [tradeDate, updated].filter(Boolean).join(" · "));
-  if (!stats) {
-    node.append(el("p", "panel-note", slot?.error && !slot.loading ? slot.error : "正在统计全市场涨跌…"));
-    return node;
-  }
-  const [up, flat, down] = statsCounts(stats);
-  const wide = el("div", "breadth-wide");
-  const legend = el("div", "breadth-legend");
-  legend.append(el("span", "up", `上涨 ${up}`), el("span", "flat", `平盘 ${flat}`), el("span", "down", `下跌 ${down}`));
-  wide.append(breadthBar(up, flat, down), legend);
-  const list = el("dl", "stats");
-  // HK/US have no price limits and no turnover total; their rows are dropped rather than shown as blanks.
-  const rows: Array<[string, string | number, string]> = [
-    ...(aShare ? [["涨停", num(stats.limit_up_count) ?? "—", "up"], ["跌停", num(stats.limit_down_count) ?? "—", "down"]] as Array<[string, string | number, string]> : []),
-    ["涨幅中位数", fmtPct(stats.median_change_pct), dir(stats.median_change_pct)],
-    ...(aShare ? [["总成交额", fmtAmount(stats.total_turnover), ""]] as Array<[string, string | number, string]> : []),
-    ["统计股票", num(stats.total_stocks) ?? up + flat + down, ""],
-  ];
-  for (const [label, value, cls] of rows) {
-    const item = el("div");
-    item.append(el("dt", "", label), el("dd", cls, value));
-    list.append(item);
-  }
-  node.append(wide, list);
-  return node;
-}
-
-function sectorsPanel(slot: Snapshot["sectors"] | undefined): HTMLDivElement {
-  const value = slot?.value;
-  const node = panel("行业", slot?.updatedAt ? `更新于 ${clock(slot.updatedAt)}` : "");
-  if (!value) {
-    node.append(el("p", "panel-note", slot?.error && !slot.loading ? slot.error : "正在读取行业排行…"));
-    return node;
-  }
-  const grid = el("div", "sectors");
-  const scale = Math.max(...[...value.top, ...value.bottom].map(row => Math.abs(num(row.change_pct) ?? 0)), 1);
-  for (const [title, rows] of [["领涨", value.top], ["领跌", value.bottom]] as const) {
-    const column = el("div");
-    column.append(el("h4", "", title));
-    for (const row of rows) {
-      const item = el("div", `sector ${dir(row.change_pct)}`);
-      const bar = el("div", "sector-bar");
-      const fill = el("span");
-      fill.style.width = `${Math.abs(num(row.change_pct) ?? 0) / scale * 100}%`;
-      bar.append(fill);
-      item.append(el("span", "sector-name", row.name), el("span", "sector-pct", fmtPct(row.change_pct)), bar);
-      if (row.leading_stock) item.append(el("span", "sector-lead", `${row.leading_stock} ${fmtPct(row.leading_change_pct)}`));
-      column.append(item);
-    }
-    grid.append(column);
-  }
-  node.append(grid);
-  return node;
-}
-
-function sessionPanel(region: Region, phase: Phase | null | undefined): HTMLDivElement {
-  const node = panel("交易时段", "");
-  const body = el("div", "session");
-  const list = el("dl");
-  const sessions = Array.isArray(phase?.sessions)
-    ? phase.sessions.map(item => (Array.isArray(item) ? item.join("–") : "")).filter(Boolean).join(" / ")
-    : "";
-  const facts: Array<[string, string | undefined]> = [
-    ["状态", phase?.phase_label],
-    ["当地时间", phase?.local_time?.replace("T", " ").slice(0, 16)],
-    ["时区", phase?.timezone],
-    ["时段", sessions],
-  ];
-  for (const [label, value] of facts) {
-    if (!value) continue;
-    list.append(el("dt", "", label), el("dd", "", value));
-  }
-  const missing = (BREADTH_REGIONS as readonly Region[]).includes(region) ? "行业排行" : "全市场涨跌分布与行业排行";
-  body.append(list, el("p", "", `${missing}目前只有 A 股数据，${REGION_NAMES[region]}暂不提供，不用指数涨跌代替。`));
-  node.append(body);
-  return node;
 }
 
 function renderMarket() {

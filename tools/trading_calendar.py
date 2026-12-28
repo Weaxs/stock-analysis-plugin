@@ -207,6 +207,9 @@ def _us_holidays(year: int) -> set[tuple[int, int]]:
     return holidays
 
 
+_CALENDAR_ERRORS = (ImportError, KeyError, TypeError, ValueError, RuntimeError, OSError)
+
+
 def is_trading_day(market: str, date_str: str = None) -> dict:
     if date_str:
         d = datetime.strptime(date_str, "%Y-%m-%d")
@@ -259,7 +262,7 @@ def is_trading_day(market: str, date_str: str = None) -> dict:
                 "reason": "trading_day" if is_td else "holiday",
                 "source": "exchange-calendars",
             }
-        except Exception:
+        except _CALENDAR_ERRORS:
             pass
         trading_dates = cn_trade_dates(d.year)
         if trading_dates and min(trading_dates) <= date_str <= max(trading_dates):
@@ -287,7 +290,7 @@ def is_trading_day(market: str, date_str: str = None) -> dict:
                 "reason": "trading_day" if is_td else "holiday",
                 "source": "exchange-calendars",
             }
-        except Exception:
+        except _CALENDAR_ERRORS:
             pass
         if (d.month, d.day) in _us_holidays(d.year):
             return {"date": date_str, "market": market, "is_trading_day": False, "reason": "US_holiday"}
@@ -309,7 +312,7 @@ def is_trading_day(market: str, date_str: str = None) -> dict:
                 "reason": "trading_day" if is_td else "holiday",
                 "source": "exchange-calendars",
             }
-        except Exception:
+        except _CALENDAR_ERRORS:
             pass
         return {
             "date": date_str,

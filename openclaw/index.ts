@@ -3,6 +3,7 @@ import { commandTimeout } from "../scripts/cli-timeout.mjs";
 import { execFileTree } from "../scripts/exec-process.mjs";
 import { callTool, TOOL_SCHEMAS } from "../scripts/tool-calls.mjs";
 import { pythonEnvironmentRoot, resolvePython, venvPythonPath } from "../scripts/venv-python.mjs";
+import { sharedWorkerPool } from "../scripts/worker-pool.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -111,8 +112,20 @@ export default definePluginEntry({
     };
     // OpenClaw calls execute(toolCallId, params, signal?, onUpdate?); runPy forwards that call's signal.
     const callSignal = new AsyncLocalStorage<AbortSignal | undefined>();
-    const runPy = (script: string, args: string[]) =>
-      executor(pythonBin(), [join(runtimeToolsDir, script), ...args], callSignal.getStore());
+    const runDirect = (script: string, args: string[], timeoutMs?: number, signal?: AbortSignal) =>
+      executor(pythonBin(), [join(runtimeToolsDir, script), ...args], signal);
+    const pool = sharedWorkerPool(`openclaw:${pythonBin()}:${runtimeToolsDir}`, {
+      pythonBin,
+      toolsDir: runtimeToolsDir,
+      fallback: runDirect,
+      maxIdle: 2,
+      maxConcurrent: 4,
+    });
+    const runPy = (script: string, args: string[]) => {
+      const signal = callSignal.getStore();
+      if (executor !== __defaultExecutor) return runDirect(script, args, undefined, signal);
+      return pool.run(script, args, undefined, signal);
+    };
     const registerTool: typeof api.registerTool = (tool) => api.registerTool({
       ...tool,
       execute: (id: string, params: unknown, signal?: unknown) =>

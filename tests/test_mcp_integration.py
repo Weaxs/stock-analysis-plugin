@@ -830,16 +830,33 @@ def test_worker_execute_edge_cases_and_module_cleanup(tmp_path, monkeypatch):
     assert worker._execute("exits.py", ["two"])["returncode"] == 2
     assert worker._execute("exits.py", ["str"])["returncode"] == 1
 
-    # Failed exec_module does not poison sys.modules
+    # Failed exec_module does not poison sys.modules and surfaces scrubbed error type
     (tmp_path / "broken_mod.py").write_text("raise RuntimeError('init failed')\n", encoding="utf-8")
-    assert worker._execute("broken_mod.py", [])["returncode"] == 1
+    broken = worker._execute("broken_mod.py", [])
+    assert broken["returncode"] == 1
+    assert json.loads(broken["stdout"]) == {"error": "Python command failed (RuntimeError)"}
     assert "broken_mod" not in sys.modules
     # Fixing the script lets a subsequent load succeed
     (tmp_path / "broken_mod.py").write_text("def main(): print('ok')\n", encoding="utf-8")
     res = worker._execute("broken_mod.py", [])
     assert res["returncode"] == 0
     assert res["stdout"].strip() == "ok"
+    assert res["retire"] is False
     sys.modules.pop("broken_mod", None)
+
+    # request_retire() flags retire=True only for that invocation
+    (tmp_path / "retire_mod.py").write_text(
+        "import sys\n"
+        "def main():\n"
+        "    w = sys.modules.get('tools._worker') or sys.modules.get('_worker')\n"
+        "    w.request_retire()\n"
+        "    print('{\"ok\": true}')\n",
+        encoding="utf-8",
+    )
+    retired = worker._execute("retire_mod.py", [])
+    assert retired["returncode"] == 0
+    assert retired["retire"] is True
+    sys.modules.pop("retire_mod", None)
 
 
 def test_kline_count_round_trip(offline_kline_symbol):

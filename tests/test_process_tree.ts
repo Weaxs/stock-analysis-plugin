@@ -9,7 +9,10 @@ import { execFileTree } from "../scripts/exec-process.mjs";
 
 const { __defaultExecutor: dshExecutor } = await import("../dsh/index.js");
 const { __defaultProcessExecutor: piExecutor } = await import("../pi/index.js");
-(globalThis as any).__OPENCLAW_TEST__ = { fakeSdk: { definePluginEntry: (config: unknown) => config }, fakeTypebox: { Type: {} } };
+(globalThis as any).__OPENCLAW_TEST__ = {
+  fakeSdk: { definePluginEntry: (config: unknown) => config },
+  fakeTypebox: { Type: new Proxy({}, { get: () => (...args: unknown[]) => ({ args }) }) },
+};
 const jiti = createJiti(fileURLToPath(import.meta.url), {
   alias: {
     "openclaw/plugin-sdk/plugin-entry": join(fileURLToPath(new URL(".", import.meta.url)), "_stubs/openclaw-sdk.ts"),
@@ -110,4 +113,30 @@ if (process.platform !== "win32") {
     cleanup(pid);
   }
   console.log("process-tree cleanup: host exit kills detached POSIX children");
+}
+
+// Verify Pi and OpenClaw default pooled tool entry points cancel cleanly on AbortSignal.
+{
+  const piMod = await import("../pi/index.js");
+  const piRegistered = new Map<string, { execute: (id: string, params: unknown, signal?: AbortSignal) => Promise<{ content: { text: string }[] }> }>();
+  piMod.default({
+    registerTool: (t: any) => piRegistered.set(t.name, t),
+    on: () => {},
+  } as any);
+  const piAbort = new AbortController();
+  piAbort.abort();
+  const piRes = JSON.parse((await piRegistered.get("get_market_capabilities")!.execute("pooled-abort", { market: "HK" }, piAbort.signal)).content[0].text);
+  assert.equal(piRes.error, "Python command failed; check interpreter/dependencies", "pi: pooled tool entry returns error on abort");
+
+  const openclawMod = await jiti.import("../openclaw/index.ts") as any;
+  const ocRegistered = new Map<string, { execute: (id: string, params: unknown, signal?: AbortSignal) => Promise<{ content: { text: string }[] }> }>();
+  openclawMod.default.register({
+    rootDir: join(fileURLToPath(new URL("..", import.meta.url))),
+    registerTool: (t: any) => ocRegistered.set(t.name, t),
+  });
+  const ocAbort = new AbortController();
+  ocAbort.abort();
+  const ocRes = JSON.parse((await ocRegistered.get("get_market_capabilities")!.execute("pooled-abort", { market: "HK" }, ocAbort.signal)).content[0].text);
+  assert.equal(ocRes.error, "Python command failed; check interpreter/dependencies", "openclaw: pooled tool entry returns error on abort");
+  console.log("process-tree pooled host entry: Pi and OpenClaw abort cleanly");
 }

@@ -9,6 +9,7 @@ import { execFileTree } from "../scripts/exec-process.mjs";
 import { callTool, TOOL_SCHEMAS } from "../scripts/tool-calls.mjs";
 import { piWatchlistFile } from "../scripts/pi-watchlist.mjs";
 import { resolvePython } from "../scripts/venv-python.mjs";
+import { sharedWorkerPool } from "../scripts/worker-pool.mjs";
 
 type ProcessResult = { stdout: string; stderr?: string; code: number | string; killed: boolean; truncated?: boolean };
 type ProcessExecutor = (python: string, args: string[], options: { timeout: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv }) => Promise<ProcessResult>;
@@ -89,16 +90,31 @@ export default (pi: ExtensionAPI) => {
       : fileURLToPath(new URL("..", import.meta.url));
   const toolsDir = `${baseDir}/tools`;
   const python = resolvePython(baseDir);
-  const py = async (script: string, args: string[]) => {
+  const runDirect = async (script: string, args: string[], timeoutMs?: number, signal?: AbortSignal, env?: NodeJS.ProcessEnv) => {
     const result = await processExecutor(python, [`${toolsDir}/${script}`, ...args], {
-      timeout: commandTimeout(script, args),
-      signal: callSignal.getStore(),
-      env: script === "watchlist.py" && args[0] === "list"
-        ? { ...process.env, STOCK_WATCHLIST_FILE: piWatchlistFile() }
-        : undefined,
+      timeout: timeoutMs ?? commandTimeout(script, args),
+      signal,
+      env,
     });
     const failure = result.killed || result.code !== 0 ? failureMessage(result) : undefined;
-    return { ...result, stdout: cliJson(result.stdout, failure) };
+    return cliJson(result.stdout, failure);
+  };
+  const pool = sharedWorkerPool(`pi:${python}:${toolsDir}`, {
+    pythonBin: () => python,
+    toolsDir,
+    fallback: (script, args, timeoutMs, signal) => runDirect(script, args, timeoutMs, signal),
+    maxIdle: 2,
+    maxConcurrent: 4,
+  });
+  const py = async (script: string, args: string[]) => {
+    const signal = callSignal.getStore();
+    const env = script === "watchlist.py" && args[0] === "list"
+      ? { ...process.env, STOCK_WATCHLIST_FILE: piWatchlistFile() }
+      : undefined;
+    if (processExecutor !== __defaultProcessExecutor || env) {
+      return { stdout: await runDirect(script, args, undefined, signal, env) };
+    }
+    return { stdout: await pool.run(script, args, commandTimeout(script, args), signal) };
   };
   const asText = (text: string) => ({
     content: [{ type: "text" as const, text }],

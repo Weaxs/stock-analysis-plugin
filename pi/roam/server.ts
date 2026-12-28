@@ -6,6 +6,7 @@ import { defineFacet, untilAborted } from "@earendil-works/pi-roam/v1";
 import { admitOwner } from "@earendil-works/pi-roam/v1/server";
 import { createDashboardHandler } from "../../dsh/dashboard.ts";
 import { resolvePython } from "../../scripts/venv-python.mjs";
+import { PythonWorkerPool } from "../../scripts/worker-pool.mjs";
 import { executePython } from "../../dsh/executor.ts";
 import { Market } from "./plugin.ts";
 
@@ -14,13 +15,20 @@ const ROOT = resolve(realpathSync(pluginFile(".")), "../../..");
 
 export default defineFacet(host => {
   host.serve(Market, (_params, _principal, _admitted, self) => {
+    const toolsDir = join(ROOT, "tools");
+    const pythonBin = () => resolvePython(ROOT);
+    const fallback = (script: string, args: string[], timeoutMs?: number, signal?: AbortSignal) =>
+      executePython(pythonBin(), [join(toolsDir, script), ...args], timeoutMs, signal);
+    const pool = new PythonWorkerPool({ pythonBin, toolsDir, fallback });
     const dashboard = createDashboardHandler({
       webDir: ROOT,
       watchlistFile: piWatchlistFile(),
-      runPy: (script, args, timeoutMs, signal) =>
-        executePython(resolvePython(ROOT), [join(ROOT, "tools", script), ...args], timeoutMs, signal),
+      runPy: (script, args, timeoutMs, signal) => pool.run(script, args, timeoutMs, signal),
     });
-    self.onLive(ctx => untilAborted(ctx).finally(dashboard.dispose));
+    self.onLive(ctx => untilAborted(ctx).finally(() => {
+      dashboard.dispose();
+      pool.dispose();
+    }));
     return {
       async request({ path, method, body }, ctx) {
         const url = new URL(path, "https://dashboard.local/");

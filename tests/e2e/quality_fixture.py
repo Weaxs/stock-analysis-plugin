@@ -9,7 +9,11 @@ def install_fixture(tools, case, log):
     source = Path(__file__).read_text(encoding="utf-8")
     for script, name in (("stock_data.py", "get_quote"), ("backtest.py", "run_backtest")):
         payload = case["tools"][name]
-        (tools / script).write_text(f"{source}\nserve({name!r}, {payload!r}, {str(log)!r})\n", encoding="utf-8")
+        (tools / script).write_text(
+            f"{source}\ndef main():\n    serve({name!r}, {payload!r}, {str(log)!r})\n\n"
+            f'if __name__ == "__main__":\n    main()\n',
+            encoding="utf-8",
+        )
 
 
 def serve(name, payload, log):

@@ -13,6 +13,7 @@ from uuid import uuid4
 CACHE_DIR = Path(os.environ.get("STOCK_CACHE_DIR") or Path.home() / ".stock-analysis" / "cache")
 DAY = 86400
 WEEK = 7 * DAY
+_PRUNED_AT: dict[tuple[str, str], float] = {}
 
 
 def _namespace_prefix(namespace):
@@ -38,10 +39,18 @@ def cached_values(namespace, ttl):
 
 def _prune(path, ttl):
     """Drop expired siblings of a fresh entry so date-scoped keys cannot grow the cache forever."""
-    cutoff = time.time() - ttl
+    now = time.time()
     prefix = f"{path.name.split('-', 1)[0]}-"
+    cache_dir = path.parent
+    throttle_key = (str(cache_dir), prefix)
+    if ttl >= 60:
+        last = _PRUNED_AT.get(throttle_key)
+        if last is not None and 0 <= now - last < min(ttl / 2, 300):
+            return
+    _PRUNED_AT[throttle_key] = now
+    cutoff = now - ttl
     stem = path.stem
-    with contextlib.suppress(OSError), os.scandir(CACHE_DIR) as entries:
+    with contextlib.suppress(OSError), os.scandir(cache_dir) as entries:
         for entry in entries:
             name = entry.name
             if not name.startswith(prefix) or not name.endswith((".json", ".lock")):
