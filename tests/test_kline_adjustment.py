@@ -11,10 +11,14 @@ from tools.stock_data import _kline_tencent
 
 @pytest.fixture(autouse=True)
 def isolate_sources(monkeypatch, tmp_path):
-    monkeypatch.setattr(stock_data, "_DATA_CACHE_DIR", tmp_path)
+    monkeypatch.setattr("_stock_providers._DATA_CACHE_DIR", tmp_path)
     monkeypatch.setenv("TUSHARE_TOKEN", "test-token")
     for name in ("akshare", "efinance", "tencent", "sina", "baostock"):
-        monkeypatch.setattr(stock_data, f"_kline_{name}", MagicMock(side_effect=ValueError("offline")))
+        monkeypatch.setattr(
+            stock_data if name in ("tencent", "sina") else stock_data.providers,
+            f"_kline_{name}",
+            MagicMock(side_effect=ValueError("offline")),
+        )
 
 
 def response(fields, items):
@@ -176,8 +180,8 @@ def test_missing_or_invalid_factors_fail_over_without_using_raw_prices(monkeypat
         )
 
     monkeypatch.setattr("requests.post", post)
-    stock_data._kline_baostock.return_value = [{"close": 11}]
-    stock_data._kline_baostock.side_effect = None
+    stock_data.providers._kline_baostock.return_value = [{"close": 11}]
+    stock_data.providers._kline_baostock.side_effect = None
     stock_data._kline_sina.side_effect = None
     stock_data._kline_sina.return_value = [{"close": 22}]
     rows = stock_data.cmd_kline(Namespace(symbol="600519", period="daily", count=1))
@@ -185,7 +189,7 @@ def test_missing_or_invalid_factors_fail_over_without_using_raw_prices(monkeypat
     stock_data._kline_sina.assert_not_called()
     # The winning adjusted source stays preferred on the next call (count 200 misses the 60-bar cache bucket).
     assert stock_data.cmd_kline(Namespace(symbol="600519", period="daily", count=200))[0]["close"] == rows[0]["close"]
-    assert stock_data._kline_baostock.call_count == 2
+    assert stock_data.providers._kline_baostock.call_count == 2
 
 
 @pytest.mark.parametrize("symbol", ["600519", "sh600519", "510300", "920001", "bj920001"])
@@ -222,28 +226,28 @@ def test_all_adjusted_sources_down_returns_json_error(monkeypatch):
 
 
 def test_prefixed_stock_uses_stock_adjustment_chain():
-    stock_data._kline_akshare.side_effect = None
-    stock_data._kline_akshare.return_value = [{"close": 11}]
+    stock_data.providers._kline_akshare.side_effect = None
+    stock_data.providers._kline_akshare.return_value = [{"close": 11}]
     rows = stock_data.cmd_kline(Namespace(symbol="sh600519", period="daily", count=1))
     assert [{k: row[k] for k in ("close", "adjusted")} for row in rows] == [{"close": 11, "adjusted": "qfq"}]
-    stock_data._kline_akshare.assert_called_once_with("600519", "daily", 60)
+    stock_data.providers._kline_akshare.assert_called_once_with("600519", "daily", 60)
 
 
 def test_etf_skips_tushare_stock_prices(monkeypatch):
     post = MagicMock()
     monkeypatch.setattr("requests.post", post)
-    stock_data._kline_efinance.side_effect = None
-    stock_data._kline_efinance.return_value = [{"close": 3}]
+    stock_data.providers._kline_efinance.side_effect = None
+    stock_data.providers._kline_efinance.return_value = [{"close": 3}]
     rows = stock_data.cmd_kline(Namespace(symbol="510300", period="daily", count=1))
     assert [{k: row[k] for k in ("close", "adjusted")} for row in rows] == [{"close": 3, "adjusted": "qfq"}]
     post.assert_not_called()
 
 
 def test_kline_counts_in_one_bucket_share_a_cached_fetch():
-    stock_data._kline_akshare.side_effect = None
-    stock_data._kline_akshare.return_value = [{"date": f"2026-05-{d:02d}", "close": d} for d in range(1, 31)]
+    stock_data.providers._kline_akshare.side_effect = None
+    stock_data.providers._kline_akshare.return_value = [{"date": f"2026-05-{d:02d}", "close": d} for d in range(1, 31)]
     first = stock_data.cmd_kline(Namespace(symbol="600519", period="daily", count=30))
     second = stock_data.cmd_kline(Namespace(symbol="600519", period="daily", count=2))
-    stock_data._kline_akshare.assert_called_once_with("600519", "daily", 60)
+    stock_data.providers._kline_akshare.assert_called_once_with("600519", "daily", 60)
     assert len(first) == 30
     assert [row["close"] for row in second] == [29, 30]

@@ -5,22 +5,6 @@ provides_tools:
   - calculate_rotation_metrics
   - backtest_rotation_allocation
   - analyze_trend_strategy
-  - compare_stocks
-  - analyze_disclosure_changes
-  - analyze_portfolio_risk
-  - plan_portfolio_rebalance
-  - calculate_position_size
-  - calculate_dcf_valuation
-  - analyze_intraday_t0
-  - analyze_event_study
-  - validate_backtest
-  - compare_analysis_snapshots
-  - attribute_portfolio_return
-  - analyze_portfolio_lookthrough
-  - analyze_earnings_revisions
-  - estimate_strategy_capacity
-  - find_similar_periods
-  - evaluate_factor
   - get_announcements
   - get_us_holdings
   - get_insider_trades
@@ -28,6 +12,7 @@ provides_tools:
   - get_index_valuation
   - get_cds_index
   - get_macro_anchors
+  - analyze_intraday_t0
   - get_earnings_calendar
   - get_shareholder_structure
   - get_etf_details
@@ -77,14 +62,29 @@ provides_tools:
   - get_market_capabilities
   - render_stock_report
   - render_market_report
+  - get_review_history
   - build_watchlist_context
   - analyze_position_context
   - check_alert_rules
   - record_signal
   - evaluate_signals
   - get_signal_summary
-  - get_review_history
   - parse_stock_list
+  - compare_stocks
+  - analyze_disclosure_changes
+  - analyze_portfolio_risk
+  - plan_portfolio_rebalance
+  - calculate_position_size
+  - calculate_dcf_valuation
+  - analyze_event_study
+  - validate_backtest
+  - compare_analysis_snapshots
+  - attribute_portfolio_return
+  - analyze_portfolio_lookthrough
+  - analyze_earnings_revisions
+  - estimate_strategy_capacity
+  - find_similar_periods
+  - evaluate_factor
 requires_env:
   - name: TAVILY_API_KEY
     description: "Tavily search API key (optional, one search engine is enough)"

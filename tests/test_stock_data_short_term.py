@@ -16,7 +16,7 @@ from tools.stock_data import cmd_dragon_tiger, cmd_hot_stocks, cmd_limit_up_pool
 def _sticky_isolation(tmp_path, monkeypatch):
     """The sector_rankings/dragon_tiger/hot_stocks chains are sticky (persisted in the
     tempdir disk cache) — isolate per test so mocked winners never leak into real CLI runs."""
-    monkeypatch.setattr("tools.stock_data._DATA_CACHE_DIR", tmp_path)
+    monkeypatch.setattr("_stock_providers._DATA_CACHE_DIR", tmp_path)
 
 
 def _zt_pool_df():

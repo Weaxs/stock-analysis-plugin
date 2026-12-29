@@ -176,7 +176,7 @@ def test_financials_annual_history_is_newest_first(monkeypatch):
             "销售净利率(%)": [5, 20, 15, 10],
         }
     )
-    monkeypatch.setattr(stock_data, "_akshare_retry", lambda *a, **k: rows)
+    monkeypatch.setattr("_stock_providers._akshare_retry", lambda *a, **k: rows)
     result = stock_data.cmd_financials(Namespace(symbol="600519", periods=3, annual=True))
     assert result["report_date"] == "2024-12-31"
     assert [r["roe"] for r in result["periods"]] == [4, 2, 1]
@@ -192,7 +192,7 @@ def test_financial_cache_persists_provider_date_objects(monkeypatch):
     from tools import stock_data
 
     fetch = MagicMock(return_value=pd.DataFrame({"日期": [date(2025, 12, 31)], "净资产收益率(%)": [15]}))
-    monkeypatch.setattr(stock_data, "_akshare_retry", fetch)
+    monkeypatch.setattr("_stock_providers._akshare_retry", fetch)
     args = Namespace(symbol="600519", periods=1, annual=False)
     stock_data.cmd_financials(args)
     result = stock_data.cmd_financials(args)
@@ -207,7 +207,7 @@ def test_basic_info_partial_results_are_not_cached(monkeypatch):
     from tools import stock_data
 
     fetch = MagicMock(side_effect=ValueError("down"))
-    monkeypatch.setattr(stock_data, "_akshare_retry", fetch)
+    monkeypatch.setattr("_stock_providers._akshare_retry", fetch)
     monkeypatch.setattr(stock_data, "resolve_stock_sectors", lambda *a, **k: {"error": "down"})
     for _ in range(2):
         result = stock_data.cmd_stock_info(Namespace(symbol="600519"))
@@ -227,7 +227,7 @@ def test_hk_annual_source_failure_keeps_available_yahoo_data(monkeypatch):
     ticker.info = {"shortName": "Tencent"}
     ticker.financials = pd.DataFrame({"2025-12-31": [100, 20]}, index=["Total Revenue", "Net Income"])
     monkeypatch.setattr("yfinance.Ticker", lambda *a, **k: ticker)
-    monkeypatch.setattr(stock_data, "_akshare_retry", MagicMock(side_effect=ValueError("down")))
+    monkeypatch.setattr("_stock_providers._akshare_retry", MagicMock(side_effect=ValueError("down")))
     result = stock_data.cmd_financials(Namespace(symbol="0700.HK", periods=10, annual=True))
     assert result["name"] == "Tencent"
     assert result["periods"][0]["net_income"] == 20
@@ -258,7 +258,7 @@ def test_sector_constituents_cache_only_in_user_directory(monkeypatch, tmp_path)
 
     from tools import stock_data
 
-    monkeypatch.setattr(stock_data, "_DATA_CACHE_DIR", tmp_path / "state")
+    monkeypatch.setattr("_stock_providers._DATA_CACHE_DIR", tmp_path / "state")
     monkeypatch.setattr(
         stock_data,
         "sector_constituents_a",
@@ -291,7 +291,7 @@ def test_hk_financial_backend_uses_five_digits(monkeypatch):
             {"REPORT_DATE": ["2025-12-31"], "ROE_AVG": [15], "GROSS_PROFIT_RATIO": [40], "NET_PROFIT_RATIO": [20]}
         )
 
-    monkeypatch.setattr(stock_data, "_akshare_retry", fetch)
+    monkeypatch.setattr("_stock_providers._akshare_retry", fetch)
     result = stock_data.cmd_financials(Namespace(symbol="0700.HK", periods=10, annual=True))
     assert calls[0]["symbol"] == "00700"
     assert result["periods"][0]["roe"] == 15
@@ -313,7 +313,8 @@ def test_hk_annual_history_survives_yahoo_snapshot_failure(monkeypatch):
 
     monkeypatch.setattr("yfinance.Ticker", lambda *a, **k: Ticker())
     monkeypatch.setattr(
-        stock_data, "_akshare_retry", lambda *a, **k: pd.DataFrame({"REPORT_DATE": ["2025-12-31"], "ROE_AVG": [15]})
+        "_stock_providers._akshare_retry",
+        lambda *a, **k: pd.DataFrame({"REPORT_DATE": ["2025-12-31"], "ROE_AVG": [15]}),
     )
     result = stock_data.cmd_financials(Namespace(symbol="0700.HK", periods=10, annual=True))
     assert result["periods"][0]["roe"] == 15
@@ -336,8 +337,10 @@ def test_quote_and_kline_failover_carry_provider_evidence():
 def test_sticky_backup_failover_retains_fallback_metadata(monkeypatch):
     from tools import stock_data
 
-    monkeypatch.setattr(stock_data, "_disk_cache_get", lambda key: "ths" if key == "sticky-sector_rankings" else None)
-    monkeypatch.setattr(stock_data, "_disk_cache_set", lambda *a, **kw: None)
+    monkeypatch.setattr(
+        "_stock_providers._disk_cache_get", lambda key: "ths" if key == "sticky-sector_rankings" else None
+    )
+    monkeypatch.setattr("_stock_providers._disk_cache_set", lambda *a, **kw: None)
     rows = stock_data._failover(
         [
             ("eastmoney", lambda: (_ for _ in ()).throw(AssertionError("primary should not run first under sticky"))),
@@ -421,7 +424,7 @@ def test_hk_financials_add_dcf_inputs_from_yahoo_statements(monkeypatch):
         ],
     )
     monkeypatch.setattr("yfinance.Ticker", lambda *a, **k: ticker)
-    monkeypatch.setattr(stock_data, "_akshare_retry", MagicMock(side_effect=ValueError("down")))
+    monkeypatch.setattr("_stock_providers._akshare_retry", MagicMock(side_effect=ValueError("down")))
     monkeypatch.delenv("LIXINGER_TOKEN", raising=False)
     result = stock_data.cmd_financials(Namespace(symbol="0700.HK", periods=1, annual=True, include_dcf_inputs=True))
     row = result["dcf_inputs"]["periods"][0]
@@ -624,7 +627,7 @@ def test_quotes_batch_prefetches_a_shares_in_one_tencent_http_call(monkeypatch):
         )
         return body.encode("gbk")
 
-    monkeypatch.setattr(stock_data, "_tencent_raw", fake_raw)
+    monkeypatch.setattr("_stock_providers._tencent_raw", fake_raw)
     monkeypatch.setattr(stock_data, "_quote_stale_marker", lambda market: None)
     monkeypatch.setattr(
         "trading_calendar.market_phase",
@@ -686,8 +689,8 @@ def test_sector_rankings_caches_for_short_ttl(monkeypatch):
         fetches.append(board_type)
         return [{"name": "半导体", "change_pct": 3.5}, {"name": "白酒", "change_pct": -1.2}]
 
-    monkeypatch.setattr(stock_data, "_disk_cache_get", lambda key: None)
-    monkeypatch.setattr(stock_data, "_disk_cache_set", lambda key, data: None)
+    monkeypatch.setattr("_stock_providers._disk_cache_get", lambda key: None)
+    monkeypatch.setattr("_stock_providers._disk_cache_set", lambda key, data: None)
     monkeypatch.setattr(stock_data, "_sector_rankings_em", fake_em)
     monkeypatch.setattr(
         stock_data, "_sector_rankings_ths", lambda: (_ for _ in ()).throw(AssertionError("unexpected ths"))
@@ -847,8 +850,8 @@ def test_quotes_prefetch_shares_single_absolute_deadline_with_batch(monkeypatch)
             "gbk"
         )
 
-    monkeypatch.setattr(stock_data, "_tencent_batch_fields", slow_prefetch)
-    monkeypatch.setattr(stock_data, "_tencent_raw", fake_tencent_raw)
+    monkeypatch.setattr("_stock_providers._tencent_batch_fields", slow_prefetch)
+    monkeypatch.setattr("_stock_providers._tencent_raw", fake_tencent_raw)
     monkeypatch.setattr(stock_data, "quote_yf", fake_quote_yf)
     monkeypatch.setattr(stock_data, "_quote_stale_marker", lambda market, *a, **kw: None)
     # 8 A-share symbols precede AAPL (matching the 8-worker semaphore) so holding slots while waiting
@@ -883,7 +886,7 @@ def test_consensus_a_annual_net_income_survives_yahoo_failure(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "akshare", SimpleNamespace(stock_profit_forecast_ths=forecast))
     monkeypatch.setitem(sys.modules, "yfinance", None)
-    monkeypatch.setattr(stock_data, "financials_a", lambda *args: {"symbol": "600519"})
+    monkeypatch.setattr("_stock_financials.financials_a", lambda *args: {"symbol": "600519"})
     data = stock_data.cmd_financials(SimpleNamespace(symbol="600519", include_consensus=True))["consensus"]
     assert [(r["metric"], r["mean"]) for r in data["estimates"]] == [("eps", 1.5), ("net_income", 300000000)]
     assert all(r["period"] == "FY2027" and r["currency"] == "CNY" and r["source"] == "ths" for r in data["estimates"])
@@ -898,7 +901,7 @@ def test_consensus_fiscal_fallback_and_history_isolation(monkeypatch):
     from tools import stock_data
 
     monkeypatch.setenv("FISCAL_API_KEY", "private-key")
-    monkeypatch.setattr(stock_data, "financials_yf", lambda *args: {"error": "Financial data unavailable"})
+    monkeypatch.setattr("_stock_financials.financials_yf", lambda *args: {"error": "Financial data unavailable"})
     monkeypatch.setattr(_consensus, "_yahoo", lambda *args: [{"source": "yfinance"}])
 
     def fail(*args, **kwargs):
@@ -923,7 +926,7 @@ def test_consensus_withdrawn_estimate_does_not_revive_old_mean(monkeypatch):
     from tools import stock_data
 
     monkeypatch.setenv("FISCAL_API_KEY", "fixture")
-    monkeypatch.setattr(stock_data, "financials_yf", lambda *args: {"symbol": "AAPL"})
+    monkeypatch.setattr("_stock_financials.financials_yf", lambda *args: {"symbol": "AAPL"})
     payload = {
         "companyKey": "NASDAQ_AAPL",
         "currency": "USD",
@@ -978,7 +981,7 @@ def test_rq_consensus_filters_future_ingestion_and_uses_report_year(monkeypatch)
         "rqdatac",
         SimpleNamespace(init=lambda **kw: None, consensus=SimpleNamespace(get_comp_indicators=get_comp_indicators)),
     )
-    monkeypatch.setattr(stock_data, "financials_a", lambda *args: {"symbol": "600519"})
+    monkeypatch.setattr("_stock_financials.financials_a", lambda *args: {"symbol": "600519"})
     result = stock_data.cmd_financials(SimpleNamespace(symbol="600519", consensus_as_of="2025-02-10"))["consensus"]
     assert {r["period"]: r["mean"] for r in result["estimates"]} == {"FY2024": 3, "FY2025": 500, "FY2026": 800}
     assert all(r["source"] == "rqdata" and r["as_of"] == "2025-02-07" for r in result["estimates"])
@@ -1003,11 +1006,11 @@ def test_consensus_current_a_sources_remain_distinct(monkeypatch):
 
     monkeypatch.setenv("TUSHARE_TOKEN", "fixture")
     monkeypatch.setenv("RQDATAC_CONF", "fixture")
-    monkeypatch.setattr(stock_data, "financials_a", lambda *a: {"symbol": "600519"})
+    monkeypatch.setattr("_stock_financials.financials_a", lambda *a: {"symbol": "600519"})
     monkeypatch.setattr(_consensus, "_rqdata", lambda symbol, end: [{"source": "rqdata"}])
     monkeypatch.setattr(_consensus, "_yahoo", lambda *a: [{"source": "yfinance"}])
     monkeypatch.setattr(_consensus, "_ths", lambda *a: [{"source": "ths"}])
-    monkeypatch.setattr(stock_data, "_tushare", lambda *a: (_ for _ in ()).throw(ValueError("fixture-secret")))
+    monkeypatch.setattr("_stock_providers._tushare", lambda *a: (_ for _ in ()).throw(ValueError("fixture-secret")))
     result = stock_data.cmd_financials(SimpleNamespace(symbol="600519", include_consensus=True))["consensus"]
     assert [r["source"] for r in result["estimates"]] == ["rqdata", "yfinance", "ths"]
     assert result["warnings"] and "fixture-secret" not in str(result) and "attribution" not in result
@@ -1103,7 +1106,7 @@ def test_quotes_in_worker_retires_only_on_timeout(monkeypatch):
 
         monkeypatch.setattr(sd, "QUOTES_DEADLINE", 5.0)
         monkeypatch.setattr(sd, "QUOTES_PREFETCH_DEADLINE", 0.02)
-        monkeypatch.setattr(sd, "_tencent_batch_fields", slow_prefetch)
+        monkeypatch.setattr("_stock_providers._tencent_batch_fields", slow_prefetch)
         monkeypatch.setattr(sd, "cmd_quote", sd._DEFAULT_CMD_QUOTE)
         monkeypatch.setattr(sd, "_quote_tencent", sd._DEFAULT_QUOTE_TENCENT)
         monkeypatch.setattr(sd, "_batch", lambda *a, **kw: [{"symbol": "600519", "price": 10.0}])

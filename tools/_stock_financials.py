@@ -3,24 +3,17 @@
 import contextlib
 import logging
 import os
-import sys
 import threading
 from datetime import date, datetime, timezone
 
-from _cache import DAY
-from _stock_codes import _US_CLASS_SHARE_RE
+import _stock_providers as providers
+from _cache import DAY, cached
+from _stock_codes import _cn_code, detect_market
 from _subproc import error_message
 
 
-def _sd():
-    mod = sys.modules.get("tools.stock_data") or sys.modules.get("stock_data")
-    if mod is None:
-        import stock_data as mod
-    return mod
-
-
 def _financials_a_row(r) -> dict:
-    return _sd()._clean_row(
+    return providers._clean_row(
         {
             "report_date": r.get("日期"),
             "roe": r.get("净资产收益率(%)"),
@@ -35,13 +28,11 @@ def _financials_a_row(r) -> dict:
 def _cached_frame(key, fetch):
     import pandas as pd
 
-    sd = _sd()
-    rows = sd.cached(key, DAY, lambda: [sd._clean_row(r) for r in fetch().to_dict("records")])
+    rows = cached(key, DAY, lambda: [providers._clean_row(r) for r in fetch().to_dict("records")])
     return pd.DataFrame(rows)
 
 
 def _yf_info(symbol, ticker):
-    sd = _sd()
 
     def fetch():
         info = ticker.info
@@ -51,7 +42,7 @@ def _yf_info(symbol, ticker):
             raise ValueError("Yahoo basic information unavailable")
         return info
 
-    return sd.cached(f"yf-basic-info:{sd._yf_hk_symbol(symbol)}", DAY, fetch)
+    return cached(f"yf-basic-info:{providers._yf_hk_symbol(symbol)}", DAY, fetch)
 
 
 def _financials_a_frame(symbol, periods=1, annual=False):
@@ -60,14 +51,13 @@ def _financials_a_frame(symbol, periods=1, annual=False):
     import akshare as ak
     import pandas as pd
 
-    sd = _sd()
-    year = sd._cn_now().year
+    year = providers._cn_now().year
     # This year's annual report never exists within this year; one step back covers reports not yet out.
     first = year - periods if annual else year - -(-periods // 4) + 1
     for start in (first, first - 1):
-        df = sd._cached_frame(
+        df = _cached_frame(
             f"financial-source:{symbol}:{start}",
-            lambda start=start: sd._akshare_retry(
+            lambda start=start: providers._akshare_retry(
                 ak.stock_financial_analysis_indicator, symbol=symbol, start_year=str(start)
             ),
         )
@@ -78,17 +68,16 @@ def _financials_a_frame(symbol, periods=1, annual=False):
 
 
 def financials_a(symbol: str, periods: int = 1, annual: bool = False) -> dict:
-    sd = _sd()
     try:
-        df = sd._financials_a_frame(symbol, periods, annual)
+        df = _financials_a_frame(symbol, periods, annual)
         if annual and not df.empty:
             df = df[df["日期"].astype(str).str.endswith("12-31")]
         if df is None or df.empty:
             # error + note coexist (additive): consumers check either key
             return {"symbol": symbol, "error": "No financial data", "note": "No financial data"}
-        result = {"symbol": symbol, **sd._financials_a_row(df.iloc[0])}
+        result = {"symbol": symbol, **_financials_a_row(df.iloc[0])}
         if periods > 1:
-            result["periods"] = [sd._financials_a_row(r) for r in df.head(periods).to_dict("records")]
+            result["periods"] = [_financials_a_row(r) for r in df.head(periods).to_dict("records")]
             result["available_periods"] = len(result["periods"])
         return result
     except Exception:
@@ -98,18 +87,17 @@ def financials_a(symbol: str, periods: int = 1, annual: bool = False) -> dict:
 def _yf_financial_periods(t, periods: int) -> list:
     """Best-effort annual history from yfinance's income statement (t.info is a
     snapshot only). Silent [] on any failure — multi-period is a bonus, never a blocker."""
-    sd = _sd()
     try:
         fin = t.financials
         if fin is None or fin.empty:
             return []
         rows = []
         for col in list(fin.columns)[:periods]:
-            revenue = sd._sanitize(sd._parse_float(fin[col].get("Total Revenue")))
-            profit = sd._sanitize(sd._parse_float(fin[col].get("Net Income")))
-            gross = sd._sanitize(sd._parse_float(fin[col].get("Gross Profit")))
+            revenue = providers._sanitize(providers._parse_float(fin[col].get("Total Revenue")))
+            profit = providers._sanitize(providers._parse_float(fin[col].get("Net Income")))
+            gross = providers._sanitize(providers._parse_float(fin[col].get("Gross Profit")))
             rows.append(
-                sd._clean_row(
+                providers._clean_row(
                     {
                         "period_end": col,
                         "total_revenue": revenue,
@@ -131,15 +119,14 @@ def _yf_financial_periods(t, periods: int) -> list:
 def financials_yf(symbol: str, periods: int = 1, annual: bool = False) -> dict:
     import yfinance as yf
 
-    sd = _sd()
-    t = yf.Ticker(sd._yf_hk_symbol(symbol))
+    t = yf.Ticker(providers._yf_hk_symbol(symbol))
     warnings = []
     try:
-        info = sd._yf_info(symbol, t)
+        info = _yf_info(symbol, t)
     except Exception:
         info = {}
         warnings.append("Yahoo snapshot unavailable")
-    result = sd._clean_row(
+    result = providers._clean_row(
         {
             "symbol": symbol,
             "name": info.get("shortName"),
@@ -166,18 +153,18 @@ def financials_yf(symbol: str, periods: int = 1, annual: bool = False) -> dict:
     )
     if warnings:
         result["warnings"] = warnings
-    if periods > 1 or (annual and sd.detect_market(symbol) == "HK"):
-        history = sd.cached(
-            f"yf-income-history:{sd._yf_hk_symbol(symbol)}", DAY, lambda: sd._yf_financial_periods(t, 40)
+    if periods > 1 or (annual and detect_market(symbol) == "HK"):
+        history = cached(
+            f"yf-income-history:{providers._yf_hk_symbol(symbol)}", DAY, lambda: _yf_financial_periods(t, 40)
         )[:periods]
-        if sd.detect_market(symbol) == "HK" and annual:
+        if detect_market(symbol) == "HK" and annual:
             try:
                 import akshare as ak
 
-                hk_symbol = sd._yf_hk_symbol(symbol).split(".")[0].zfill(5)
-                df = sd._cached_frame(
+                hk_symbol = providers._yf_hk_symbol(symbol).split(".")[0].zfill(5)
+                df = _cached_frame(
                     f"hk-annual-indicators:{hk_symbol}",
-                    lambda: sd._akshare_retry(
+                    lambda: providers._akshare_retry(
                         ak.stock_financial_hk_analysis_indicator_em, symbol=hk_symbol, indicator="年度"
                     ),
                 )
@@ -186,7 +173,7 @@ def financials_yf(symbol: str, periods: int = 1, annual: bool = False) -> dict:
                 if df is not None and not df.empty:
                     df = df.sort_values("REPORT_DATE", ascending=False)
                     history = [
-                        sd._clean_row(
+                        providers._clean_row(
                             {
                                 "report_date": str(r.get("REPORT_DATE"))[:10],
                                 "roe": r.get("ROE_AVG"),
@@ -212,29 +199,25 @@ def financials_yf(symbol: str, periods: int = 1, annual: bool = False) -> dict:
 
 
 def _yf_financial_symbol(symbol: str) -> str:
-    sd = _sd()
-    if _US_CLASS_SHARE_RE.fullmatch(symbol):
-        return symbol.upper().replace(".", "-")
-    if sd.detect_market(symbol) == "A":
-        code = sd._cn_code(symbol)
+    if detect_market(symbol) == "A":
+        code = _cn_code(symbol)
         if code.startswith("bj"):
             raise ValueError("Yahoo has no Beijing Stock Exchange statements")
         return f"{code[2:]}.{'SS' if code.startswith('sh') else 'SZ'}"
-    return sd._yf_hk_symbol(symbol)
+    return providers._yf_hk_symbol(symbol)
 
 
 def _yf_dcf_inputs(symbol: str, periods: int, *, desktop=False) -> dict:
     import yfinance as yf
 
-    sd = _sd()
-    ticker = yf.Ticker(sd._yf_financial_symbol(symbol))
+    ticker = yf.Ticker(_yf_financial_symbol(symbol))
     tables = [ticker.income_stmt, ticker.cashflow, ticker.balance_sheet]
     warnings = []
     if any(table is None or table.empty for table in tables):
         warnings.append("Yahoo annual statements incomplete")
     try:
         # The desktop caches statements and quote together. The shared CLI caches info separately.
-        info = ticker.info if desktop else sd._yf_info(symbol, ticker)
+        info = ticker.info if desktop else _yf_info(symbol, ticker)
         currency, reason = info.get("financialCurrency"), "not reported"
     except Exception:
         info, currency, reason = {}, None, "request failed"
@@ -283,7 +266,7 @@ def _yf_dcf_inputs(symbol: str, periods: int, *, desktop=False) -> dict:
             table = tables[index]
             column = next((col for col in getattr(table, "columns", []) if str(col)[:10] == end), None)
             return (
-                sd._sanitize(sd._parse_float(table.loc[label, column]))
+                providers._sanitize(providers._parse_float(table.loc[label, column]))
                 if column is not None and label in table.index
                 else None
             )
@@ -381,8 +364,7 @@ def _fill_dcf_rows(result: dict, fallback: dict | None) -> dict:
 
 
 def _dcf_inputs(symbol: str, periods: int) -> dict:
-    sd = _sd()
-    market = sd.detect_market(symbol)
+    market = detect_market(symbol)
     if market not in ("A", "HK", "US"):
         return {"error": "DCF inputs support A, HK and US stocks only"}
     warnings, primary = [], None
@@ -396,12 +378,12 @@ def _dcf_inputs(symbol: str, periods: int) -> dict:
             else:
                 import lixinger
 
-                code = sd._cn_code(symbol)[2:] if market == "A" else symbol.split(".")[0].zfill(5)
+                code = _cn_code(symbol)[2:] if market == "A" else symbol.split(".")[0].zfill(5)
                 primary = lixinger.dcf_inputs("cn" if market == "A" else "hk", code, periods)
         except Exception as e:
             warnings.append(f"{label} unavailable: {error_message(e)}; Yahoo fallback used")
     try:
-        yahoo = sd._yf_dcf_inputs(symbol, periods)
+        yahoo = _yf_dcf_inputs(symbol, periods)
     except Exception as e:
         if primary is None:
             return {"error": f"DCF inputs unavailable: {error_message(e)}", "warnings": warnings}
@@ -436,25 +418,23 @@ def _quiet_yfinance():
 
 def cmd_financials(args):
     with _quiet_yfinance():
-        return _sd()._financials(args)
+        return _financials(args)
 
 
 def _analyst_consensus(symbol, cutoff, **options):
     from _consensus import consensus
 
-    sd = _sd()
-    market = sd.detect_market(symbol)
-    code = sd._cn_code(symbol) if market == "A" else symbol
-    return consensus(code, market, sd._yf_financial_symbol, cutoff, sd._tushare, **options)
+    market = detect_market(symbol)
+    code = _cn_code(symbol) if market == "A" else symbol
+    return consensus(code, market, _yf_financial_symbol, cutoff, providers._tushare, **options)
 
 
 def _financials(args):
-    sd = _sd()
     periods = getattr(args, "periods", 1)
     if not 1 <= periods <= 40:
         return {"error": f"periods must be between 1 and 40, got {periods}"}
     annual = getattr(args, "annual", False)
-    market = sd.detect_market(args.symbol)
+    market = detect_market(args.symbol)
     as_of = getattr(args, "as_of", None)
     if as_of is not None:
         try:
@@ -495,7 +475,7 @@ def _financials(args):
         except Exception as e:
             result = {"error": error_message(e)}
     else:
-        raw_result = sd._financials_without_dcf(args, periods, annual, market)
+        raw_result = _financials_without_dcf(args, periods, annual, market)
         if as_of is not None and "error" not in raw_result:
             raw_periods = raw_result.get("periods")
             if raw_periods is None:
@@ -551,9 +531,9 @@ def _financials(args):
         else:
             result = raw_result
     if getattr(args, "include_dcf_inputs", False) and "error" not in result:
-        result["dcf_inputs"] = sd._dcf_inputs(args.symbol, periods)
+        result["dcf_inputs"] = _dcf_inputs(args.symbol, periods)
     if cutoff or getattr(args, "include_consensus", False):
-        result["consensus"] = sd._analyst_consensus(args.symbol, cutoff or as_of)
+        result["consensus"] = _analyst_consensus(args.symbol, cutoff or as_of)
         if "error" in result and "error" not in result["consensus"]:
             result["financials_error"] = result.pop("error")
             result["symbol"] = args.symbol
@@ -561,7 +541,6 @@ def _financials(args):
 
 
 def _financials_without_dcf(args, periods, annual, market):
-    sd = _sd()
     try:
         if market == "HK":
             if os.environ.get("LIXINGER_TOKEN"):
@@ -575,7 +554,7 @@ def _financials_without_dcf(args, periods, annual, market):
                     }
                     if historical:
                         return result
-                    snapshot = sd.financials_yf(args.symbol, 1, False)
+                    snapshot = financials_yf(args.symbol, 1, False)
                     result.update(
                         {
                             key: value
@@ -594,16 +573,14 @@ def _financials_without_dcf(args, periods, annual, market):
                     warning = "Lixinger HK unavailable (permissions/company type/provider); existing sources retained"
             else:
                 warning = "LIXINGER_TOKEN not configured; extended HK financial history unavailable"
-            result = sd.financials_yf(args.symbol, periods, annual)
+            result = financials_yf(args.symbol, periods, annual)
             result.setdefault("warnings", []).append(warning)
             result.setdefault("source", "yfinance/eastmoney")
             if len(result.get("periods", [])) < periods:
                 result["warnings"].append("Requested HK financial history incomplete")
             return result
         return (
-            sd.financials_a(args.symbol, periods, annual)
-            if market == "A"
-            else sd.financials_yf(args.symbol, periods, annual)
+            financials_a(args.symbol, periods, annual) if market == "A" else financials_yf(args.symbol, periods, annual)
         )
     except Exception as e:
         return {"error": error_message(e)}

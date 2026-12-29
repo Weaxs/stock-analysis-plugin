@@ -138,7 +138,7 @@ def _sticky_isolation(tmp_path, monkeypatch):
     """Sticky provider ordering persists via the sector disk cache in tempdir — isolate
     it per test so call-order assertions never depend on a real cache file left behind
     by earlier CLI runs."""
-    monkeypatch.setattr("tools.stock_data._DATA_CACHE_DIR", tmp_path)
+    monkeypatch.setattr("_stock_providers._DATA_CACHE_DIR", tmp_path)
 
 
 class TestFailover:
@@ -605,7 +605,7 @@ class TestCapitalFlowEfinance:
 
 class TestCmdCapitalFlowFailover:
     @patch("tools.stock_data._capital_flow_efinance")
-    @patch("tools.stock_data._akshare_retry")
+    @patch("_stock_providers._akshare_retry")
     def test_akshare_fails_efinance_used(self, mock_ak, mock_ef):
         mock_ak.side_effect = Exception("akshare down")
         mock_ef.return_value = [{"main_net_inflow": 500}]
@@ -614,7 +614,7 @@ class TestCmdCapitalFlowFailover:
         assert result == [{"main_net_inflow": 500}]
 
     @patch("tools.stock_data._capital_flow_efinance")
-    @patch("tools.stock_data._akshare_retry")
+    @patch("_stock_providers._akshare_retry")
     def test_both_fail_returns_error(self, mock_ak, mock_ef):
         mock_ak.side_effect = Exception("akshare down")
         mock_ef.side_effect = ValueError("efinance also down")
@@ -639,7 +639,7 @@ class TestSectorFlowFailover:
                 "今日大单净流入-净额": [4e8],
             }
         )
-        monkeypatch.setattr("tools.stock_data._akshare_retry", lambda *a, **k: df)
+        monkeypatch.setattr("_stock_providers._akshare_retry", lambda *a, **k: df)
         with patch.dict(sys.modules, {"akshare": MagicMock()}):
             result = cmd_capital_flow(Namespace(symbol=None, mode="sector_flow"))
         assert result[0]["name"] == "半导体" and result[0]["source"] == "eastmoney"
@@ -664,7 +664,7 @@ class TestSectorFlowFailover:
                 return industry_df
             raise ConnectionError("eastmoney rate-limited")
 
-        monkeypatch.setattr("tools.stock_data._akshare_retry", fake_retry)
+        monkeypatch.setattr("_stock_providers._akshare_retry", fake_retry)
         with patch.dict(sys.modules, {"akshare": mock_ak}):
             result = cmd_capital_flow(Namespace(symbol=None, mode="sector_flow"))
         assert result[0]["source"] == "industry_flow"
@@ -691,14 +691,14 @@ class TestSectorFlowFailover:
                 return industry_df
             raise ConnectionError("eastmoney rate-limited")
 
-        monkeypatch.setattr("tools.stock_data._akshare_retry", fake_retry)
+        monkeypatch.setattr("_stock_providers._akshare_retry", fake_retry)
         with patch.dict(sys.modules, {"akshare": mock_ak}):
             result = cmd_capital_flow(Namespace(symbol=None, mode="sector_flow"))
         assert result[0]["source"] == "industry_flow"
         assert result[0]["name"] == "半导体" and result[0]["net_inflow"] == 24.16 * 1e8
 
     def test_both_fail_returns_error(self, monkeypatch):
-        monkeypatch.setattr("tools.stock_data._akshare_retry", MagicMock(side_effect=ConnectionError("down")))
+        monkeypatch.setattr("_stock_providers._akshare_retry", MagicMock(side_effect=ConnectionError("down")))
         with patch.dict(sys.modules, {"akshare": MagicMock()}):
             result = cmd_capital_flow(Namespace(symbol=None, mode="sector_flow"))
         assert "error" in result
@@ -715,7 +715,7 @@ class TestSectorFlowFailover:
                 raise ConnectionError(long_msg)
             raise ConnectionError("industry flow also down")
 
-        monkeypatch.setattr("tools.stock_data._akshare_retry", fake_retry)
+        monkeypatch.setattr("_stock_providers._akshare_retry", fake_retry)
         with patch.dict(sys.modules, {"akshare": mock_ak}):
             result = cmd_capital_flow(Namespace(symbol=None, mode="sector_flow"))
         assert "industry_flow" in result["error"]
@@ -724,7 +724,7 @@ class TestSectorFlowFailover:
 
 class TestCmdCapitalFlowSummary:
     def _run_summary(self, monkeypatch, df):
-        monkeypatch.setattr("tools.stock_data._akshare_retry", lambda *args, **kwargs: df)
+        monkeypatch.setattr("_stock_providers._akshare_retry", lambda *args, **kwargs: df)
         with patch.dict(sys.modules, {"akshare": MagicMock()}):
             return cmd_capital_flow(Namespace(symbol="600519", mode="summary"))
 
@@ -808,7 +808,7 @@ class TestSectorRankingsEfinance:
 
 class TestCmdSectorRankingsFailover:
     @patch("tools.stock_data._sector_rankings_efinance")
-    @patch("tools.stock_data._akshare_retry")
+    @patch("_stock_providers._akshare_retry")
     def test_akshare_fails_efinance_used(self, mock_ak, mock_ef):
         mock_ak.side_effect = Exception("akshare down")
         mock_ef.return_value = [{"name": "半导体", "change_pct": 3.5}]
@@ -827,7 +827,7 @@ class TestCmdSectorRankingsFailover:
         assert "fetched_at" in row
 
     @patch("tools.stock_data._sector_rankings_efinance")
-    @patch("tools.stock_data._akshare_retry")
+    @patch("_stock_providers._akshare_retry")
     def test_both_fail_returns_error(self, mock_ak, mock_ef):
         mock_ak.side_effect = Exception("akshare down")
         mock_ef.side_effect = ValueError("efinance also down")
@@ -884,7 +884,7 @@ class TestNewsSearchIntelFallback:
 
 class TestCmdNewsFailover:
     @patch("tools.stock_data._news_search_intel_fallback")
-    @patch("tools.stock_data._akshare_retry")
+    @patch("_stock_providers._akshare_retry")
     def test_akshare_fails_fallback_used(self, mock_ak, mock_fallback):
         mock_ak.side_effect = Exception("akshare down")
         mock_fallback.return_value = [{"title": "Fallback news", "url": "http://x.com", "source": "search"}]
@@ -893,7 +893,7 @@ class TestCmdNewsFailover:
         assert result[0]["title"] == "Fallback news"
 
     @patch("tools.stock_data._news_search_intel_fallback")
-    @patch("tools.stock_data._akshare_retry")
+    @patch("_stock_providers._akshare_retry")
     def test_akshare_empty_triggers_fallback(self, mock_ak, mock_fallback):
         import pandas as pd
 
@@ -1112,24 +1112,24 @@ class TestQuoteAlphavantage:
 class TestKlineAFailover:
     def test_explicit_index_uses_index_capable_sources_only(self):
         with (
-            patch("tools.stock_data._kline_akshare") as mock_ak,
+            patch("_stock_providers._kline_akshare") as mock_ak,
             patch("tools.stock_data._kline_tushare") as mock_ts,
-            patch("tools.stock_data._kline_efinance") as mock_ef,
+            patch("_stock_providers._kline_efinance") as mock_ef,
             patch("tools.stock_data._kline_tencent", return_value=[{"close": 1}]),
             patch("tools.stock_data._kline_sina"),
-            patch("tools.stock_data._kline_baostock"),
+            patch("_stock_providers._kline_baostock"),
         ):
             assert kline_a("sh000001", "daily", 10) == [{"close": 1}]
         mock_ak.assert_not_called()
         mock_ts.assert_not_called()
         mock_ef.assert_not_called()
 
-    @patch("tools.stock_data._kline_baostock")
+    @patch("_stock_providers._kline_baostock")
     @patch("tools.stock_data._kline_sina")
     @patch("tools.stock_data._kline_tencent")
-    @patch("tools.stock_data._kline_efinance")
+    @patch("_stock_providers._kline_efinance")
     @patch("tools.stock_data._kline_tushare")
-    @patch("tools.stock_data._kline_akshare")
+    @patch("_stock_providers._kline_akshare")
     def test_akshare_success_others_not_called(self, mock_ak, mock_ts, mock_ef, mock_tx, mock_sina, mock_bs):
         mock_ak.return_value = [{"close": 100}]
         result = kline_a("600519", "daily", 10)
@@ -1139,12 +1139,12 @@ class TestKlineAFailover:
         mock_tx.assert_not_called()
         mock_sina.assert_not_called()
 
-    @patch("tools.stock_data._kline_baostock")
+    @patch("_stock_providers._kline_baostock")
     @patch("tools.stock_data._kline_sina")
     @patch("tools.stock_data._kline_tencent")
-    @patch("tools.stock_data._kline_efinance")
+    @patch("_stock_providers._kline_efinance")
     @patch("tools.stock_data._kline_tushare")
-    @patch("tools.stock_data._kline_akshare")
+    @patch("_stock_providers._kline_akshare")
     def test_falls_through_to_tencent(self, mock_ak, mock_ts, mock_ef, mock_tx, mock_sina, mock_bs):
         """The issue #25 scenario: all eastmoney-flavored sources down, tencent saves the day."""
         mock_ak.side_effect = ValueError("down")
@@ -1155,12 +1155,12 @@ class TestKlineAFailover:
         assert result == [{"close": 150}]
         mock_sina.assert_not_called()
 
-    @patch("tools.stock_data._kline_baostock")
+    @patch("_stock_providers._kline_baostock")
     @patch("tools.stock_data._kline_sina")
     @patch("tools.stock_data._kline_tencent")
-    @patch("tools.stock_data._kline_efinance")
+    @patch("_stock_providers._kline_efinance")
     @patch("tools.stock_data._kline_tushare")
-    @patch("tools.stock_data._kline_akshare")
+    @patch("_stock_providers._kline_akshare")
     def test_falls_through_to_baostock_skipping_raw_sources(
         self, mock_ak, mock_ts, mock_ef, mock_tx, mock_sina, mock_bs
     ):
@@ -1174,12 +1174,12 @@ class TestKlineAFailover:
         assert result == [{"close": 200}]
         mock_sina.assert_not_called()
 
-    @patch("tools.stock_data._kline_baostock")
+    @patch("_stock_providers._kline_baostock")
     @patch("tools.stock_data._kline_sina")
     @patch("tools.stock_data._kline_tencent")
-    @patch("tools.stock_data._kline_efinance")
+    @patch("_stock_providers._kline_efinance")
     @patch("tools.stock_data._kline_tushare")
-    @patch("tools.stock_data._kline_akshare")
+    @patch("_stock_providers._kline_akshare")
     def test_all_fail_raises_aggregated(self, mock_ak, mock_ts, mock_ef, mock_tx, mock_sina, mock_bs):
         mock_ak.side_effect = ValueError("ak down")
         mock_ts.side_effect = ValueError("ts down")
@@ -1194,8 +1194,8 @@ class TestKlineAFailover:
 class TestQuoteAFailover:
     @pytest.fixture(autouse=True)
     def _no_sticky(self, monkeypatch):
-        monkeypatch.setattr("tools.stock_data._disk_cache_get", lambda key: None)
-        monkeypatch.setattr("tools.stock_data._disk_cache_set", lambda key, value: None)
+        monkeypatch.setattr("_stock_providers._disk_cache_get", lambda key: None)
+        monkeypatch.setattr("_stock_providers._disk_cache_set", lambda key, value: None)
 
     def _legs(self, **results):
         """Patch every A-share quote leg; a leg given an Exception raises it."""
@@ -1226,7 +1226,7 @@ class TestQuoteAFailover:
         assert quote_a("600519") == {"price": 1800}
 
     def test_eastmoney_boolean_price_is_not_one_yuan(self, monkeypatch):
-        monkeypatch.setattr("tools.stock_data._em_ulist", lambda *_: [{"f12": "600519", "f2": True}])
+        monkeypatch.setattr("_stock_providers._em_ulist", lambda *_: [{"f12": "600519", "f2": True}])
         with pytest.raises(ValueError, match="no quote"):
             _quote_eastmoney("600519")
 
@@ -1281,7 +1281,7 @@ class TestQuoteEastmoney:
     def _quote(self, monkeypatch, symbol, **fields):
         row = {"f12": symbol, "f14": "x", "f2": 4.2, "f3": 1.25, "f9": 20.5, "f23": 3.1, "f441": "-", "f38": 2e10}
         fake = FakeEastmoney(**{"ulist.np": {"data": {"diff": [row | fields]}}})
-        monkeypatch.setattr("tools.stock_data._get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         return _quote_eastmoney(symbol), fake
 
     def test_stock_fields_and_one_secid(self, monkeypatch):
@@ -1301,7 +1301,7 @@ class TestQuoteEastmoney:
         assert result["premium_discount_rate"] == (pytest.approx(rate, abs=1e-4) if rate is not None else None)
 
     def test_missing_price_raises(self, monkeypatch):
-        monkeypatch.setattr("tools.stock_data._get_json", FakeEastmoney(**{"ulist.np": {"data": None}}))
+        monkeypatch.setattr("_stock_providers._get_json", FakeEastmoney(**{"ulist.np": {"data": None}}))
         with pytest.raises(ValueError, match="no quote"):
             _quote_eastmoney("600519")
 
@@ -1317,7 +1317,7 @@ class TestMarketSnapshot:
             return {"result": {"count": 2, "data": [row], "nextpage": params["p"] < 2}}
 
         fake = FakeEastmoney(xuangu=xuangu)
-        monkeypatch.setattr("tools.stock_data._get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         total, rows = _snapshot_xuangu(self.FILTERS)
         assert total == 5580 and [r["symbol"] for r in rows] == ["600001", "600002"]
         assert rows[0]["pe_basis"] == "ttm" and rows[0]["pe"] == 9.5
@@ -1329,7 +1329,7 @@ class TestMarketSnapshot:
             {"code": "sz000001", "zsz": "40", "turnover": "1", "pe_ttm": "5", "zxj": "1"},
         ]
         fake = FakeEastmoney(getBoardRankList={"data": {"total": 5580, "rank_list": rank}})
-        monkeypatch.setattr("tools.stock_data._get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         total, rows, source, truncated = _snapshot_tencent(self.FILTERS)
         assert source == "Tencent" and not truncated
         assert total == 5580 and len(rows) == 1 and len(fake.calls) == 1
@@ -1351,7 +1351,7 @@ class TestMarketSnapshot:
                 "data": {"total": len(feed), "rank_list": feed[params["offset"] : params["offset"] + params["count"]]}
             },
         )
-        monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         monkeypatch.setattr(
             sys, "argv", ["stock_data.py", "market_snapshot", "--market", "A", "--filters", json.dumps(self.FILTERS)]
         )
@@ -1386,7 +1386,7 @@ class TestMarketSnapshot:
                 {"data": {"total": len(feed), "rank_list": feed}} if params["offset"] == 0 else last_page
             ),
         )
-        monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         monkeypatch.setattr(
             sys, "argv", ["stock_data.py", "market_snapshot", "--market", "A", "--filters", json.dumps(self.FILTERS)]
         )
@@ -1415,7 +1415,7 @@ class TestMarketSnapshot:
                 }
             },
         )
-        monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         monkeypatch.setattr(sys, "argv", ["stock_data.py", "market_snapshot", "--market", "A"])
         with pytest.raises(SystemExit) as exc:
             stock_data.main()
@@ -1434,9 +1434,9 @@ class TestMarketSnapshot:
         fake = FakeEastmoney(
             xuangu={"result": None}, getBoardRankList={"data": {"total": len(feed), "rank_list": feed}}
         )
-        monkeypatch.setattr(stock_data, "_get_json", fake)
-        monkeypatch.setattr(stock_data, "_disk_cache_get", lambda _key: None)
-        monkeypatch.setattr(stock_data, "_disk_cache_set", lambda _key, _value: None)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
+        monkeypatch.setattr("_stock_providers._disk_cache_get", lambda _key: None)
+        monkeypatch.setattr("_stock_providers._disk_cache_set", lambda _key, _value: None)
         monkeypatch.setattr(
             sys, "argv", ["stock_data.py", "market_snapshot", "--market", "A", "--filters", json.dumps(self.FILTERS)]
         )
@@ -1461,7 +1461,7 @@ class TestMarketSnapshot:
             return {"data": {"total": 4000, "diff": [big] * 100 if params["pn"] == 1 else [big | {"f20": 1e9}]}}
 
         fake = FakeEastmoney(clist=clist)
-        monkeypatch.setattr("tools.stock_data._get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         total, rows = _snapshot_clist(market, 5e9)
         assert total == 4000 and len(rows) == 100 and len(fake.calls) == 2
         assert rows[0]["symbol"] == symbol and rows[0]["pe_basis"] == "unknown"
@@ -1496,8 +1496,8 @@ class TestMarketSnapshot:
     def test_cli_falls_back_to_tradingview(self, monkeypatch):
         from tools import stock_data
 
-        monkeypatch.setattr(stock_data, "_disk_cache_get", lambda key: None)
-        monkeypatch.setattr(stock_data, "_disk_cache_set", lambda key, value: None)
+        monkeypatch.setattr("_stock_providers._disk_cache_get", lambda key: None)
+        monkeypatch.setattr("_stock_providers._disk_cache_set", lambda key, value: None)
         monkeypatch.setattr(stock_data, "_snapshot_clist", MagicMock(side_effect=ConnectionError("502")))
         monkeypatch.setattr(stock_data, "_snapshot_tradingview", lambda market, floor: (7502, [{"symbol": "AAPL"}]))
         result = stock_data.cmd_market_snapshot(Namespace(market="US", filters="{}"))
@@ -1506,8 +1506,8 @@ class TestMarketSnapshot:
     def test_cli_falls_back_to_tencent_and_flags_truncation(self, monkeypatch):
         from tools import stock_data
 
-        monkeypatch.setattr(stock_data, "_disk_cache_get", lambda key: None)
-        monkeypatch.setattr(stock_data, "_disk_cache_set", lambda key, value: None)
+        monkeypatch.setattr("_stock_providers._disk_cache_get", lambda key: None)
+        monkeypatch.setattr("_stock_providers._disk_cache_set", lambda key, value: None)
         monkeypatch.setattr(stock_data, "_snapshot_xuangu", MagicMock(side_effect=ConnectionError("blocked")))
         rows = [{"symbol": "601398"}] * stock_data._SNAPSHOT_MAX_ROWS
         monkeypatch.setattr(stock_data, "_snapshot_tencent", lambda filters: (5580, rows))
@@ -1528,7 +1528,7 @@ class TestMarketSnapshot:
         from tools import stock_data
 
         fake = FakeEastmoney(clist={"data": {"total": len(eastmoney_rows), "diff": eastmoney_rows}})
-        monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         monkeypatch.setattr(
             "requests.post",
             lambda url, json, timeout: MagicMock(
@@ -1559,8 +1559,8 @@ class TestMarketSnapshot:
             ranked = [{"d": [str(code), *item["d"][1:]]} for code in range(1, 1001)]
             return {"totalCount": 1000 if total_drift and not first else 1001, "data": ranked if first else []}
 
-        monkeypatch.setattr(stock_data, "_get_json", FakeEastmoney(clist=clist))
-        monkeypatch.setattr(stock_data, "_tradingview_scan", scan)
+        monkeypatch.setattr("_stock_providers._get_json", FakeEastmoney(clist=clist))
+        monkeypatch.setattr("_stock_providers._tradingview_scan", scan)
         monkeypatch.setattr(
             stock_data,
             "_snapshot_hk_tencent",
@@ -1577,10 +1577,9 @@ class TestMarketSnapshot:
         fake = FakeEastmoney(
             clist=lambda params: {"data": {"total": 101, "diff": ranked if params["pn"] == 1 else ranked[-1:]}}
         )
-        monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         monkeypatch.setattr(
-            stock_data,
-            "_tradingview_scan",
+            "_stock_providers._tradingview_scan",
             lambda *a: {"totalCount": 1, "data": [{"d": ["700", "Tencent", 10, 1, 200, 2000, 12, 2, 6e9]}]},
         )
         result = stock_data.cmd_market_snapshot(Namespace(market="HK", filters="{}"))
@@ -1592,7 +1591,7 @@ class TestMarketSnapshot:
         from tools import stock_data
 
         row = {"f12": "00005", "f2": 10, "f20": 6e9, "f115": ttm, "f9": 18, "f23": 2, "f133": 4.55}
-        monkeypatch.setattr(stock_data, "_get_json", FakeEastmoney(clist={"data": {"total": 1, "diff": [row]}}))
+        monkeypatch.setattr("_stock_providers._get_json", FakeEastmoney(clist={"data": {"total": 1, "diff": [row]}}))
         backup = MagicMock(side_effect=AssertionError("fallback shouldn't run"))
         monkeypatch.setattr("requests.post", backup)
 
@@ -1609,7 +1608,9 @@ class TestMarketSnapshot:
 
         row = {"f12": "00005", "f2": 10, "f20": 6e9, "f9": 12, "f23": 2}
         rows = [row, row | {"f12": "00700", "f2": 0}, row | {"f12": "00939", "f2": -1}]
-        monkeypatch.setattr(stock_data, "_get_json", FakeEastmoney(clist={"data": {"total": len(rows), "diff": rows}}))
+        monkeypatch.setattr(
+            "_stock_providers._get_json", FakeEastmoney(clist={"data": {"total": len(rows), "diff": rows}})
+        )
         result = stock_data.cmd_market_snapshot(Namespace(market="HK", filters="{}"))
         assert result["source"] == "Eastmoney"
         assert [(r["symbol"], r["price"]) for r in result["rows"]] == [
@@ -1651,7 +1652,7 @@ class TestMarketSnapshot:
         def blocked(_):
             raise ConnectionError("rate limited")
 
-        monkeypatch.setattr(stock_data, "_get_json", FakeEastmoney(clist=blocked))
+        monkeypatch.setattr("_stock_providers._get_json", FakeEastmoney(clist=blocked))
         monkeypatch.setattr("requests.get", get)
         monkeypatch.setattr("requests.post", MagicMock(side_effect=ConnectionError("blocked")))
         result = stock_data.cmd_market_snapshot(Namespace(market="HK", filters='{"market_cap_min": 5000000000}'))
@@ -1669,12 +1670,12 @@ class TestMarketSnapshot:
         symbols = [f"{i:05d}.HK" for i in range(1, 61)] + ["00700.HK"]
         monkeypatch.setattr(stock_data, "_hkex_equity_symbols", lambda: symbols)
         blocked = MagicMock(side_effect=ConnectionError("other providers unavailable"))
-        monkeypatch.setattr(stock_data, "_em_clist", blocked)
-        monkeypatch.setattr(stock_data, "_tradingview_scan", blocked)
+        monkeypatch.setattr("_stock_providers._em_clist", blocked)
+        monkeypatch.setattr("_stock_providers._tradingview_scan", blocked)
         fields = [""] * 60
         fields[2], fields[3], fields[45], fields[57], fields[58] = "00700", "300", "600", "12", "2"
         quote = f'v_hk00700="{"~".join(fields)}";'.encode("gbk")
-        monkeypatch.setattr(stock_data, "_tencent_raw", lambda codes: quote if codes == "hk00700" else empty)
+        monkeypatch.setattr("_stock_providers._tencent_raw", lambda codes: quote if codes == "hk00700" else empty)
 
         result = stock_data.cmd_market_snapshot(Namespace(market="HK", filters="{}"))
         if empty.startswith(b"v_pv_none_match"):
@@ -1695,7 +1696,7 @@ class TestMarketStats:
     @pytest.fixture(autouse=True)
     def _offline_tencent_indices(self, monkeypatch):
         monkeypatch.setattr(
-            "tools.stock_data._cn_indices_tencent",
+            "_stock_providers._cn_indices_tencent",
             MagicMock(side_effect=ConnectionError("tencent offline")),
         )
 
@@ -1709,7 +1710,7 @@ class TestMarketStats:
             DTPool={"data": None},
             **{"ulist.np": {"data": {"diff": [{"f6": 1e11}, {"f6": 2e11}, {"f6": 1e9}]}}, "clist": _ranked(changes)},
         )
-        monkeypatch.setattr("tools.stock_data._get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         stats = cmd_market_stats(Namespace(market="A"))
         assert (stats["up_count"], stats["down_count"], stats["flat_count"], stats["total_stocks"]) == (5, 10, 2, 17)
         assert (stats["limit_up_count"], stats["limit_down_count"]) == (3, 1)
@@ -1734,7 +1735,7 @@ class TestMarketStats:
             DTPool={"data": {"pool": [{"c": "600001", "n": "Falling", "zdp": -10.0}]}},
             **{"ulist.np": {"data": {"diff": [{"f6": 10}, {"f6": 20}, {"f6": 30}]}}, "clist": _ranked([10, 0, -10])},
         )
-        monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         monkeypatch.setattr(sys, "argv", ["stock_data.py", "market_stats", "--market", "A"])
         no_legu = MagicMock(stock_market_activity_legu=MagicMock(return_value=None))
         with patch.dict(sys.modules, {"akshare": no_legu}):
@@ -1784,7 +1785,7 @@ class TestMarketStats:
                 "clist": response,
             },
         )
-        monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         monkeypatch.setattr(sys, "argv", ["stock_data.py", "market_stats"])
         no_legu = MagicMock(stock_market_activity_legu=MagicMock(return_value=None))
         with patch.dict(sys.modules, {"akshare": no_legu}):
@@ -1809,7 +1810,7 @@ class TestMarketStats:
             ZDFenBu={"data": {"fenbu": [{"2": 1}, {"0": 1}, {"-2": 1}]}},
             clist=_ranked([10.0, None, -10.0]),
         )
-        monkeypatch.setattr("tools.stock_data._get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         result = cmd_market_stats(Namespace(market="A"))
         assert [row["change_pct"] for row in result["top5_gainers"]] == [10.0, None, -10.0]
         assert "top5_gainers unavailable" not in result["warnings"]
@@ -1822,13 +1823,12 @@ class TestMarketStats:
             DTPool={"data": {"pool": []}},
             **{"ulist.np": {"data": {"diff": [{"f6": 1}] * 3}}},
         )
-        monkeypatch.setattr("tools.stock_data._get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         result = cmd_market_stats(Namespace(market="A"))
         assert result["median_change_pct"] == 0
         assert set(result["warnings"]) == {"top5_gainers unavailable", "top5_losers unavailable"}
 
     def test_a_share_auxiliary_fields_fall_back_to_tencent(self, monkeypatch):
-        from tools import stock_data
 
         def disconnected(_):
             raise ConnectionError("Remote end closed connection without response")
@@ -1855,10 +1855,9 @@ class TestMarketStats:
             DTPool={"data": {"tc": 1, "pool": [{"c": "688033", "n": "*ST天宜", "zdp": -20.0}]}},
             **{"ulist.np": disconnected, "clist": disconnected, "getBoardRankList": tencent_rank},
         )
-        monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         monkeypatch.setattr(
-            stock_data,
-            "_cn_indices_tencent",
+            "_stock_providers._cn_indices_tencent",
             lambda codes: {
                 "sh000001": {"turnover": 3.8e11, "data_as_of": "2026-12-25T14:15:00+08:00"},
                 "sz399001": {"turnover": 4.8e11, "data_as_of": "2026-12-25T14:15:00+08:00"},
@@ -1908,7 +1907,6 @@ class TestMarketStats:
     def test_a_share_tencent_turnover_checks_trade_date_and_marks_source(
         self, monkeypatch, sz_as_of, expected_turnover, expected_source, warning_parts
     ):
-        from tools import stock_data
 
         fake = FakeEastmoney(
             ZDFenBu={"data": {"qdate": 20261224, "fenbu": [{"2": 1}, {"0": 1}, {"-2": 1}]}},
@@ -1916,10 +1914,9 @@ class TestMarketStats:
             DTPool={"data": {"tc": 0, "pool": []}},
             **{"ulist.np": {"rc": 1, "data": None}, "clist": _ranked([2.0, 0.0, -2.0])},
         )
-        monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         monkeypatch.setattr(
-            stock_data,
-            "_cn_indices_tencent",
+            "_stock_providers._cn_indices_tencent",
             lambda codes: {
                 "sh000001": {"turnover": 3.8e11, "data_as_of": "2026-12-24T15:00:00+08:00"},
                 "sz399001": {"turnover": 4.8e11, "data_as_of": sz_as_of},
@@ -1939,7 +1936,6 @@ class TestMarketStats:
             assert "warnings" not in stats
 
     def test_a_share_tencent_turnover_requires_all_three_indices(self, monkeypatch):
-        from tools import stock_data
 
         fake = FakeEastmoney(
             ZDFenBu={"data": {"qdate": 20261225, "fenbu": [{"2": 1}, {"0": 1}, {"-2": 1}]}},
@@ -1947,10 +1943,9 @@ class TestMarketStats:
             DTPool={"data": {"tc": 0, "pool": []}},
             **{"ulist.np": {"rc": 1, "data": None}, "clist": _ranked([2.0, 0.0, -2.0])},
         )
-        monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         monkeypatch.setattr(
-            stock_data,
-            "_cn_indices_tencent",
+            "_stock_providers._cn_indices_tencent",
             lambda codes: {"sh000001": {"turnover": 3.8e11}, "sz399001": {"turnover": 4.8e11}},
         )
 
@@ -1959,7 +1954,6 @@ class TestMarketStats:
         assert stats["warnings"] == ["total_turnover unavailable"]
 
     def test_a_share_tencent_median_rejects_midpoint_drift_and_keeps_warning(self, monkeypatch):
-        from tools import stock_data
 
         rows = [
             {"code": "sh600001", "name": "A", "zdf": "5.0"},
@@ -1986,7 +1980,7 @@ class TestMarketStats:
                 "getBoardRankList": tencent_rank,
             },
         )
-        monkeypatch.setattr(stock_data, "_get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         stats = cmd_market_stats(Namespace(market="A"))
         assert stats["median_change_pct"] is None
         assert stats["warnings"] == ["median_change_pct unavailable"]
@@ -1998,7 +1992,7 @@ class TestMarketStats:
             DTPool={"data": {"tc": 0, "pool": []}},
             **{"ulist.np": {"data": {"diff": [{"f6": 10}, {"f6": 20}, {"f6": 30}]}}, "clist": _ranked([])},
         )
-        monkeypatch.setattr("tools.stock_data._get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         stats = cmd_market_stats(Namespace(market="A"))
         assert stats["median_change_pct"] is None
         assert "median_change_pct unavailable" in stats["warnings"]
@@ -2007,7 +2001,7 @@ class TestMarketStats:
     def test_hk_us_breadth_by_binary_search(self, monkeypatch, market):
         changes = [3.0] * 300 + [None] * 50 + [0.0] * 20 + [-2.0] * 630
         fake = FakeEastmoney(clist=_ranked(changes))
-        monkeypatch.setattr("tools.stock_data._get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         stats = cmd_market_stats(Namespace(market=market))
         assert (stats["up_count"], stats["down_count"], stats["flat_count"], stats["total_stocks"]) == (
             300,
@@ -2022,7 +2016,7 @@ class TestMarketStats:
 
     def test_provider_failure_is_clean_error(self, monkeypatch):
         """Both eastmoney and the legu fallback failing yields an aggregated error."""
-        monkeypatch.setattr("tools.stock_data._get_json", MagicMock(side_effect=ConnectionError("blocked")))
+        monkeypatch.setattr("_stock_providers._get_json", MagicMock(side_effect=ConnectionError("blocked")))
         mock_ak = MagicMock()
         mock_ak.stock_market_activity_legu.side_effect = ConnectionError("legu blocked")
         with patch.dict(sys.modules, {"akshare": mock_ak}):
@@ -2042,7 +2036,7 @@ class TestMarketStats:
         failing_fetch = MagicMock(side_effect=ConnectionError("blocked"))
         if provider_error_with_data:
             failing_fetch = FakeEastmoney(ZDFenBu={"rc": 1, "data": {"qdate": "20261210", "fenbu": [{"1": 42}]}})
-        monkeypatch.setattr("tools.stock_data._get_json", failing_fetch)
+        monkeypatch.setattr("_stock_providers._get_json", failing_fetch)
         legu = pd.DataFrame(
             [
                 {"item": "上涨", "value": 4362.0},
@@ -2081,8 +2075,8 @@ class TestMarketStats:
                 "data": [{"d": [str(i + 1), "Stock", value]} for i, value in enumerate(rows)],
             }
 
-        monkeypatch.setattr("tools.stock_data._get_json", FakeEastmoney(clist=eastmoney))
-        monkeypatch.setattr("tools.stock_data._tradingview_scan", scan)
+        monkeypatch.setattr("_stock_providers._get_json", FakeEastmoney(clist=eastmoney))
+        monkeypatch.setattr("_stock_providers._tradingview_scan", scan)
         stats = cmd_market_stats(Namespace(market="HK"))
         assert (stats["source"], stats["up_count"], stats["down_count"], stats["flat_count"]) == (
             "tradingview_rank",
@@ -2108,7 +2102,7 @@ class TestMarketStats:
             if malformed_symbol
             else MagicMock(side_effect=ConnectionError("rate limited"))
         )
-        monkeypatch.setattr("tools.stock_data._get_json", primary)
+        monkeypatch.setattr("_stock_providers._get_json", primary)
         calls = []
         listings = [(i, change) for i, change in enumerate([None, *changes], 1)]
         predicates = {"greater": lambda v: v > 0, "less": lambda v: v < 0, "equal": lambda v: v == 0}
@@ -2155,13 +2149,13 @@ class TestCnIndices:
         quotes = {code: {"name": name, "price": 100} for code, name in stock_data._CN_INDICES}
         monkeypatch.setattr(stock_data, "_cn_indices_eastmoney", lambda: quotes)
         backup = MagicMock()
-        monkeypatch.setattr(stock_data, "_tencent_batch_fields", backup)
+        monkeypatch.setattr("_stock_providers._tencent_batch_fields", backup)
         assert len(cmd_market_indices(Namespace(region="cn"))) == len(quotes)
         backup.assert_not_called()
 
     def test_both_index_sources_unavailable(self, monkeypatch):
-        monkeypatch.setattr("tools.stock_data._em_ulist", lambda *_: [])
-        monkeypatch.setattr("tools.stock_data._tencent_batch_fields", MagicMock(side_effect=ConnectionError("offline")))
+        monkeypatch.setattr("_stock_providers._em_ulist", lambda *_: [])
+        monkeypatch.setattr("_stock_providers._tencent_batch_fields", MagicMock(side_effect=ConnectionError("offline")))
         assert "error" in cmd_market_indices(Namespace(region="cn"))
 
     @pytest.mark.parametrize("invalid", [0, True])
@@ -2173,20 +2167,20 @@ class TestCnIndices:
             for code, name in stock_data._CN_INDICES
         ]
         rows[0]["f2"], rows[2]["f2"] = invalid, "nan"
-        monkeypatch.setattr(stock_data, "_em_ulist", lambda *_: rows)
+        monkeypatch.setattr("_stock_providers._em_ulist", lambda *_: rows)
         backup = MagicMock(return_value={"sh000001": ["", "上证指数", "", "3000"], "sz399006": ["", "", "", "-1"]})
-        monkeypatch.setattr(stock_data, "_tencent_batch_fields", backup)
+        monkeypatch.setattr("_stock_providers._tencent_batch_fields", backup)
         result = cmd_market_indices(Namespace(region="cn"))
         backup.assert_called_once_with(["sh000001", "sz399006"])
         assert result[0]["price"] == 3000 and result[1]["price"] == 100
         assert result[2]["note"] == "data unavailable"
 
     def test_eastmoney_rows_map_to_codes(self, monkeypatch):
-        monkeypatch.setattr("tools.stock_data._tencent_batch_fields", MagicMock(side_effect=ConnectionError("offline")))
+        monkeypatch.setattr("_stock_providers._tencent_batch_fields", MagicMock(side_effect=ConnectionError("offline")))
         diff = [{"f12": "000001", "f13": 1, "f14": "上证指数", "f2": 3584.58, "f3": -0.5, "f124": 1796972340}]
         diff.append({"f12": "399001", "f13": 0, "f14": "深证成指", "f2": "-"})
         fake = FakeEastmoney(**{"ulist.np": {"data": {"diff": diff}}})
-        monkeypatch.setattr("tools.stock_data._get_json", fake)
+        monkeypatch.setattr("_stock_providers._get_json", fake)
         rows = cmd_market_indices(Namespace(region="cn"))
         assert "f124" in fake.calls[0][1]["fields"].split(",")
         assert rows[0] == {
@@ -2608,7 +2602,7 @@ class TestSectorConstituentsFailover:
 
 @pytest.fixture
 def sector_cache_dir(tmp_path):
-    with patch("tools.stock_data._DATA_CACHE_DIR", tmp_path):
+    with patch("_stock_providers._DATA_CACHE_DIR", tmp_path):
         yield tmp_path
 
 
@@ -3377,7 +3371,7 @@ class TestCmdStockInfoBoards:
         mock_ak.stock_individual_info_em.side_effect = [ConnectionError("blocked"), self._info_df()]
         with (
             patch.dict(sys.modules, {"akshare": mock_ak}),
-            patch("tools.stock_data._akshare_retry", side_effect=lambda fn, **kw: fn(**kw)),
+            patch("_stock_providers._akshare_retry", side_effect=lambda fn, **kw: fn(**kw)),
             patch("tools.stock_data._stock_boards_efinance", return_value=[]),
             patch("tools.stock_data._stock_boards_xueqiu", return_value=[]),
             patch("tools.stock_data._stock_boards_from_cache", return_value=[]),
@@ -3435,7 +3429,7 @@ class TestCmdStockInfoETF:
         with (
             patch.dict(sys.modules, {"akshare": mock_ak}),
             # skip the retry sleeps — the failure path is what is under test
-            patch("tools.stock_data._akshare_retry", side_effect=lambda fn, **kw: fn(**kw)),
+            patch("_stock_providers._akshare_retry", side_effect=lambda fn, **kw: fn(**kw)),
             patch("tools.stock_data.resolve_stock_sectors", return_value={"symbol": "510300", "market": "A"}),
         ):
             result = cmd_stock_info(Namespace(symbol="510300"))
@@ -4001,7 +3995,7 @@ class TestStickyFailover:
         stale preference could never age out; only a changed winner is written."""
         _failover([("a", lambda: None), ("b", lambda: {"ok": 1})], label="quote_a:x")
         marker = tmp_path / "sticky-quote_a.json"
-        with patch("tools.stock_data._disk_cache_set") as mock_set:
+        with patch("_stock_providers._disk_cache_set") as mock_set:
             _failover([("a", lambda: {"ok": 1}), ("b", lambda: {"ok": 1})], label="quote_a:x")
         mock_set.assert_not_called()
         assert json.loads(marker.read_text(encoding="utf-8")) == "b"
@@ -4121,14 +4115,14 @@ class TestChainSocketTimeout:
 
     def test_kline_a_bounds_and_restores(self, record_socket_timeout):
         seen = record_socket_timeout()
-        with patch("tools.stock_data._failover", return_value=[{"close": 1}]):
+        with patch("_stock_providers._failover", return_value=[{"close": 1}]):
             assert kline_a("600519", "daily", 5) == [{"close": 1}]
         assert seen == [25, None]
 
     def test_kline_a_restores_when_all_legs_fail(self, record_socket_timeout):
         seen = record_socket_timeout()
         with (
-            patch("tools.stock_data._failover", side_effect=RuntimeError("all down")),
+            patch("_stock_providers._failover", side_effect=RuntimeError("all down")),
             pytest.raises(RuntimeError, match="all down"),
         ):
             kline_a("600519", "daily", 5)
@@ -4136,14 +4130,14 @@ class TestChainSocketTimeout:
 
     def test_quote_a_bounds_and_restores(self, record_socket_timeout):
         seen = record_socket_timeout()
-        with patch("tools.stock_data._failover", return_value={"price": 100}):
+        with patch("_stock_providers._failover", return_value={"price": 100}):
             assert quote_a("600519") == {"price": 100}
         assert seen == [25, None]
 
     def test_quote_a_restores_when_all_legs_fail(self, record_socket_timeout):
         seen = record_socket_timeout()
         with (
-            patch("tools.stock_data._failover", side_effect=RuntimeError("all down")),
+            patch("_stock_providers._failover", side_effect=RuntimeError("all down")),
             pytest.raises(RuntimeError, match="all down"),
         ):
             quote_a("600519")
@@ -4151,7 +4145,7 @@ class TestChainSocketTimeout:
 
     def test_prefixed_quote_chain_also_bounded(self, record_socket_timeout):
         seen = record_socket_timeout()
-        with patch("tools.stock_data._failover", return_value={"price": 3891.6}):
+        with patch("_stock_providers._failover", return_value={"price": 3891.6}):
             assert quote_a("sh000001") == {"price": 3891.6}
         assert seen == [25, None]
 
@@ -4159,7 +4153,7 @@ class TestChainSocketTimeout:
         from tools.stock_data import cmd_market_snapshot
 
         seen = record_socket_timeout()
-        with patch("tools.stock_data._failover", return_value=(1, [{"symbol": "600519"}])):
+        with patch("_stock_providers._failover", return_value=(1, [{"symbol": "600519"}])):
             assert cmd_market_snapshot(Namespace(market="A", filters="{}"))["rows"] == [{"symbol": "600519"}]
         assert seen == [25, None]
 
@@ -4178,7 +4172,7 @@ class TestCapitalFlowMarketDetection:
             captured.update(zip(("stock", "market"), args), **kw)
             return pd.DataFrame({"日期": ["2026-09-18"], "主力净流入-净额": [1.0e6]})
 
-        monkeypatch.setattr("tools.stock_data._akshare_retry", fake_retry)
+        monkeypatch.setattr("_stock_providers._akshare_retry", fake_retry)
         return captured
 
     @pytest.mark.parametrize(
@@ -4262,7 +4256,7 @@ class TestFinancialsAStartYear:
 
         mock_ak = MagicMock()
         mock_ak.stock_financial_analysis_indicator.side_effect = fake
-        monkeypatch.setattr(stock_data, "_cn_now", lambda: datetime(2026, 11, 17))
+        monkeypatch.setattr("_stock_providers._cn_now", lambda: datetime(2026, 11, 17))
         with patch.dict(sys.modules, {"akshare": mock_ak}):
             result = stock_data.financials_a("600519", **kwargs)
         return starts, result
@@ -4626,3 +4620,25 @@ def test_invalid_kline_count_is_json_error(command, count, offline_kline_symbol)
     )
     assert result.returncode == 1
     assert "count" in json.loads(result.stdout)["error"]
+
+
+def test_provider_rejections_do_not_echo_response_messages(monkeypatch):
+    import _stock_providers as providers
+
+    monkeypatch.setenv("TUSHARE_TOKEN", "fixture")
+    response = {"code": -1, "msg": "private detail", "message": "private detail"}
+    monkeypatch.setattr(providers, "http_post", lambda *a, **kw: MagicMock(json=lambda: response))
+    monkeypatch.setattr(providers, "_get_json", lambda *a: response)
+    with pytest.raises(ValueError, match="^tushare returned no data$"):
+        providers._tushare("daily", {})
+    with pytest.raises(ValueError, match="^eastmoney report unavailable$"):
+        providers._em_datacenter("report", "", "date", 1)
+    from tools import stock_data
+
+    monkeypatch.setattr(stock_data, "http_get", lambda *a, **kw: MagicMock(json=lambda: response))
+    with pytest.raises(ValueError, match="^tencent kline failed$"):
+        stock_data._kline_tencent("sh000001", "daily", 30)
+    with pytest.raises(ValueError, match="^eastmoney search unavailable$"):
+        stock_data._em_codetable("600519", 1)
+    with pytest.raises(ValueError, match="^eastmoney screener unavailable$"):
+        stock_data._xuangu_page("", 1, 10)

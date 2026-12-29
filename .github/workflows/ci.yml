@@ -35,6 +35,9 @@ jobs:
         # Pinned — must match requirements-dev.txt and autofix.yml.
         run: pip install ruff==0.17.7
 
+      - name: Check tool manifests and documentation counts
+        run: python scripts/sync-tool-catalog.py --check
+
       - name: Ruff check
         run: ruff check tools/ skills/ tests/ hermes/ mcp_host/ scripts/
 

@@ -59,8 +59,7 @@ def test_hk_annual_financials_keep_non_december_fiscal_year_and_units(monkeypatc
 
     monkeypatch.setattr("requests.post", post)
     monkeypatch.setattr(
-        stock_data,
-        "financials_yf",
+        "_stock_financials.financials_yf",
         lambda *a: {"symbol": "0700.HK", "name": "Tencent", "error": "Financial data unavailable"},
     )
     result = stock_data.cmd_financials(Namespace(symbol="0700.HK", periods=10, annual=True))
@@ -87,8 +86,7 @@ def test_hk_financials_permission_failure_retains_existing_data(monkeypatch):
         ),
     )
     monkeypatch.setattr(
-        stock_data,
-        "financials_yf",
+        "_stock_financials.financials_yf",
         lambda *a: {
             "symbol": "0700.HK",
             "name": "Tencent",
@@ -157,8 +155,7 @@ def test_hk_enrichment_preserves_existing_snapshot(monkeypatch):
         },
     )
     monkeypatch.setattr(
-        stock_data,
-        "financials_yf",
+        "_stock_financials.financials_yf",
         lambda *a: {"name": "Tencent", "pe": 20, "market_cap": 1000, "roe": 0.22, "symbol": "0700.HK"},
     )
     result = stock_data.cmd_financials(Namespace(symbol="0700.HK", periods=10, annual=True))
@@ -186,8 +183,7 @@ def test_hk_snapshot_currency_does_not_inherit_different_history_currency(monkey
         },
     )
     monkeypatch.setattr(
-        stock_data,
-        "_yf_info",
+        "_stock_financials._yf_info",
         lambda *a: {
             "shortName": "Example",
             "financialCurrency": "USD",

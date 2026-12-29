@@ -54,8 +54,10 @@ def test_prune_keeps_a_lock_held_by_a_slow_refetch(monkeypatch, tmp_path):
     now[0] = 1011
 
     def slow_refetch():
-        # Another key in the namespace prunes while this expired entry is being refetched under its lock.
+        # Another key prunes after the refetch has outlived the TTL.
+        now[0] += 11
         _cache.cached("daily:b", 10, lambda: {"day": 2})
+        assert len(list(tmp_path.glob("*.json"))) == 2
         return {"day": 3}
 
     _cache.cached("daily:a", 10, slow_refetch)

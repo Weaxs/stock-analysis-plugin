@@ -7,7 +7,6 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pytest
 
-from tools import stock_data
 from tools.stock_data import cmd_margin_trading, cmd_northbound_flow
 
 
@@ -42,7 +41,7 @@ def datacenter(monkeypatch):
                 raise error
             return len(rows or []), (rows or [])[:size]
 
-        monkeypatch.setattr(stock_data, "_em_datacenter", fake)
+        monkeypatch.setattr("_stock_providers._em_datacenter", fake)
         return calls
 
     return install
@@ -101,7 +100,7 @@ class TestMarginTrading:
 
 def test_margin_buy_ratio_uses_matching_day_turnover(monkeypatch, datacenter):
     datacenter(_rpta(dates=("2026-10-30", "2026-10-29")))
-    monkeypatch.setattr(stock_data, "_kline_akshare", lambda *a, **k: [{"date": "2026-10-30", "turnover": 1.2e9}])
+    monkeypatch.setattr("_stock_providers._kline_akshare", lambda *a, **k: [{"date": "2026-10-30", "turnover": 1.2e9}])
     rows = cmd_margin_trading(Namespace(symbol="600519", days=2, include_ratio=True))
     assert rows[0]["margin_buy_ratio_pct"] == 25
     assert rows[0]["turnover"] == 1.2e9

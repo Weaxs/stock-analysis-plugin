@@ -3161,3 +3161,18 @@ def test_prior_ex_date_uses_entitled_shares_separately_from_opening_shares():
     jan, feb = result["dividend_income"]["months"]
     assert jan["announced_net"] == 100
     assert feb["announced_net"] == 110 and feb["estimated_net"] == 10
+
+
+def test_portfolio_and_rebalance_match_class_share_aliases():
+    position = dict(symbol="BRK.B", price=100, quantity=1, currency="USD")
+    payload = dict(base_currency="USD", cash=0, positions=[position])
+    duplicate = dict(position, symbol="BRK-B")
+    code, result = invoke("portfolio", dict(payload, positions=[position, duplicate]))
+    assert code != 0 and "error" in result
+    target = dict(symbol="BRK-B", weight=1, lot_size=1, currency="USD", price=100)
+    code, result = invoke("rebalance", dict(payload, targets=[target]))
+    assert code == 0 and result["orders"] == [] and result["gross_turnover_fraction"] == 0
+    assert result["positions_after"][0]["symbol"] == "BRK.B"
+    scenario = dict(name="drop", symbol_shocks=[dict(symbol="BRK-B", shock=-0.1)])
+    code, result = invoke("portfolio", dict(payload, stress_scenarios=[scenario]))
+    assert code == 0 and result["stress_tests"][0]["pnl_base"] == -10

@@ -151,15 +151,17 @@ def test_build_calendar_payload_keeps_indices_and_korean_tickers_distinct():
             "source": "东方财富",
         },
     ]
+    events.append(dict(events[-1], symbol="BRK-B"))
     payload = build_calendar_payload(
         start=date(2026, 12, 28),
         days=7,
         events=events,
         warnings=[],
         # sh000001 is SSE index (must NOT match 000001 平安银行); 005930.KS is Samsung (must NOT match A-share 005930)
-        watchlist=["SZ301526", "sh000001", "005930.KS"],
+        watchlist=["SZ301526", "sh000001", "005930.KS", "BRK.B"],
     )
     by_sym = {ev["symbol"]: ev for ev in payload["events"]}
+    assert by_sym["BRK-B"]["in_watchlist"] is True
     assert by_sym["301526"]["in_watchlist"] is True
     assert by_sym["000001"]["in_watchlist"] is False
     assert by_sym["005930"]["in_watchlist"] is False

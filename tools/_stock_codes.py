@@ -3,6 +3,8 @@
 import re
 from decimal import ROUND_HALF_UP, Decimal
 
+_BSE_PREFIXES = ("43", "81", "82", "83", "87", "88", "92")
+
 # Explicitly exchange-prefixed A-share codes (sh600519 / sz000858 / bj920001).
 # Bare 6-digit codes are always stocks; the prefix is the disambiguation escape
 # hatch for index codes (sh000001 = 上证指数, not 平安银行).
@@ -47,7 +49,7 @@ def normalize_stock_code(symbol: str) -> dict:
     elif prefix2 == "30":
         info["board"] = "ChiNext"
         info["limit_pct"] = 0.20
-    elif prefix2 in ("92", "43", "81", "82", "83", "87", "88"):
+    elif prefix2 in _BSE_PREFIXES:
         info["board"] = "BSE"
         info["limit_pct"] = 0.30
     elif prefix2 in ("51", "52", "56", "58", "15", "16", "18"):
@@ -69,7 +71,7 @@ def _cn_code(symbol: str) -> str:
     """Exchange-prefixed code shared by Tencent and Sina: 600519 → sh600519, BSE → bj920001."""
     if _A_PREFIXED_RE.fullmatch(symbol):
         return symbol.lower()
-    if symbol.startswith(("43", "81", "82", "83", "87", "88", "92")):
+    if symbol.startswith(_BSE_PREFIXES):
         return f"bj{symbol}"
     return f"sh{symbol}" if symbol.startswith(("5", "6", "9")) else f"sz{symbol}"
 

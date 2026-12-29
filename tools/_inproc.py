@@ -113,22 +113,13 @@ def _dispatch_stock_data(argv: list[str], timeout: float) -> Any:
     global _poisoned_by_timeout
     stock_data = _load_stock_data()
     parsed = _get_parser(stock_data).parse_args(argv)
-    handlers = {
-        "kline": stock_data.cmd_kline,
-        "quote": stock_data.cmd_quote,
-        "fund_quote": stock_data.cmd_fund_quote,
-        "market_indices": stock_data.cmd_market_indices,
-        "sector_rankings": stock_data.cmd_sector_rankings,
-        "stock_info": stock_data.cmd_stock_info,
-        "market_stats": stock_data.cmd_market_stats,
-    }
     box: list[Any] = []
     err_box: list[BaseException] = []
 
     def target() -> None:
         try:
             with thread_redirect_stdout(sys.stderr), socket_timeout(timeout):
-                box.append(json_safe(handlers[parsed.command](parsed)))
+                box.append(json_safe(stock_data.execute(parsed)))
         except BaseException as exc:
             err_box.append(exc)
 

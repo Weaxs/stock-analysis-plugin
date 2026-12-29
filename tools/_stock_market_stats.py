@@ -2,18 +2,11 @@
 
 import math
 import re
-import sys
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
+import _stock_providers as providers
 from _subproc import error_message, socket_timeout
-
-
-def _sd():
-    mod = sys.modules.get("tools.stock_data") or sys.modules.get("stock_data")
-    if mod is None:
-        import stock_data as mod
-    return mod
 
 
 def _clist_symbol(market: str, code) -> str:
@@ -22,19 +15,19 @@ def _clist_symbol(market: str, code) -> str:
         if not re.fullmatch(r"[0-9]{1,5}", code) or not int(code):
             raise ValueError("invalid HK equity symbol")
         return f"{code.zfill(5)}.HK"
-    return _sd().normalize_us_symbol(code) if market == "US" else code
+    return providers.normalize_us_symbol(code) if market == "US" else code
 
 
 def _clist_change(market: str, item: dict) -> float | None:
     raw = item.get("f3")
-    change = _sd()._parse_float(raw)
+    change = providers._parse_float(raw)
     if market == "HK" and raw != "-" and (change is None or not math.isfinite(change)):
         raise ValueError("invalid Eastmoney HK change")
     return change
 
 
 def _clist_change_at(market: str, rank: int, desc: bool = True):
-    _, rows = _sd()._em_clist(market, "f3", "f3", page=rank, size=1, desc=desc)
+    _, rows = providers._em_clist(market, "f3", "f3", page=rank, size=1, desc=desc)
     if market == "HK" and len(rows) != 1:
         raise ValueError("Eastmoney HK change rank unavailable")
     return _clist_change(market, rows[0]) if rows else None
@@ -54,7 +47,7 @@ def _leading_count(market: str, total: int, desc: bool) -> int:
 
 
 def _movers(market: str, desc: bool) -> tuple:
-    total, rows = _sd()._em_clist(market, "f3", "f12,f14,f3", size=5, desc=desc)
+    total, rows = providers._em_clist(market, "f3", "f12,f14,f3", size=5, desc=desc)
     if market == "HK" and (not total or len(rows) != min(5, total)):
         raise ValueError("incomplete Eastmoney HK movers list")
     movers = [
@@ -81,12 +74,12 @@ _EM_LIMIT_POOL = {"ut": "7eea3edcaed734bea9cbfc24409ed989", "dpt": "wz.ztzt"}
 
 def _limit_samples(endpoint: str, sort: str, trade_date: str) -> list:
     params = {**_EM_LIMIT_POOL, "Pageindex": 0, "pagesize": 5, "sort": sort, "date": trade_date}
-    body = _sd()._get_json(f"https://push2ex.eastmoney.com/{endpoint}", params)
-    data = _sd()._eastmoney_data(body, "limit samples")
+    body = providers._get_json(f"https://push2ex.eastmoney.com/{endpoint}", params)
+    data = providers._eastmoney_data(body, "limit samples")
     if "data" not in body:
         raise ValueError("Eastmoney limit samples unavailable")
     pool = [] if data is None else data.get("pool")
-    reported_total = _sd()._parse_float(data.get("tc")) if data is not None else None
+    reported_total = providers._parse_float(data.get("tc")) if data is not None else None
     if pool is None and reported_total == 0:
         pool = []
     if not isinstance(pool, list) or (not pool and reported_total is not None and reported_total > 0):
@@ -95,7 +88,7 @@ def _limit_samples(endpoint: str, sort: str, trade_date: str) -> list:
         {
             "symbol": p.get("c"),
             "name": p.get("n"),
-            "change_pct": _sd()._sanitize(round(p["zdp"], 2) if isinstance(p.get("zdp"), (int, float)) else None),
+            "change_pct": providers._sanitize(round(p["zdp"], 2) if isinstance(p.get("zdp"), (int, float)) else None),
         }
         for p in pool
     ]
@@ -135,19 +128,19 @@ def _cn_quote_trade_date(value) -> str | None:
 def _a_total_turnover() -> tuple[float, str, list[str | None] | None]:
     """Three-market (SH/SZ/BJ) turnover in CNY: Eastmoney first, Tencent index batch backup."""
     try:
-        index_rows = _sd()._em_ulist(_A_TURNOVER_SECIDS, "f6")
+        index_rows = providers._em_ulist(_A_TURNOVER_SECIDS, "f6")
         if isinstance(index_rows, list):
-            turnovers = [_sd()._parse_float(r.get("f6")) if isinstance(r, dict) else None for r in index_rows]
+            turnovers = [providers._parse_float(r.get("f6")) if isinstance(r, dict) else None for r in index_rows]
             if len(turnovers) == len(_A_TURNOVER_SECIDS) and all(
                 value is not None and math.isfinite(value) for value in turnovers
             ):
                 return round(sum(turnovers), 0), "eastmoney", None
     except Exception:
         pass
-    quotes = _sd()._cn_indices_tencent(_A_TURNOVER_TENCENT_CODES)
+    quotes = providers._cn_indices_tencent(_A_TURNOVER_TENCENT_CODES)
     if not isinstance(quotes, dict):
         raise ValueError("A-share total turnover unavailable")
-    turnovers = [_sd()._parse_float((quotes.get(code) or {}).get("turnover")) for code in _A_TURNOVER_TENCENT_CODES]
+    turnovers = [providers._parse_float((quotes.get(code) or {}).get("turnover")) for code in _A_TURNOVER_TENCENT_CODES]
     if len(turnovers) == len(_A_TURNOVER_TENCENT_CODES) and all(
         value is not None and math.isfinite(value) for value in turnovers
     ):
@@ -166,11 +159,11 @@ def _tencent_a_rank(offset: int, count: int, desc: bool = True) -> tuple[int, li
         "offset": offset,
         "count": count,
     }
-    body = _sd()._get_json(_TENCENT_RANK_URL, params)
+    body = providers._get_json(_TENCENT_RANK_URL, params)
     data = body.get("data") if isinstance(body, dict) else None
     if not isinstance(body, dict) or body.get("code") not in (None, 0, "0") or not isinstance(data, dict):
         raise ValueError("Tencent A-share rank unavailable")
-    total_value = _sd()._parse_float(data.get("total"))
+    total_value = providers._parse_float(data.get("total"))
     if total_value is None or not total_value.is_integer() or total_value <= 0:
         raise ValueError("invalid Tencent A-share rank total")
     total = int(total_value)
@@ -183,7 +176,7 @@ def _tencent_a_rank(offset: int, count: int, desc: bool = True) -> tuple[int, li
         if not isinstance(item, dict):
             raise ValueError("invalid Tencent A-share rank row")
         symbol = str(item.get("code") or "")[2:]
-        change = _sd()._parse_float(item.get("zdf"))
+        change = providers._parse_float(item.get("zdf"))
         if not symbol or change is None or not math.isfinite(change):
             raise ValueError("invalid Tencent A-share rank row")
         rows.append({"symbol": symbol, "name": item.get("name"), "change_pct": change})
@@ -238,11 +231,11 @@ def _market_stats_a() -> dict:
         return default
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        fenbu_f = pool.submit(_sd()._get_json, "https://push2ex.eastmoney.com/getTopicZDFenBu", _EM_LIMIT_POOL)
+        fenbu_f = pool.submit(providers._get_json, "https://push2ex.eastmoney.com/getTopicZDFenBu", _EM_LIMIT_POOL)
         turnover_f = pool.submit(_a_total_turnover)
         gainers_f = pool.submit(_movers_a, True)
         losers_f = pool.submit(_movers_a, False)
-        body = _sd()._eastmoney_data(fenbu_f.result(), "breadth distribution") or {}
+        body = providers._eastmoney_data(fenbu_f.result(), "breadth distribution") or {}
         buckets = {int(k): int(v) for item in body.get("fenbu") or [] for k, v in item.items()}
         if not buckets:
             raise ValueError("eastmoney breadth distribution unavailable")
@@ -311,13 +304,13 @@ def _market_stats_a_legu() -> dict:
     per-stock mover/limit samples are eastmoney-only and stay null here."""
     import akshare as ak
 
-    df = _sd()._akshare_retry(ak.stock_market_activity_legu)
+    df = providers._akshare_retry(ak.stock_market_activity_legu)
     if df is None or df.empty:
         raise ValueError("legu market activity returned empty")
     activity = {str(r["item"]).strip(): r["value"] for _, r in df.iterrows()}
 
     def count(key):
-        v = _sd()._parse_float(activity.get(key))
+        v = providers._parse_float(activity.get(key))
         return int(v) if v is not None else 0
 
     up, down, flat = count("上涨"), count("下跌"), count("平盘")
@@ -381,11 +374,11 @@ def _market_stats_tradingview_hk() -> dict:
     from concurrent.futures import ThreadPoolExecutor
 
     def ranked(operation, size, offset=0, order="desc"):
-        payload = _sd()._tradingview_scan(
+        payload = providers._tradingview_scan(
             "hongkong",
             {
                 "columns": ["name", "description", "change"],
-                "filter": [*_sd()._TV_HK_STOCK_FILTERS, {"left": "change", "operation": operation, "right": 0}],
+                "filter": [*providers._TV_HK_STOCK_FILTERS, {"left": "change", "operation": operation, "right": 0}],
                 "sort": {"sortBy": "change", "sortOrder": order},
                 "range": [offset, offset + size],
             },
@@ -446,24 +439,24 @@ def cmd_market_stats(args):
     try:
         with socket_timeout(25):
             if market == "HK":
-                stats = _sd()._failover(
+                stats = providers._failover(
                     [
-                        ("eastmoney", lambda: _sd()._market_stats_clist("HK")),
-                        ("tradingview", _sd()._market_stats_tradingview_hk),
+                        ("eastmoney", lambda: _market_stats_clist("HK")),
+                        ("tradingview", _market_stats_tradingview_hk),
                     ],
                     label="market_stats_hk",
                 )
             elif market == "A":
-                stats = _sd()._failover(
-                    [("eastmoney", _sd()._market_stats_a), ("legu", _sd()._market_stats_a_legu)],
+                stats = providers._failover(
+                    [("eastmoney", _market_stats_a), ("legu", _market_stats_a_legu)],
                     label="market_stats_a",
                 )
             else:
-                stats = _sd()._market_stats_clist(market)
+                stats = _market_stats_clist(market)
         if isinstance(stats, dict) and stats.get("source") in {"legu", "tradingview_rank"}:
             stats.setdefault("fallback_used", True)
             stats.setdefault("fallback_reason", f"eastmoney market_stats unavailable; used {stats['source']}")
         # The mean needs every stock's change; the key stays for the JSON contract.
-        return _sd()._clean_row({"avg_change_pct": None, **stats})
+        return providers._clean_row({"avg_change_pct": None, **stats})
     except Exception as e:
         return {"error": error_message(e)}
