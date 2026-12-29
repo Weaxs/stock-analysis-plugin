@@ -128,7 +128,7 @@ try {
   const detail = frame.locator('[data-detail="AAPL"]');
   await detail.getByText(/测试季报/).waitFor();
   await detail.locator("[data-fundamentals]").click();
-  const chart = frame.getByRole("dialog", { name: "AAPL 财务与日历" });
+  const chart = frame.getByRole("region", { name: "AAPL 财务与日历" });
   await chart.getByRole("button", { name: "公告 K 线" }).click();
   const links = chart.getByRole("link");
   await links.nth(2).waitFor();
@@ -192,7 +192,7 @@ try {
   assert.equal(blockedResponses.length, 2);
   await chart.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.equal(await chart.getByRole("heading", { name: /^披露 / }).count(), 5);
-  await chart.getByRole("button", { name: "关闭" }).click();
+  await chart.getByRole("button", { name: "返回" }).click();
   await frame.locator("#heatmap").click();
   const heatmap = frame.getByRole("dialog", { name: "自选热力图" });
   await heatmap.getByText(/美股 · Technology/).waitFor();

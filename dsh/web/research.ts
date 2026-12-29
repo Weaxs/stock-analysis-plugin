@@ -981,6 +981,7 @@ export function appendResearch(symbol: string, tabs: HTMLElement, body: HTMLElem
       for (const b of tabs.children) b.setAttribute("aria-pressed", String(b === tab));
       for (const child of body.children) (child as HTMLElement).hidden = child !== panel;
       body.scrollTop = 0;
+      if (typeof window !== "undefined") window.scrollTo?.(0, 0);
       if (panel.childElementCount && !selected) return;
       panel.replaceChildren();
       if (view === "events") {

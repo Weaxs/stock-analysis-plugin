@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _cache
 from _cache import DAY, WEEK, cached
-from _subproc import error_message, socket_timeout, utf8_stdio
+from _subproc import error_message, json_safe, socket_timeout, utf8_stdio
 
 # Supported markets. argparse uses type=str.upper so lowercase input is accepted too.
 MARKETS = ["CN", "HK", "US", "JP", "KR", "TW"]
@@ -517,6 +517,16 @@ def cmd_phases(args):
     return dict(results)
 
 
+def cmd_events(args):
+    from _market_calendar import get_upcoming_events
+
+    watchlist = [s.strip() for s in (args.watchlist or "").split(",") if s.strip()]
+    try:
+        return get_upcoming_events(days=args.days, watchlist=watchlist)
+    except Exception as exc:
+        return {"error": error_message(exc)}
+
+
 def main():
     parser = argparse.ArgumentParser(description="Trading calendar")
     sub = parser.add_subparsers(dest="command")
@@ -543,14 +553,25 @@ def main():
     p_phases.add_argument("markets", nargs="?", default=",".join(MARKETS), help="Comma-separated markets")
     p_phases.add_argument("--at", default=None, help='Market-local time "YYYY-MM-DDTHH:MM:SS" (default: now)')
 
+    p_events = sub.add_parser("events", help="Upcoming financial events (unlocks, earnings, dividends)")
+    p_events.add_argument("--days", type=int, default=7)
+    p_events.add_argument("--watchlist", default="", help="Comma-separated watchlist symbols to highlight")
+
     args = parser.parse_args()
     if not args.command:
         parser.print_help()
         sys.exit(1)
 
-    dispatch = {"check": cmd_check, "next": cmd_next, "prev": cmd_prev, "phase": cmd_phase, "phases": cmd_phases}
+    dispatch = {
+        "check": cmd_check,
+        "next": cmd_next,
+        "prev": cmd_prev,
+        "phase": cmd_phase,
+        "phases": cmd_phases,
+        "events": cmd_events,
+    }
     result = dispatch[args.command](args)
-    print(json.dumps(result, ensure_ascii=False, default=str))
+    print(json.dumps(json_safe(result), ensure_ascii=False, allow_nan=False, default=str))
     if isinstance(result, dict) and "error" in result:
         sys.exit(1)
 

@@ -1,7 +1,8 @@
-import type { AnnualRow, Candle, Notice, CalendarEvent, ValuationMetric } from "../fundamentals.js";
-import { el, svgEl } from "./dom.js";
+import type { AnnualRow, Candle, Notice, CalendarEvent, IncomeFlowData, ValuationMetric } from "../fundamentals.js";
+import { el, openSubpage, svgEl } from "./dom.js";
 import { fixed } from "./format.js";
 import { appendResearch } from "./research.js";
+import { renderSankeyPanel } from "./sankey.js";
 import { researchSymbol } from "./types.js";
 import { api } from "./io.js";
 
@@ -185,34 +186,58 @@ function noticeChart(body: HTMLElement, data: Details, study?: (notice: Notice) 
     note("点击圆点筛选，点击标题打开原文。按常规收盘时间对齐，盘后顺延。图内仅有日期的公告按当日或之后首根日 K 标注。图外公告仅列在「全部公告」。"), range, list);
 }
 
-export function showFundamentals(symbol: string) {
-  const dialog = el("dialog", "fin-dialog");
+export function showFundamentals(symbol: string, onAsk?: (prompt: string) => void) {
   const controller = new AbortController();
-  dialog.setAttribute("aria-label", symbol + " 财务与日历");
-  const head = el("div", "fin-head");
-  const close = el("button", "", "关闭");
-  close.onclick = () => dialog.close();
-  head.append(el("strong", "", symbol + " · 财务与日历"), close);
+  const page = openSubpage({
+    title: symbol + " · 财务与日历",
+    ariaLabel: symbol + " 财务与日历",
+    onClose: () => controller.abort(),
+  });
   const tabs = el("div", "fin-tabs");
   const body = el("div", "fin-body");
   body.setAttribute("aria-live", "polite");
   // Each panel owns its response, even if tabs change while the provider is running.
-  const views = [["calendar", "财报分红", calendar], ["valuation", "估值分位", valuation], ["financials", "财务趋势", annualCharts], ["notices", "公告 K 线", noticeChart]] as const;
-  for (const [view, label, render] of views) {
-    if (view === "notices" && /\.(T|KS|KQ|TW|TWO)$/.test(symbol)) continue;
-    const tab = el("button", "", label);
-    const panel = el("div");
+  const askAndClose = onAsk ? (prompt: string) => { page.close(); onAsk(prompt); } : undefined;
+  const sankey = (panel: HTMLElement, data: Details) => {
+    renderSankeyPanel(panel, symbol, data as unknown as IncomeFlowData, controller.signal, askAndClose);
+  };
+  interface ViewSpec {
+    id: string;
+    label: string;
+    render: (panel: HTMLElement, data: Details, study?: (notice: Notice) => void) => void;
+    query?: string;
+    wide?: boolean;
+    ownsWarnings?: boolean;
+  }
+  const views: readonly ViewSpec[] = [
+    { id: "calendar", label: "财报分红", render: calendar },
+    { id: "valuation", label: "估值分位", render: valuation },
+    { id: "financials", label: "财务趋势", render: annualCharts },
+    { id: "sankey", label: "收支桑基", render: sankey, query: "&freq=annual", wide: true, ownsWarnings: true },
+    { id: "notices", label: "公告 K 线", render: noticeChart },
+  ];
+  for (const spec of views) {
+    if (spec.id === "notices" && /\.(T|KS|KQ|TW|TWO)$/.test(symbol)) continue;
+    const tab = el("button", "", spec.label);
+    const panel = el("div", spec.wide ? "fin-panel-wide" : "fin-panel-compact");
     panel.hidden = true;
     tab.onclick = async () => {
       for (const button of tabs.children) button.setAttribute("aria-pressed", String(button === tab));
       for (const child of body.children) (child as HTMLElement).hidden = child !== panel;
+      if (typeof window !== "undefined") window.scrollTo?.(0, 0);
       if (panel.childElementCount) return;
-      panel.replaceChildren(note("正在查询" + label + "…"));
+      panel.replaceChildren(note("正在查询" + spec.label + "…"));
       try {
-        const data = await api<Details>("./api/fundamentals?symbol=" + encodeURIComponent(symbol) + "&view=" + view, { signal: controller.signal });
+        const data = await api<Details>(
+          "./api/fundamentals?symbol=" + encodeURIComponent(symbol) + "&view=" + spec.id + (spec.query ?? ""),
+          { signal: controller.signal },
+        );
+        if (controller.signal.aborted) return;
         panel.replaceChildren();
-        render(panel, data, study);
-        for (const warning of data.warnings) panel.append(el("p", "fin-warning", warning));
+        spec.render(panel, data, study);
+        if (!spec.ownsWarnings) {
+          for (const warning of data.warnings) panel.append(el("p", "fin-warning", warning));
+        }
       } catch (error) {
         if (controller.signal.aborted) return;
         const retry = el("button", "", "重试");
@@ -224,10 +249,6 @@ export function showFundamentals(symbol: string) {
     body.append(panel);
   }
   const study = researchSymbol(symbol) ? appendResearch(symbol, tabs, body, controller.signal) : undefined;
-  if (study) dialog.classList.add("research-dialog");
-  dialog.append(head, tabs, body);
-  dialog.onclose = () => { controller.abort(); dialog.remove(); };
-  document.body.append(dialog);
-  dialog.showModal();
+  page.card.append(tabs, body);
   tabs.querySelector("button")!.click();
 }

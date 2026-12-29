@@ -5,6 +5,7 @@ import { comparisonPanel } from "./comparison.js";
 import { $, el, icon, skeleton } from "./dom.js";
 import { showHeatmap } from "./heatmap.js";
 import { showFundamentals } from "./fundamentals.js";
+import { showMarketCalendar } from "./calendar.js";
 import {
   BREADTH_REGIONS,
   breadthBar,
@@ -1121,6 +1122,9 @@ document.getElementById("search-results")?.addEventListener("click", event => {
 $("symbol-input").addEventListener("keydown", event => {
   if (event.key === "Escape") setAddForm(false);
 });
+document.getElementById("calendar-open")?.addEventListener("click", () => {
+  showMarketCalendar(prompt => ask(prompt, "已复制财经日历研究提示词"));
+});
 $("refresh").addEventListener("click", async () => {
   if (state.refreshing) return;
   const button = $<HTMLButtonElement>("refresh");
@@ -1227,7 +1231,7 @@ $("rows").addEventListener("click", event => {
   }
   const detail = closest<HTMLButtonElement>(event, "button[data-fundamentals]");
   if (detail?.dataset.fundamentals) {
-    showFundamentals(detail.dataset.fundamentals);
+    showFundamentals(detail.dataset.fundamentals, prompt => ask(prompt, "已复制利润表解读提示词"));
     return;
   }
   const settings = closest<HTMLButtonElement>(event, "button[data-settings]");

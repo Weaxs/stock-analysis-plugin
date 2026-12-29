@@ -1471,6 +1471,134 @@ try {
     }
   }
 
+  {
+    // Sankey income-flow & 7-day market calendar HTTP routes (happy + error + clamping + sanitization)
+    const file = join(temp, "sankey-cal.json");
+    writeWatchlist(file, ["NVDA", "301526", "sh000001"]);
+    const seen: Array<{ script: string; args: string[] }> = [];
+    let failNextCalendar = false;
+    let failNextSankey = false;
+    const dashboard = createDashboardHandler({
+      webDir,
+      watchlistFile: file,
+      runPy: async (script, args) => {
+        seen.push({ script, args });
+        if (script === "stock_data.py" && args[0] === "income_flow") {
+          if (failNextSankey) return JSON.stringify({ error: "secret https://internal.local/token=abc" });
+          return JSON.stringify({
+            symbol: args[1],
+            freq: args[3],
+            currency: "USD",
+            source: "yfinance",
+            warnings: ["正常提示", "Traceback /Users/dev/secret.py"],
+            periods: [
+              {
+                date: "2026-07-31",
+                label: "2026 Q3",
+                revenue: 35000,
+                revenue_yoy: 90,
+                cost_of_revenue: 9000,
+                cost_pct: 25.7,
+                gross_profit: 26000,
+                gross_margin: 74.3,
+                gross_yoy: 95,
+                opex_items: [{ key: "rd", label: "研发费用", amount: 3400, pct: 9.7, yoy: 40 }],
+                operating_expense: 3400,
+                operating_income: 22600,
+                operating_margin: 64.6,
+                operating_yoy: 100,
+                tax: 3000,
+                tax_pct: 8.6,
+                interest: 100,
+                interest_pct: 0.3,
+                other_net: 0,
+                net_income: 19500,
+                net_margin: 55.7,
+                net_income_yoy: 110,
+                is_financial_like: false,
+                segments: [],
+                segments_note: null,
+                segments_exact: false,
+                can_sankey: true,
+                non_sankey_reason: null,
+              },
+            ],
+          });
+        }
+        if (script === "trading_calendar.py" && args[0] === "events") {
+          if (failNextCalendar) return JSON.stringify({ error: "private upstream failure" });
+          return JSON.stringify({
+            start_date: "2026-12-28",
+            end_date: "2027-01-03",
+            total_events: 1,
+            days: [{ date: "2026-12-28", day: 28, weekday: "一", is_today: true, count: 1 }],
+            events: [
+              {
+                date: "2026-12-28",
+                category: "unlock",
+                symbol: "301526",
+                name: "国际复材",
+                title: "首发原股东限售股份",
+                detail: "首发原股东限售股份 · 236,648.51万股",
+                status: "解禁",
+                source: "东方财富",
+                in_watchlist: true,
+              },
+            ],
+            warnings: ["财报预约日历暂不可用", "https://secret.example/api"],
+          });
+        }
+        return JSON.stringify({});
+      },
+    });
+    try {
+      const sankeyRes = await call(dashboard, get("/stock-analysis/api/fundamentals?symbol=NVDA&view=sankey&freq=annual"));
+      assert.equal(sankeyRes.status(), 200);
+      const sankeyBody = sankeyRes.json() as { freq: string; warnings: string[]; periods: Array<{ revenue: number }> };
+      assert.equal(sankeyBody.freq, "annual");
+      assert.equal(sankeyBody.periods[0].revenue, 35000);
+      assert.deepEqual(sankeyBody.warnings, ["正常提示"], "local paths/tracebacks stripped from warnings");
+      assert.ok(seen.some(c => c.script === "stock_data.py" && c.args[0] === "income_flow" && c.args.includes("annual")));
+
+      // Explicit index rejected on sankey view
+      const idxRes = await call(dashboard, get("/stock-analysis/api/fundamentals?symbol=sh000001&view=sankey"));
+      assert.equal(idxRes.status(), 400);
+
+      // Sankey provider error masked to clean 502
+      failNextSankey = true;
+      const sankeyErr = await call(dashboard, get("/stock-analysis/api/fundamentals?symbol=NVDA&view=sankey"));
+      assert.equal(sankeyErr.status(), 502);
+      assert.doesNotMatch(JSON.stringify(sankeyErr.json()), /internal\.local|token/);
+      failNextSankey = false;
+
+      // Calendar happy path + warning sanitization
+      const calRes = await call(dashboard, get("/stock-analysis/api/calendar?days=7"));
+      assert.equal(calRes.status(), 200);
+      const calBody = calRes.json() as { total_events: number; warnings: string[]; events: Array<{ symbol: string; in_watchlist: boolean }> };
+      assert.equal(calBody.total_events, 1);
+      assert.equal(calBody.events[0].symbol, "301526");
+      assert.equal(calBody.events[0].in_watchlist, true);
+      assert.deepEqual(calBody.warnings, ["财报预约日历暂不可用"], "URLs stripped from calendar warnings");
+      assert.ok(seen.some(c => c.script === "trading_calendar.py" && c.args[0] === "events" && c.args.includes("NVDA,301526,sh000001")));
+
+      // Empty `days=` defaults to 7; over-range clamps to 14; POST returns 405; error masked to 502
+      seen.length = 0;
+      await call(dashboard, get("/stock-analysis/api/calendar?days="));
+      assert.equal(seen[0].args[seen[0].args.indexOf("--days") + 1], "7");
+      seen.length = 0;
+      await call(dashboard, get("/stock-analysis/api/calendar?days=99"));
+      assert.equal(seen[0].args[seen[0].args.indexOf("--days") + 1], "14");
+      assert.equal((await call(dashboard, post("/stock-analysis/api/calendar", {}))).status(), 405);
+
+      failNextCalendar = true;
+      const calErr = await call(dashboard, get("/stock-analysis/api/calendar?days=7"));
+      assert.equal(calErr.status(), 502);
+      assert.doesNotMatch(JSON.stringify(calErr.json()), /private upstream/);
+    } finally {
+      dashboard.dispose();
+    }
+  }
+
   console.log("dsh dashboard: snapshot, warmer freshness, failures, watchlist, security, assets, worker pool, and package manifest passed");
 } finally {
   Date.now = realNow;

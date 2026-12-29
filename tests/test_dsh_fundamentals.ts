@@ -146,30 +146,52 @@ try {
       page.setDefaultTimeout(3000);
       await page.route("http://dashboard.local/**", async route => {
         const url = new URL(route.request().url());
-        if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: "<!doctype html><body></body>" });
+        if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: '<!doctype html><body><div class="app">行情主页</div></body>' });
         const result = await handler.api(url.pathname, "GET", url.searchParams, async () => "");
         await route.fulfill({ status: result.status, json: result.value });
       });
       await page.goto("http://dashboard.local/");
       await page.addStyleTag({ path: "dsh/web/style.css" });
       await page.addScriptTag({ content: bundle.outputFiles[0].text + '\ndashboard.showFundamentals("AAPL");' });
-      const dialog = page.getByRole("dialog");
-      await dialog.getByText("除权除息", { exact: true }).waitFor();
-      await dialog.getByText("派息日").first().waitFor();
-      await dialog.getByText("估值分位").click();
-      await dialog.getByText(/82.6%/).waitFor();
-      await dialog.getByText(/加权平均稀释股数/).waitFor();
-      await dialog.getByText(/分位不可用/).waitFor();
-      await dialog.getByText("财务趋势").click();
-      await dialog.getByText(/2024—/).first().waitFor();
-      assert.match(await dialog.innerText(), /缺失/);
-      assert.match(await dialog.innerText(), /USD/);
-      assert.equal(await dialog.locator("svg line").count(), 1, "missing years break the line");
-      assert.ok(await dialog.locator(".fin-labels strong").evaluateAll(labels =>
+      const subpage = page.getByRole("region", { name: "AAPL 财务与日历" });
+      await subpage.getByText("除权除息", { exact: true }).waitFor();
+      assert.equal(await page.locator(".app").isHidden(), true, "main dashboard hides while fundamentals subpage is open");
+      await subpage.getByText("派息日").first().waitFor();
+      await subpage.getByText("估值分位").click();
+      await subpage.getByText(/82.6%/).waitFor();
+      await subpage.getByText(/加权平均稀释股数/).waitFor();
+      await subpage.getByText(/分位不可用/).waitFor();
+      await subpage.getByText("财务趋势").click();
+      await subpage.getByText(/2024—/).first().waitFor();
+      assert.match(await subpage.innerText(), /缺失/);
+      assert.match(await subpage.innerText(), /USD/);
+      assert.equal(await subpage.locator("svg line").count(), 1, "missing years break the line");
+      assert.ok(await subpage.locator(".fin-labels strong").evaluateAll(labels =>
         labels.every(label => label.getBoundingClientRect().height < 23)), "compact values on mobile");
-      assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+      assert.equal(
+        await subpage.locator(".fin-tabs button").first().evaluate(el => getComputedStyle(el).minWidth),
+        "0px",
+        "mobile @media rule overrides desktop tab min-width",
+      );
+      assert.ok(await subpage.evaluate(el => el.scrollWidth <= el.clientWidth));
+      await subpage.getByRole("button", { name: "返回" }).click();
+      await subpage.waitFor({ state: "detached" });
+      assert.equal(await page.locator(".app").isVisible(), true, "clicking back restores main dashboard");
+      await page.evaluate(() => (window as unknown as { dashboard: { showFundamentals: (s: string) => void } }).dashboard.showFundamentals("AAPL"));
+      await subpage.waitFor({ state: "visible" });
       await page.keyboard.press("Escape");
-      await dialog.waitFor({ state: "detached" });
+      await subpage.waitFor({ state: "detached" });
+      assert.equal(await page.locator(".app").isVisible(), true, "Escape returns to main dashboard");
+      // Reload while a subpage history entry is active, reopen, and verify a single browser Back closes it
+      await page.evaluate(() => (window as unknown as { dashboard: { showFundamentals: (s: string) => void } }).dashboard.showFundamentals("AAPL"));
+      await subpage.waitFor({ state: "visible" });
+      await page.reload();
+      await page.addStyleTag({ path: "dsh/web/style.css" });
+      await page.addScriptTag({ content: bundle.outputFiles[0].text + '\ndashboard.showFundamentals("AAPL");' });
+      await subpage.waitFor({ state: "visible" });
+      await page.goBack();
+      await subpage.waitFor({ state: "detached" });
+      assert.equal(await page.locator(".app").isVisible(), true, "single Back closes reopened subpage after reload");
     } finally {
       await browser.close();
     }
