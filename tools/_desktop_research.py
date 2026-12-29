@@ -228,7 +228,8 @@ def history(symbol, metadata=None):
 
 
 def bridge(series):
-    from stateless_analysis import positive, price_bridge
+    from _research_attribution import price_bridge
+    from _research_inputs import positive
 
     if len(series) < 2 or series[0]["date"] >= series[-1]["date"]:
         raise ValueError("insufficient overlap")
@@ -280,7 +281,8 @@ def _nearby_close(prices, target):
 
 
 def expectations(symbol, cutoff=None):
-    from stateless_analysis import iso_day, revisions
+    from _research_attribution import revisions
+    from _research_inputs import iso_day
     from stock_data import _analyst_consensus, detect_market
     from trading_calendar import market_now
     from value_data import market_date
@@ -361,8 +363,9 @@ def expectations(symbol, cutoff=None):
 
 
 def _manual_events(symbol, rows, dates):
+    from _research_attribution import revisions
     from _research_events_risk import resolve_event_index
-    from stateless_analysis import iso_day, revisions
+    from _research_inputs import iso_day
 
     details = {}
     for index, row in enumerate(rows):
@@ -405,8 +408,8 @@ def _manual_events(symbol, rows, dates):
 
 
 def events(p):
+    from _research_events import event_study
     from _stock_codes import detect_market
-    from stateless_analysis import event_study
 
     symbol = p["symbol"]
     index = {"A": "sh000300", "HK": "^HSI", "US": "^GSPC"}[detect_market(symbol)]

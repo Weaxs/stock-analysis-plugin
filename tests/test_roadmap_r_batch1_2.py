@@ -430,7 +430,7 @@ def test_r8_stock_data_as_of_honest_degradation_for_a_and_hk():
         include_dcf_inputs = False
 
     fake_a = {"symbol": "600519", "periods": [{"report_date": "2024-12-31", "revenue": 100}], "warnings": []}
-    with patch.object(stock_data, "_financials_without_dcf", return_value=fake_a):
+    with patch("_stock_financials._financials_without_dcf", return_value=fake_a):
         res = stock_data._financials(Args())
     assert res["pit"]["pit_status"] == "restated_only_unavailable"
     assert res["periods"] == []
@@ -445,7 +445,7 @@ def test_r8_stock_data_as_of_honest_degradation_for_a_and_hk():
         "warnings": [],
     }
     Args.symbol = "00700.HK"
-    with patch.object(stock_data, "_financials_without_dcf", return_value=fake_hk):
+    with patch("_stock_financials._financials_without_dcf", return_value=fake_hk):
         res_hk = stock_data._financials(Args())
     assert res_hk["pit"]["pit_status"] == "disclosure_date_filtered_no_revision_history"
     assert len(res_hk["periods"]) == 1
@@ -700,7 +700,7 @@ def test_r8_as_of_strips_top_level_snapshot_and_rejects_dcf_inputs():
         "roe": 30.0,
         "warnings": [],
     }
-    with patch.object(stock_data, "_financials_without_dcf", return_value=fake_snapshot):
+    with patch("_stock_financials._financials_without_dcf", return_value=fake_snapshot):
         res = stock_data._financials(Args())
     assert res["pit"]["pit_status"] == "restated_only_unavailable"
     assert res["periods"] == []

@@ -1,4 +1,5 @@
 // Dashboard page logic; esbuild compiles it to dist/web/app.js as an IIFE loaded by index.html.
+import { createSnapshotPoller } from "./poll.js";
 import { showPeers } from "./research.js";
 import { distinctResearchSymbols, hasCurrentQuote, MAX_COMPARISON, researchSymbol, supportsFundamentals } from "./types.js";
 import { comparisonPanel } from "./comparison.js";
@@ -69,8 +70,6 @@ import type {
   WatchRegion,
 } from "./types.js";
 
-const POLL_IDLE = 15000;
-const POLL_BUSY = 5000;
 const CACHE_KEY = "stock-dashboard:v3:snapshot";
 const PREF_KEY = "stock-dashboard:v2:prefs";
 const CACHE_TTL = 24 * 60 * 60 * 1000;
@@ -115,14 +114,10 @@ const state = {
   marketCache: new Map<Region, Snapshot["market"]>(),
   sectionSigs: { ribbon: "", filters: "", rows: "", market: "" },
   digestTimer: undefined as ReturnType<typeof setTimeout> | undefined,
-  pollTimer: undefined as ReturnType<typeof setTimeout> | undefined,
   undoTimer: undefined as ReturnType<typeof setTimeout> | undefined,
   toastTimer: undefined as ReturnType<typeof setTimeout> | undefined,
   searchTimer: undefined as ReturnType<typeof setTimeout> | undefined,
   searchSeq: 0,
-  inflight: false,
-  // A poll requested while one is in flight (e.g. right after a watchlist edit) runs once that one ends.
-  dirty: false,
   saving: false,
   refreshing: false,
   error: null as string | null,
@@ -902,12 +897,6 @@ function applySnapshot(snap: Snapshot, fromCache = false) {
 
 // ---------- polling ----------
 
-function schedule() {
-  clearTimeout(state.pollTimer);
-  if (document.visibilityState !== "visible") return;
-  state.pollTimer = setTimeout(poll, (state.snap?.pending ?? 0) > 0 ? POLL_BUSY : POLL_IDLE);
-}
-
 function showRefreshError(error: unknown) {
   state.error = (error as Error).message;
   state.signature = "";
@@ -915,39 +904,25 @@ function showRefreshError(error: unknown) {
   renderRows(new Map());
 }
 
-async function poll(): Promise<void> {
-  clearTimeout(state.pollTimer);
-  if (state.inflight) {
-    state.dirty = true;
-    return;
-  }
-  state.inflight = true;
-  state.dirty = false;
-  const region = state.region;
-  try {
-    const snap = await api<Snapshot>(`./api/snapshot?region=${encodeURIComponent(region)}`);
+const { poll, pause } = createSnapshotPoller(
+  () => state.region,
+  region => api<Snapshot>(`./api/snapshot?region=${encodeURIComponent(region)}`),
+  snap => {
     state.error = null;
     state.lastOk = Date.now();
-    if (region === state.region) {
-      const signature = JSON.stringify({ ...snap, fetchedAt: null, pending: null });
-      if (signature === state.signature && !state.fromCache) {
-        state.snap = snap;
-        checkDigestExpiry();
-        renderStatus();
-      } else {
-        state.signature = signature;
-        applySnapshot(snap);
-        writeJson(CACHE_KEY, { savedAt: Date.now(), snap: { ...snap, digest: undefined } });
-      }
+    const signature = JSON.stringify({ ...snap, fetchedAt: null, pending: null });
+    if (signature === state.signature && !state.fromCache) {
+      state.snap = snap;
+      checkDigestExpiry();
+      renderStatus();
+    } else {
+      state.signature = signature;
+      applySnapshot(snap);
+      writeJson(CACHE_KEY, { savedAt: Date.now(), snap: { ...snap, digest: undefined } });
     }
-  } catch (error) {
-    showRefreshError(error);
-  } finally {
-    state.inflight = false;
-    if (region !== state.region || state.dirty) void poll();
-    else schedule();
-  }
-}
+  },
+  showRefreshError,
+);
 
 function post<T>(path: string, body?: unknown): Promise<T> {
   return api<T>(path, {
@@ -1378,7 +1353,7 @@ document.addEventListener("visibilitychange", () => {
     checkDigestExpiry();
     void poll();
   }
-  else clearTimeout(state.pollTimer);
+  else pause();
 });
 
 const prefs = readJson<{ region?: unknown; sort?: { key?: unknown; dir?: unknown }; filter?: unknown; groups?: Record<string, string>; alerts?: Record<string, PriceAlert> }>(PREF_KEY);

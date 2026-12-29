@@ -658,7 +658,7 @@ def test_research_symbol_inputs_via_hermes(tmp_path, monkeypatch):
 
     for file in (
         "stateless_analysis.py",
-        "_research_factors.py",
+        *(p.name for p in hermes_tools.TOOLS_DIR.glob("_research_*.py")),
         "_subproc.py",
         "_stock_codes.py",
         "cli_budgets.json",

@@ -129,6 +129,7 @@ try {
   assert.deepEqual(normalizeWatchlist([" aapl ", "AAPL", "00700.hk", "sh600519"]), ["AAPL", "00700.HK", "sh600519"]);
   // One A-share under bare and exchange-prefixed spellings is one row and one quota slot.
   assert.deepEqual(normalizeWatchlist(["600519", "sh600519", "SH600519", "bj920001", "920001"]), ["600519", "bj920001"]);
+  assert.deepEqual(normalizeWatchlist(["BRK.B", "BRK-B", "BRK.A"]), ["BRK.B", "BRK.A"]);
   assert.throws(() => normalizeWatchlist("AAPL"), /数组/);
   assert.throws(() => normalizeWatchlist(["AAPL;rm"]), /代码/);
   assert.throws(() => normalizeWatchlist(Array.from({ length: 31 }, (_, i) => `S${i}`)), /30/);
@@ -690,6 +691,9 @@ try {
         assert.equal((await peers([report.symbol, spelling])).status, 200);
       }
       assert.equal((await peers([report.symbol, "BRK-B", "BRK.B"])).status, 400);
+      assert.equal((await research("BRK-B", "peers", { companies: [{symbol: "BRK.B"}, {symbol: "AAPL"}] })).status, 200);
+      assert.equal((await call(dashboard, get("/stock-analysis/api/comparison?symbol=BRK-B&symbol=AAPL"))).status(), 409);
+      assert.equal((await call(dashboard, get("/stock-analysis/api/comparison?symbol=BRK-B&symbol=BRK.B"))).status(), 400);
       assert.equal((await research("sz002594", "events")).status, 200);
       for (const symbol of ["7203.T", "sh000300", "sz399006", "VOD.L", ...mismatched]) {
         assert.equal((await research(symbol, "quality")).status, 400);

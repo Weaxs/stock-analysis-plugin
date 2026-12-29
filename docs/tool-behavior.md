@@ -8,7 +8,7 @@
 
 `backtest.py evaluate` 刷新基础诊断。若原报告含高级诊断，少于 5 笔卖出时刷新并标注 `diagnostics_source=recomputed`，卖出记录或退出原因不完整时止损比例为 `null`。其余情况标注 `diagnostics_source=saved`，因为原报告可能缺少策略参数和完整净值曲线。
 
-Pi 的 `get_watchlist` 与 Roam 共用 `~/.pi/stock-analysis/watchlist.json`。其他宿主默认使用 `~/.dsh/stock-analysis/watchlist.json`，可通过 `DSH_HOME` 改根目录。所有宿主优先读取 `STOCK_WATCHLIST_FILE`。`run_watchlist_analysis` 与 `build_watchlist_context` 按标的去重，保留首次输入的写法，例如 `600519,sh600519,700.HK,00700.HK` 计为两只。仪表盘、自选股读取和批量分析均保留显式指数与裸代码的区别，例如 `sz399006` 和 `399006` 使用不同的历史行情口径。
+Pi 的 `get_watchlist` 与 Roam 共用 `~/.pi/stock-analysis/watchlist.json`。其他宿主默认使用 `~/.dsh/stock-analysis/watchlist.json`，可通过 `DSH_HOME` 改根目录。所有宿主优先读取 `STOCK_WATCHLIST_FILE`。`run_watchlist_analysis` 与 `build_watchlist_context` 按标的去重，保留首次输入的写法，例如 `600519,sh600519,700.HK,00700.HK` 计为两只。美股同一类别的点号与连字符写法（如 `BRK.B` 和 `BRK-B`）按同一标的匹配，`BRK.A` 仍是独立标的。组合分析与回测拒绝重复持仓，调仓用持仓中首次出现的代码匹配目标权重。仪表盘、自选股读取和批量分析均保留显式指数与裸代码的区别，例如 `sz399006` 和 `399006` 使用不同的历史行情口径。
 
 磁盘上无版本的旧文件及 v1 文件使用 `symbols`，v2 使用 `instruments`。只有同时保存同号的裸代码和显式深证指数（如 `399006` 和 `sz399006`）才写 v2。旧文件按原样读取，下次编辑时按列表内容选择格式。未知版本、两种数组混用或字段与版本不符时拒绝读取和覆盖。HTTP 和 `get_watchlist` 仍返回 `symbols`。
 

@@ -485,3 +485,10 @@ def test_losing_rebalance_is_not_a_stop(monkeypatch):
     (sell,) = [t for t in result["trades"] if t["type"] == "sell"]
     assert sell["reason"].startswith("定期再平衡") and sell["pnl_pct"] < -0.10
     assert result["diagnostics"]["stop_loss_hit_ratio"] == 0
+
+
+def test_class_share_aliases_rejected_before_fetch(monkeypatch):
+    monkeypatch.setattr(backtest, "load_strategy", lambda _: {})
+    monkeypatch.setattr(backtest, "fetch_kline", lambda *_: pytest.fail("duplicate fetched"))
+    result = backtest.run_backtest("", "BRK.B,BRK-B", None, None, 10000)
+    assert "Duplicate instrument" in result["error"]

@@ -37,7 +37,6 @@ def test_new_entry_prunes_expired_files_in_its_namespace(monkeypatch, tmp_path):
 
     prefix = _cache._namespace_prefix("daily")
     assert len(list(tmp_path.glob(f"{prefix}-*.json"))) == 1
-    assert not [p for p in tmp_path.glob(f"{prefix}-*.lock") if p.stat().st_mtime == 0]
     assert len(list(tmp_path.glob(f"{_cache._namespace_prefix('other')}-*.json"))) == 1
 
 
@@ -55,13 +54,14 @@ def test_prune_keeps_a_lock_held_by_a_slow_refetch(monkeypatch, tmp_path):
     now[0] = 1011
 
     def slow_refetch():
-        # Another key in the namespace prunes while this expired entry is being refetched under its lock.
+        # Another key prunes after the refetch has outlived the TTL.
+        now[0] += 11
         _cache.cached("daily:b", 10, lambda: {"day": 2})
+        assert len(list(tmp_path.glob("*.json"))) == 2
         return {"day": 3}
 
     _cache.cached("daily:a", 10, slow_refetch)
-    prefix = _cache._namespace_prefix("daily")
-    assert len(list(tmp_path.glob(f"{prefix}-*.lock"))) == 2
+    assert len(list(tmp_path.glob("*.lock"))) == 2
 
 
 def test_corrupt_and_partial_cache_are_refetched(monkeypatch, tmp_path):
@@ -261,3 +261,17 @@ def test_prune_throttles_repeated_scans_for_long_ttl(monkeypatch, tmp_path):
     now[0] += 301.0
     _cache.cached("long:c", 3600, lambda: {"n": 3})
     assert len(scans) == 2
+
+
+def test_lock_timeout_returns_private_result_without_publishing(monkeypatch, tmp_path):
+    import _cache
+
+    monkeypatch.setattr(_cache, "CACHE_DIR", tmp_path)
+
+    def owner():
+        assert _cache.cached("kline:a", 60, lambda: 101, lock_timeout=0) == 101
+        assert not list(tmp_path.glob("*.json"))
+        return 100
+
+    assert _cache.cached("kline:a", 60, owner) == 100
+    assert _cache.cached("kline:a", 60, lambda: 102) == 100

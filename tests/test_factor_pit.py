@@ -88,7 +88,7 @@ def test_joint_regression_uses_complete_peers_for_both_dimensions():
     [{"factor": "value"}, {"factor": "expectation"}, {"factor": "return"}, {"factor": "quality", "metric": "roic"}],
 )
 def test_unsupported_sec_metric_rejected_before_network(params, monkeypatch):
-    monkeypatch.setattr(sa, "fetch_dataset", lambda *_: pytest.fail("unexpected quote request"))
+    monkeypatch.setattr("_research_signals.fetch_dataset", lambda *_: pytest.fail("unexpected quote request"))
     with pytest.raises(ValueError, match="fundamental_panels.*roe"):
         sa.factor({"symbols": ["AAA", "BBB"], "groups": 2, "horizon": 1, **params})
 

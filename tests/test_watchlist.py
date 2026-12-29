@@ -233,7 +233,7 @@ def test_index_pair_cli_and_history_dispatch(tmp_path, monkeypatch):
     }
     response = SimpleNamespace(json=lambda: {"code": 0, "data": {"sz399006": rows}})
     monkeypatch.setattr(gather, "_run", offline)
-    monkeypatch.setattr(stock_data, "_disk_cache_get", lambda key: "tencent")
+    monkeypatch.setattr("_stock_providers._disk_cache_get", lambda key: "tencent")
     monkeypatch.setattr(stock_data, "http_get", lambda *a, **kw: response)
     result = analyze_watchlist(json.loads(read.stdout)["symbols"])["results"]
     bare, index = (result[s]["kline"][0] for s in symbols)

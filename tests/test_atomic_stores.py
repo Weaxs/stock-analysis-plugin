@@ -65,7 +65,7 @@ def test_replace_failure_keeps_old_store_and_cleans_temporary_file(monkeypatch, 
     import stock_data
 
     monkeypatch.setattr(_cache, "CACHE_DIR", tmp_path)
-    monkeypatch.setattr(stock_data, "_DATA_CACHE_DIR", tmp_path)
+    monkeypatch.setattr("_stock_providers._DATA_CACHE_DIR", tmp_path)
     window = {"url": "https://example.invalid/data.zip"}
     name = {
         "signal": "signals.jsonl",

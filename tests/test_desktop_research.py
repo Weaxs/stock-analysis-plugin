@@ -214,7 +214,6 @@ def test_desktop_cache_skips_failure_and_keeps_snapshot_time(monkeypatch, caplog
 
 def test_desktop_consensus_uses_exchange_and_retains_evidence(monkeypatch):
     import _desktop_research as research
-    import stock_data as data
 
     monkeypatch.setenv("TUSHARE_TOKEN", "test")
     monkeypatch.delenv("RQDATAC_CONF", raising=False)
@@ -224,7 +223,7 @@ def test_desktop_consensus_uses_exchange_and_retains_evidence(monkeypatch):
         codes.append(params["ts_code"])
         return fields.split(","), [["600519.SH", "20250301", "券商", "2025Q4", 12, None, None, "2025-03-01 16:00"]]
 
-    monkeypatch.setattr(data, "_tushare", reports)
+    monkeypatch.setattr("_stock_providers._tushare", reports)
     value = research.desktop(dict(view="expectations", symbol="600519", cutoff="2025-03-05"))
     assert codes == ["600519.SH"]
     assert value["estimates"][0]["mean"] == 12

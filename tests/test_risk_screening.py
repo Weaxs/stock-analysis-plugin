@@ -4222,7 +4222,7 @@ def test_hk_sector_rankings_tradingview_and_etf_fallback(monkeypatch):
             ]
         }
 
-    monkeypatch.setattr(stock_data, "_tradingview_scan", fake_tv)
+    monkeypatch.setattr("_stock_providers._tradingview_scan", fake_tv)
     args = argparse.Namespace(top=5, direction="both", board_type="industry", market="HK")
     res = stock_data.cmd_sector_rankings(args)
     assert res["top"][0]["name"] == "Technology Services"
@@ -4237,7 +4237,9 @@ def test_hk_sector_rankings_tradingview_and_etf_fallback(monkeypatch):
 
     # Fallback to HK ETF proxies when TradingView fails
     monkeypatch.setattr(stock_data, "cached", lambda _k, _ttl, fetch: fetch())
-    monkeypatch.setattr(stock_data, "_tradingview_scan", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("down")))
+    monkeypatch.setattr(
+        "_stock_providers._tradingview_scan", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("down"))
+    )
     idx = pd.to_datetime(["2026-10-01", "2026-10-02"])
     closes = pd.DataFrame({"3033.HK": [4.0, 4.2], "2800.HK": [20.0, 19.8]}, index=idx)
     import yfinance as yf

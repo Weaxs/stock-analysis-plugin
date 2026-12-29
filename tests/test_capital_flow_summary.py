@@ -45,7 +45,7 @@ def _frame(rows: int, main_pct: float = -4.0, main_net: float = -1e8, trend: str
 
 
 def _run_summary(monkeypatch, df):
-    monkeypatch.setattr("tools.stock_data._akshare_retry", lambda *args, **kwargs: df)
+    monkeypatch.setattr("_stock_providers._akshare_retry", lambda *args, **kwargs: df)
     with patch.dict(__import__("sys").modules, {"akshare": MagicMock()}):
         return cmd_capital_flow(Namespace(symbol="600519", mode="summary"))
 
@@ -142,7 +142,7 @@ class TestSummaryFallback:
     def test_eastmoney_failure_degrades_to_efinance_daily(self):
         rows = _frame(25).to_dict("records")
         with (
-            patch("tools.stock_data._akshare_retry", side_effect=Exception("eastmoney down")),
+            patch("_stock_providers._akshare_retry", side_effect=Exception("eastmoney down")),
             patch("tools.stock_data._capital_flow_efinance", return_value=rows),
         ):
             result = cmd_capital_flow(Namespace(symbol="600519", mode="summary"))
@@ -156,7 +156,7 @@ class TestSummaryFallback:
     def test_detail_mode_still_caps_at_ten_rows(self):
         rows = _frame(30).to_dict("records")
         with (
-            patch("tools.stock_data._akshare_retry", side_effect=Exception("eastmoney down")),
+            patch("_stock_providers._akshare_retry", side_effect=Exception("eastmoney down")),
             patch("tools.stock_data._capital_flow_efinance", return_value=rows),
         ):
             result = cmd_capital_flow(Namespace(symbol="600519", mode="detail"))

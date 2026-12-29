@@ -62,7 +62,7 @@ def test_hk_cutoff_precedes_limit(monkeypatch):
         for year in range(2022, 2025)
     ]
     monkeypatch.setattr(lixinger, "company_data", lambda *args: rows)
-    monkeypatch.setattr(stock_data, "financials_yf", lambda *args: {"market_cap": 123, "currency": "USD"})
+    monkeypatch.setattr("_stock_financials.financials_yf", lambda *args: {"market_cap": 123, "currency": "USD"})
     args = SimpleNamespace(symbol="00700.HK", annual=True, periods=1)
     assert stock_data.cmd_financials(args)["periods"][0]["report_date"] == "2024-12-31"
     args.as_of = "2024-05-01"
@@ -77,7 +77,7 @@ def test_hk_cutoff_precedes_limit(monkeypatch):
 def test_consensus_honors_financial_cutoff(monkeypatch):
     import _consensus
 
-    monkeypatch.setattr(stock_data, "_financials_without_dcf", lambda *args: {"periods": []})
+    monkeypatch.setattr("_stock_financials._financials_without_dcf", lambda *args: {"periods": []})
     monkeypatch.setattr(
         _consensus, "consensus", lambda symbol, market, yf, cutoff, tushare: {"requested_as_of": cutoff}
     )

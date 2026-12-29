@@ -1,17 +1,11 @@
 """A-share short-term sentiment, margin trading, and northbound flow extracted from stock_data."""
 
 import re
-import sys
 from datetime import datetime, timedelta
 
+import _stock_providers as providers
+from _stock_codes import _cn_code, detect_market
 from _subproc import error_message, socket_timeout
-
-
-def _sd():
-    mod = sys.modules.get("tools.stock_data") or sys.modules.get("stock_data")
-    if mod is None:
-        import stock_data as mod
-    return mod
 
 
 def _resolve_cn_data_date(raw: str) -> tuple[datetime, datetime]:
@@ -26,7 +20,7 @@ def _resolve_cn_data_date(raw: str) -> tuple[datetime, datetime]:
     from trading_calendar import cn_trade_dates  # flat sibling import
 
     req = datetime.strptime(raw, "%Y%m%d")
-    d = min(req, _sd()._cn_now().replace(hour=0, minute=0, second=0, microsecond=0))
+    d = min(req, providers._cn_now().replace(hour=0, minute=0, second=0, microsecond=0))
     trade_dates = cn_trade_dates(d.year)
     if d.month == 1:  # the walk-back can cross into December of the previous year
         trade_dates |= cn_trade_dates(d.year - 1)
@@ -47,9 +41,8 @@ def cmd_limit_up_pool(args):
     Known limitation: on a trading day before that day's pool is published, the
     request resolves to itself and no stale label is emitted (the zt-pool payload
     carries no date column to cross-check against)."""
-    sd = _sd()
     try:
-        req, data_day = sd._resolve_cn_data_date((args.date or sd._cn_now().strftime("%Y%m%d")).replace("-", ""))
+        req, data_day = _resolve_cn_data_date((args.date or providers._cn_now().strftime("%Y%m%d")).replace("-", ""))
     except ValueError:
         return {"error": f"limit_up_pool: invalid --date {args.date!r} (want YYYYMMDD)"}
     date = data_day.strftime("%Y%m%d")
@@ -62,7 +55,7 @@ def cmd_limit_up_pool(args):
     try:
         import akshare as ak
 
-        df = sd._akshare_retry(ak.stock_zt_pool_em, date=date)
+        df = providers._akshare_retry(ak.stock_zt_pool_em, date=date)
         if df is None or df.empty:
             result["count"] = 0
             result["max_consecutive_boards"] = 0
@@ -94,7 +87,7 @@ def cmd_limit_up_pool(args):
         }
         df = df.rename(columns=col_map)
         keep = [c for c in col_map.values() if c in df.columns]
-        pool = [sd._clean_row(r) for r in df[keep].to_dict("records")]
+        pool = [providers._clean_row(r) for r in df[keep].to_dict("records")]
         boards = [r["consecutive_boards"] for r in pool if isinstance(r.get("consecutive_boards"), (int, float))]
         result["count"] = len(pool)
         result["max_consecutive_boards"] = max(boards) if boards else 0
@@ -109,8 +102,7 @@ def _dragon_tiger_em(raw: str) -> list:
     import akshare as ak
     import pandas as pd
 
-    sd = _sd()
-    df = sd._akshare_retry(ak.stock_lhb_detail_em, start_date=raw, end_date=raw)
+    df = providers._akshare_retry(ak.stock_lhb_detail_em, start_date=raw, end_date=raw)
     if df is None or df.empty:
         return []
     col_map = {
@@ -131,7 +123,7 @@ def _dragon_tiger_em(raw: str) -> list:
     df = df[keep]
     if "net_buy" in df.columns:
         df["net_buy"] = pd.to_numeric(df["net_buy"], errors="coerce")
-    return [sd._clean_row(r) for r in df.to_dict("records")]
+    return [providers._clean_row(r) for r in df.to_dict("records")]
 
 
 def _dragon_tiger_sina(raw: str) -> list:
@@ -142,8 +134,7 @@ def _dragon_tiger_sina(raw: str) -> list:
     several reasons appears once per reason (sina's page layout)."""
     import akshare as ak
 
-    sd = _sd()
-    df = sd._akshare_retry(ak.stock_lhb_detail_daily_sina, date=raw)
+    df = providers._akshare_retry(ak.stock_lhb_detail_daily_sina, date=raw)
     if df is None or df.empty:
         return []
     col_map = {
@@ -154,7 +145,7 @@ def _dragon_tiger_sina(raw: str) -> list:
     }
     df = df.rename(columns=col_map)
     keep = [c for c in col_map.values() if c in df.columns]
-    rows = [sd._clean_row(r) for r in df[keep].to_dict("records")]
+    rows = [providers._clean_row(r) for r in df[keep].to_dict("records")]
     date_iso = f"{raw[:4]}-{raw[4:6]}-{raw[6:8]}"
     for r in rows:
         r["list_date"] = date_iso
@@ -167,20 +158,19 @@ def cmd_dragon_tiger(args):
     Same date resolution as cmd_limit_up_pool (issue #31): a non-trading or future
     date is served the last trading day's list, labeled with requested_date and
     stale=True."""
-    sd = _sd()
     try:
-        req, data_day = sd._resolve_cn_data_date((args.date or sd._cn_now().strftime("%Y-%m-%d")).replace("-", ""))
+        req, data_day = _resolve_cn_data_date((args.date or providers._cn_now().strftime("%Y-%m-%d")).replace("-", ""))
     except ValueError:
         return {"error": f"dragon_tiger: invalid --date {args.date!r} (want YYYY-MM-DD)"}
     raw = data_day.strftime("%Y%m%d")
     date = data_day.strftime("%Y-%m-%d")
     requested_iso = req.strftime("%Y-%m-%d")
     sources = [
-        sd._sourced("eastmoney", lambda: sd._dragon_tiger_em(raw)),
-        sd._sourced("sina", lambda: sd._dragon_tiger_sina(raw)),
+        providers._sourced("eastmoney", lambda: _dragon_tiger_em(raw)),
+        providers._sourced("sina", lambda: _dragon_tiger_sina(raw)),
     ]
     try:
-        rows = sd._failover(sources, label=f"dragon_tiger:{raw}")
+        rows = providers._failover(sources, label=f"dragon_tiger:{raw}")
     except Exception as e:
         return {"error": error_message(e)}
     stale = req != data_day
@@ -230,8 +220,7 @@ def _hot_stocks_em() -> list:
     """Eastmoney 人气榜 via akshare stock_hot_rank_em."""
     import akshare as ak
 
-    sd = _sd()
-    df = sd._akshare_retry(ak.stock_hot_rank_em)
+    df = providers._akshare_retry(ak.stock_hot_rank_em)
     if df is None or df.empty:
         return []
     col_map = {
@@ -243,7 +232,7 @@ def _hot_stocks_em() -> list:
     }
     df = df.rename(columns=col_map)
     keep = [c for c in col_map.values() if c in df.columns]
-    return [_strip_exchange_prefix(sd._clean_row(r)) for r in df[keep].to_dict("records")]
+    return [_strip_exchange_prefix(providers._clean_row(r)) for r in df[keep].to_dict("records")]
 
 
 def _hot_stocks_baidu() -> list:
@@ -251,11 +240,10 @@ def _hot_stocks_baidu() -> list:
     only the stock name — and 涨跌幅 strings carry a % suffix."""
     import akshare as ak
 
-    sd = _sd()
-    df = sd._akshare_retry(
+    df = providers._akshare_retry(
         ak.stock_hot_search_baidu,
         symbol="A股",
-        date=sd._cn_now().strftime("%Y%m%d"),
+        date=providers._cn_now().strftime("%Y%m%d"),
         time="今日",
     )
     if df is None or df.empty:
@@ -263,7 +251,9 @@ def _hot_stocks_baidu() -> list:
     rows = []
     for i, r in enumerate(df.to_dict("records"), 1):
         pct = str(r.get("涨跌幅") or "").replace("%", "")
-        rows.append(sd._clean_row({"rank": i, "name": r.get("名称/代码"), "change_pct": sd._parse_float(pct)}))
+        rows.append(
+            providers._clean_row({"rank": i, "name": r.get("名称/代码"), "change_pct": providers._parse_float(pct)})
+        )
     return rows
 
 
@@ -273,13 +263,12 @@ def cmd_hot_stocks(args):
     The xueqiu leg was dropped: akshare's stock_hot_follow_xq accepts no user token
     and its built-in xq_a_token is stale (xueqiu answers 400016), so the leg could
     never win — failover errors now name only the sources that actually ran."""
-    sd = _sd()
     sources = [
-        sd._sourced("eastmoney", sd._hot_stocks_em),
-        sd._sourced("baidu", sd._hot_stocks_baidu),
+        providers._sourced("eastmoney", _hot_stocks_em),
+        providers._sourced("baidu", _hot_stocks_baidu),
     ]
     try:
-        rows = sd._failover(sources, label="hot_stocks")
+        rows = providers._failover(sources, label="hot_stocks")
     except Exception as e:
         return {"error": error_message(e)}
     if not rows:
@@ -310,19 +299,18 @@ def cmd_margin_trading(args):
 
     One server-filtered eastmoney query returns exactly this stock's rows (两融明细 T 日晚间才发布 —
     a morning run ends at the previous day)."""
-    sd = _sd()
-    if sd.detect_market(args.symbol) != "A":
+    if detect_market(args.symbol) != "A":
         return {"error": "margin_trading only available for A-shares"}
     days = getattr(args, "days", 10)
     if days < 1:
         return {"error": f"days must be a positive integer, got {days}"}
     days = min(days, 60)
-    bare = sd._cn_code(args.symbol)[2:]
+    bare = _cn_code(args.symbol)[2:]
     try:
         with socket_timeout(25):
-            _, records = sd._em_datacenter("RPTA_WEB_RZRQ_GGMX", f'(SCODE="{bare}")', "DATE", days)
+            _, records = providers._em_datacenter("RPTA_WEB_RZRQ_GGMX", f'(SCODE="{bare}")', "DATE", days)
         rows = [
-            sd._clean_row(
+            providers._clean_row(
                 {"date": str(r.get("DATE", ""))[:10]} | {key: r.get(col) for col, key in _MARGIN_COLUMNS.items()}
             )
             for r in records
@@ -333,24 +321,25 @@ def cmd_margin_trading(args):
             try:
                 with socket_timeout(25):
                     history = (
-                        sd._failover(
+                        providers._failover(
                             [
-                                ("akshare", lambda: sd._kline_akshare(bare, "daily", days + 10)),
-                                ("efinance", lambda: sd._kline_efinance(bare, "daily", days + 10)),
-                                ("baostock", lambda: sd._kline_baostock(bare, "daily", days + 10)),
+                                ("akshare", lambda: providers._kline_akshare(bare, "daily", days + 10)),
+                                ("efinance", lambda: providers._kline_efinance(bare, "daily", days + 10)),
+                                ("baostock", lambda: providers._kline_baostock(bare, "daily", days + 10)),
                             ],
                             label=f"margin_turnover:{bare}",
                         )
                         or []
                     )
                     turnovers = {
-                        str(r.get("date"))[:10]: sd._sanitize(sd._parse_float(r.get("turnover"))) for r in history
+                        str(r.get("date"))[:10]: providers._sanitize(providers._parse_float(r.get("turnover")))
+                        for r in history
                     }
             except Exception:
                 turnovers = {}
             for row in rows:
                 turnover = turnovers.get(row["date"])
-                buy = sd._sanitize(sd._parse_float(row.get("margin_buy")))
+                buy = providers._sanitize(providers._parse_float(row.get("margin_buy")))
                 row["turnover"] = turnover
                 row["margin_buy_ratio_pct"] = (
                     round(buy / turnover * 100, 4) if buy is not None and turnover and turnover > 0 else None
@@ -384,7 +373,6 @@ def cmd_northbound_flow(args):
     real remains, a clean error explains the disclosure stop (increase days to
     reach pre-2024-08 history). The series comes back ascending — returned
     newest-first."""
-    sd = _sd()
     days = getattr(args, "days", 10)
     if days < 1:
         return {"error": f"days must be a positive integer, got {days}"}
@@ -392,7 +380,7 @@ def cmd_northbound_flow(args):
         import akshare as ak
 
         with socket_timeout(25):
-            df = sd._akshare_retry(ak.stock_hsgt_hist_em, symbol="北向资金")
+            df = providers._akshare_retry(ak.stock_hsgt_hist_em, symbol="北向资金")
         if df is None or df.empty:
             return {"error": "northbound flow data unavailable"}
         col_map = {
@@ -405,7 +393,7 @@ def cmd_northbound_flow(args):
         }
         df = df.rename(columns=col_map)
         keep = [c for c in col_map.values() if c in df.columns]
-        rows = [sd._clean_row(r) for r in df[keep].tail(days).to_dict("records")]
+        rows = [providers._clean_row(r) for r in df[keep].tail(days).to_dict("records")]
         rows = [r for r in rows if not _northbound_row_is_shell(r)]
         if not rows:
             return {
