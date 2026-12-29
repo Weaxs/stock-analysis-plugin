@@ -506,14 +506,14 @@ function layoutOperatingAndNet(
   const outSum = finalOutflows.reduce((acc, item) => acc + item.amount, 0);
   const netFromOp = Math.max(0, Math.min(opInc, netInc - otherIn));
   const opToNetH = opIncH * (netFromOp / Math.max(opInc, netFromOp + outSum, 1));
-  const hasOpToNet = netFromOp > 0 && opToNetH >= 0.2;
+  const hasOpToNet = netFromOp > 0;
   const otherInTargetH = otherIn > 0
-    ? (hasOpToNet ? Math.min(netH * 0.92, netH * (otherIn / Math.max(netInc, 1))) : netH)
+    ? (hasOpToNet ? Math.min(netH * 0.92, Math.max(0.4, netH * (otherIn / Math.max(netInc, 1)))) : netH)
     : 0;
   const opSub = fmtSub(period.operating_margin, period.operating_yoy);
   const opLabelTop = opIncY + opIncH / 2 - labelHalfHeight("营业利润", opSub, 112, true);
   let netY = opIncY - 38;
-  if (otherIn > 0 && otherInTargetH > 0.2) {
+  if (otherIn > 0) {
     const otherInH = Math.max(2.5, otherInTargetH);
     const otherInSub = fmtSub(otherIn / rev * 100, period.other_net_yoy);
     const otherInHalfH = labelHalfHeight("其他净收益", otherInSub, 120);
@@ -540,7 +540,7 @@ function layoutOperatingAndNet(
     maxLabelPx: rightLabelMax,
   });
 
-  if (otherIn > 0 && otherInTargetH > 0.2) {
+  if (otherIn > 0) {
     const otherInH = Math.max(2.5, otherInTargetH);
     const otherInX = xOp - 68;
     const otherInY = netY;

@@ -802,6 +802,22 @@ assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "
   );
   assert.equal(lowMarginZeroOther.nodes.some(n => n.id === "other-in" || n.id === "other-out"), false, "zero other_net control omits other nodes");
 
+  // Ultra-thin margin (rev=10B, op=10M, other_net=1.5M, net=11.5M) keeps both other-in node and ribbon
+  const ultraThinOtherIn = layoutSankey(
+    {
+      date: "2025-12-31", label: "2025年报", revenue: 10e9, revenue_yoy: 5,
+      cost_of_revenue: 9.8e9, cost_pct: 98, gross_profit: 200e6, gross_margin: 2, gross_yoy: 4,
+      opex_items: [{ key: "sga", label: "销售及管理", amount: 190e6, pct: 1.9, yoy: 3 }],
+      operating_expense: 190e6, operating_income: 10e6, operating_margin: 0.1, operating_yoy: 2,
+      tax: 0, tax_pct: 0, interest: null, interest_pct: null, other_net: 1.5e6,
+      net_income: 11.5e6, net_margin: 0.115, net_income_yoy: 6, is_financial_like: false,
+      segments: [], segments_note: null, segments_exact: false, can_sankey: true, non_sankey_reason: null,
+    },
+    "USD",
+  );
+  assert.ok(ultraThinOtherIn.nodes.some(n => n.id === "other-in" && n.amount === 1.5e6), "ultra-thin margin preserves other-in node");
+  assert.ok(ultraThinOtherIn.ribbons.some(r => r.from === "other-in" && r.to === "net"), "ultra-thin margin preserves other-in ribbon");
+
   // 3. Single un-itemized generic "opex" must NOT create a redundant 1-to-1 child node
   const bankLayout = layoutSankey(
     {
