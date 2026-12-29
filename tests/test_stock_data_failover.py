@@ -3801,7 +3801,7 @@ class TestKlineTencent:
     @patch("requests.get")
     def test_api_error_raises(self, mock_get):
         mock_get.return_value = MagicMock(json=lambda: {"code": 1, "msg": "bad param"})
-        with pytest.raises(ValueError, match="bad param"):
+        with pytest.raises(ValueError, match="^tencent kline failed$"):
             _kline_tencent("600519", "daily", 5)
 
     @patch("requests.get")
@@ -4635,9 +4635,6 @@ def test_provider_rejections_do_not_echo_response_messages(monkeypatch):
         providers._em_datacenter("report", "", "date", 1)
     from tools import stock_data
 
-    monkeypatch.setattr(stock_data, "http_get", lambda *a, **kw: MagicMock(json=lambda: response))
-    with pytest.raises(ValueError, match="^tencent kline failed$"):
-        stock_data._kline_tencent("sh000001", "daily", 30)
     with pytest.raises(ValueError, match="^eastmoney search unavailable$"):
         stock_data._em_codetable("600519", 1)
     with pytest.raises(ValueError, match="^eastmoney screener unavailable$"):

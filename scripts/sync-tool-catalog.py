@@ -32,7 +32,13 @@ def catalog():
         raise ValueError("Expected one provides_tools list in hermes/plugin.yaml")
     yield hermes, manifest_text
 
-    docs = [ROOT / "README.md", ROOT / "REFERENCE.md", ROOT / "dsh/README.md", ROOT / "docs/mcp.md"]
+    docs = [
+        ROOT / "README.md",
+        ROOT / "REFERENCE.md",
+        ROOT / "dsh/README.md",
+        ROOT / "openclaw/README.md",
+        ROOT / "docs/mcp.md",
+    ]
     for path in [*docs, *sorted((ROOT / "docs").glob("*-integration*.md"))]:
         text = path.read_text(encoding="utf-8")
         if path.name == "REFERENCE.md":
