@@ -137,27 +137,37 @@ export function showMarketCalendar(onAsk: (prompt: string) => void) {
 
     body.replaceChildren(timeline, toolbar, tableWrap, warnWrap);
 
+    // 1. Build 7-day circle buttons once so keyboard focus persists across day changes.
+    const dayButtons = new Map<string, HTMLButtonElement>();
+    for (const day of data.days) {
+      const btn = el("button", "cal-day");
+      btn.type = "button";
+      btn.dataset.calDay = day.date;
+      if (day.count > 0) btn.classList.add("has-events");
+      const wk = el("span", "cal-wk", day.is_today ? "今" : day.weekday);
+      const circle = el("span", "cal-num", String(day.day));
+      const dot = el("i", "cal-dot");
+      btn.title = `${day.date}（周${day.weekday}）${day.count} 个事件`;
+      btn.append(wk, circle, dot);
+      btn.onclick = () => {
+        selectedDate = day.date;
+        paint();
+      };
+      dayButtons.set(day.date, btn);
+      timeline.append(btn);
+    }
+
     function paint() {
-      // 1. 7-day circle timeline
-      timeline.replaceChildren();
-      for (const day of data.days) {
-        const btn = el("button", "cal-day");
-        btn.type = "button";
-        btn.setAttribute("aria-pressed", String(day.date === selectedDate));
-        if (day.count > 0) btn.classList.add("has-events");
-        const wk = el("span", "cal-wk", day.is_today ? "今" : day.weekday);
-        const circle = el("span", "cal-num", String(day.day));
-        const dot = el("i", "cal-dot");
-        btn.title = `${day.date}（周${day.weekday}）${day.count} 个事件`;
-        btn.append(wk, circle, dot);
-        btn.onclick = () => {
-          selectedDate = day.date;
-          paint();
-        };
-        timeline.append(btn);
+      for (const [dateStr, btn] of dayButtons) {
+        btn.setAttribute("aria-pressed", String(dateStr === selectedDate));
       }
 
-      // 2. Category filter tabs with counts for selected day
+      // 2. Category filter tabs with counts for selected day (preserve keyboard focus when rebuilding).
+      const activeEl = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
+      const focusedCat = activeEl && activeEl.className?.includes("cal-cat") && activeEl.dataset?.calCat
+        ? activeEl.dataset.calCat
+        : null;
+
       const dayEvents = data.events.filter(ev => ev.date === selectedDate);
       const counts: Record<CategoryFilter, number> = {
         all: dayEvents.length,
@@ -174,16 +184,22 @@ export function showMarketCalendar(onAsk: (prompt: string) => void) {
       }
 
       catTabs.replaceChildren();
+      let restoreCatBtn: HTMLButtonElement | null = null;
+      let activeCatBtn: HTMLButtonElement | null = null;
       for (const cat of visibleCats) {
         const btn = el("button", "cal-cat", `${CATEGORY_LABELS[cat]} ${counts[cat]}`);
         btn.type = "button";
+        btn.dataset.calCat = cat;
         btn.setAttribute("aria-pressed", String(cat === selectedCategory));
         btn.onclick = () => {
           selectedCategory = cat;
           paint();
         };
+        if (focusedCat === cat) restoreCatBtn = btn;
+        if (cat === selectedCategory) activeCatBtn = btn;
         catTabs.append(btn);
       }
+      if (focusedCat) (restoreCatBtn ?? activeCatBtn)?.focus?.();
 
       const rows = selectedCategory === "all"
         ? dayEvents

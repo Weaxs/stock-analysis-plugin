@@ -482,7 +482,7 @@ function layoutOperatingAndNet(
       linkColor: PALETTE.costLink,
     });
   }
-  if (period.interest != null && period.interest > rev * 0.002) {
+  if (period.interest != null && period.interest > 0) {
     finalOutflows.push({
       id: "interest",
       label: "利息支出",
@@ -771,6 +771,24 @@ function layoutCostNode(ctx: LayoutCtx, src: SpineSource, rightBranchBottom: num
   ctx.bottomY = Math.max(ctx.bottomY, costY + src.pendingCost.h + 26);
 }
 
+/** Return true only when the period can reconcile all positive stages in the Sankey topology. */
+export function canRenderSankey(period: IncomeFlowPeriod): boolean {
+  if (!period.can_sankey) return false;
+  const rev = period.revenue;
+  const opInc = period.operating_income;
+  const netInc = period.net_income;
+  if (rev == null || rev <= 0 || opInc == null || opInc <= 0 || netInc == null || netInc <= 0) return false;
+  const spineAmt = period.is_financial_like ? rev : period.gross_profit;
+  if (spineAmt == null || spineAmt <= 0) return false;
+  const opexSum = period.operating_expense
+    ?? compressOpex(period.opex_items, rev).reduce((acc, item) => acc + item.amount, 0);
+  if (opInc + opexSum > spineAmt + Math.max(1, rev * 0.005, spineAmt * 0.015)) return false;
+  const taxIntOut = Math.max(0, period.tax ?? 0) + Math.max(0, period.interest ?? 0);
+  if (taxIntOut > opInc + Math.max(1, opInc * 0.01)) return false;
+  if (period.other_net != null && period.other_net > netInc + Math.max(1, netInc * 0.01)) return false;
+  return true;
+}
+
 /** Pure geometry solver for the income statement Sankey diagram (exported for deterministic layout tests). */
 export function layoutSankey(
   period: IncomeFlowPeriod,
@@ -783,10 +801,12 @@ export function layoutSankey(
   const MAX_H = 196;
 
   const rev = period.revenue!;
-  const otherIn = period.other_net != null && period.other_net > rev * 0.002 ? period.other_net : 0;
-  const otherOut = period.other_net != null && period.other_net < -rev * 0.002 ? Math.abs(period.other_net) : 0;
   const opInc = period.operating_income!;
   const netInc = period.net_income!;
+  // Keep any non-operating adjustment that is material relative to profit (even if tiny vs revenue).
+  const otherTol = Math.min(rev * 0.002, Math.max(Math.abs(opInc), Math.abs(netInc)) * 0.01);
+  const otherIn = period.other_net != null && period.other_net > otherTol ? period.other_net : 0;
+  const otherOut = period.other_net != null && period.other_net < -otherTol ? Math.abs(period.other_net) : 0;
   const scale = MAX_H / Math.max(rev, opInc + otherIn, netInc);
   const visH = (v: number) => Math.max(1.4, v * scale);
 
@@ -1072,7 +1092,13 @@ export function renderSankeyPanel(
   }
 
   function paintYearStrip() {
+    const activeEl = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
+    const focusedKey = activeEl && activeEl.className?.includes("sankey-chip") && activeEl.dataset?.chipKey
+      ? activeEl.dataset.chipKey
+      : null;
+
     yearStrip.replaceChildren();
+    let restoreBtn: HTMLButtonElement | null = null;
     const groups = buildYearGroups();
     for (const [year, items] of groups) {
       const card = el("div", "sankey-year-card");
@@ -1080,14 +1106,17 @@ export function renderSankeyPanel(
       const chips = el("div", "sankey-year-chips");
       for (const item of items) {
         const active = item.freq === currentFreq && item.index === selectedIdx;
+        const key = `${item.freq}:${item.date}`;
         const btn = el("button", "sankey-chip", item.chipLabel);
         btn.type = "button";
+        btn.dataset.chipKey = key;
         btn.setAttribute("aria-pressed", String(active));
         btn.onclick = () => {
           currentFreq = item.freq;
           selectedIdx = item.index;
           paint();
         };
+        if (focusedKey === key) restoreBtn = btn;
         chips.append(btn);
       }
       card.append(chips);
@@ -1098,10 +1127,13 @@ export function renderSankeyPanel(
       retryCard.append(el("div", "sankey-year-title", otherFreq === "quarterly" ? "季报" : "年报"));
       const retryBtn = el("button", "sankey-chip", "重试加载");
       retryBtn.type = "button";
+      retryBtn.dataset.chipKey = "retry";
       retryBtn.onclick = () => void prefetchSibling();
+      if (focusedKey === "retry") restoreBtn = retryBtn;
       retryCard.append(retryBtn);
       yearStrip.append(retryCard);
     }
+    restoreBtn?.focus?.();
   }
 
   function paint() {
@@ -1112,17 +1144,21 @@ export function renderSankeyPanel(
     }
     if (selectedIdx >= data.periods.length) selectedIdx = 0;
     const period = data.periods[selectedIdx];
+    const showSankey = canRenderSankey(period);
 
     stage.replaceChildren();
-    if (period.can_sankey) {
+    if (showSankey) {
       const canvas = el("div", "sankey-canvas");
       canvas.append(renderSankeySvg(symbol, period, data.currency));
       stage.append(canvas);
     } else {
-      stage.append(renderFallbackBars(period, data.currency));
+      const fallbackPeriod = period.non_sankey_reason
+        ? period
+        : { ...period, non_sankey_reason: "当期营业内或非经常性净收益结构无法按正向分流平衡，已切换为收支对照条形图" };
+      stage.append(renderFallbackBars(fallbackPeriod, data.currency));
     }
 
-    const segsInSankey = period.can_sankey && hasRenderableSegments(period);
+    const segsInSankey = showSankey && hasRenderableSegments(period);
     const segNode = segsInSankey ? null : renderSegments(period, data.currency);
     if (segNode) stage.append(segNode);
 

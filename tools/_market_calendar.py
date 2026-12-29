@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import queue
+import socket
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -31,6 +33,25 @@ def _iso_day(raw: Any) -> str | None:
     return None
 
 
+def _is_timeout_error(exc: BaseException) -> bool:
+    """Detect direct timeouts as well as Requests ConnectionError wrapping ReadTimeoutError/TimeoutError."""
+    seen: set[int] = set()
+    stack: list[BaseException] = [exc]
+    while stack:
+        cur = stack.pop()
+        if id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, (TimeoutError, socket.timeout, requests.exceptions.Timeout)):
+            return True
+        if type(cur).__name__ in ("ReadTimeoutError", "ConnectTimeoutError", "TimeoutError"):
+            return True
+        for nxt in (cur.__cause__, cur.__context__, *getattr(cur, "args", ())):
+            if isinstance(nxt, BaseException):
+                stack.append(nxt)
+    return False
+
+
 def _em_query(
     report_name: str,
     columns: str,
@@ -39,11 +60,16 @@ def _em_query(
     sort_types: str,
     *,
     deadline: float | None = None,
+    cancel: threading.Event | None = None,
 ) -> tuple[list[dict[str, Any]], bool, bool]:
     """Return `(rows, capped_by_max_pages, timed_out)` for an EastMoney datacenter query."""
     rows: list[dict[str, Any]] = []
     truncated = False
     for page in range(1, _MAX_PAGES + 1):
+        if cancel is not None and cancel.is_set():
+            if rows:
+                return rows, False, True
+            raise TimeoutError(f"eastmoney {report_name} cancelled")
         timeout = _PAGE_TIMEOUT_S
         if deadline is not None:
             remaining = deadline - time.monotonic()
@@ -70,12 +96,14 @@ def _em_query(
                 headers=_HEADERS,
                 timeout=timeout,
             )
-        except (TimeoutError, requests.exceptions.Timeout):
-            if rows:
-                return rows, False, True
+            resp.raise_for_status()
+            body = resp.json()
+        except Exception as exc:
+            if _is_timeout_error(exc):
+                if rows:
+                    return rows, False, True
+                raise TimeoutError(f"eastmoney {report_name} timed out") from exc
             raise
-        resp.raise_for_status()
-        body = resp.json()
         if not isinstance(body, dict):
             raise ValueError(f"eastmoney {report_name} returned invalid payload")
         result = body.get("result")
@@ -302,30 +330,71 @@ def get_upcoming_events(days: int = 7, watchlist: list[str] | None = None) -> di
         trunc_notes: list[str] = []
         succeeded = 0
 
-        def run_one(spec: tuple[Any, ...]) -> tuple[list[dict[str, Any]], str | None, str | None, bool]:
+        cancel = threading.Event()
+        done_q: queue.Queue[tuple[str, list[dict[str, Any]], str | None, str | None, bool]] = queue.Queue()
+
+        def run_one(key: str, spec: tuple[Any, ...]) -> None:
             report, cols, flt, sort_cols, sort_types, normalizer, label = spec
             try:
-                rows, capped, timed_out = _em_query(report, cols, flt, sort_cols, sort_types, deadline=deadline)
+                rows, capped, timed_out = _em_query(
+                    report, cols, flt, sort_cols, sort_types, deadline=deadline, cancel=cancel
+                )
                 out = [ev for r in rows if (ev := normalizer(r)) is not None]
                 if timed_out:
                     # Keep already-fetched rows for this reply, but record as error warning so it is NOT cached.
-                    return out, f"{label}日历加载超时，仅展示部分条目", None, True
+                    done_q.put((key, out, f"{label}日历加载超时，仅展示部分条目", None, True))
+                    return
                 note = f"{label}日历条目较多，仅展示前 {len(out)} 条" if capped else None
-                return out, None, note, True
-            except Exception:
-                return [], f"{label}日历暂不可用", None, False
+                done_q.put((key, out, None, note, True))
+            except Exception as exc:
+                msg = f"{label}日历加载超时，已跳过" if _is_timeout_error(exc) else f"{label}日历暂不可用"
+                done_q.put((key, [], msg, None, False))
 
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            futs = [pool.submit(run_one, spec) for spec in tasks.values()]
-            for fut in futs:
-                out, err_warn, note, has_data = fut.result()
-                if has_data:
-                    succeeded += 1
-                    events.extend(out)
-                if err_warn:
-                    error_warnings.append(err_warn)
-                if note:
-                    trunc_notes.append(note)
+        # Use daemon threads instead of ThreadPoolExecutor so a trickle-sending upstream cannot
+        # block shutdown() or interpreter exit past the task deadline.
+        pending = set(tasks.keys())
+        threads: dict[str, threading.Thread] = {}
+        for key, spec in tasks.items():
+            t = threading.Thread(target=run_one, args=(key, spec), daemon=True)
+            threads[key] = t
+            t.start()
+
+        def consume(item: tuple[str, list[dict[str, Any]], str | None, str | None, bool]) -> None:
+            nonlocal succeeded
+            key, out, err_warn, note, has_data = item
+            if key not in pending:
+                return
+            pending.remove(key)
+            if has_data:
+                succeeded += 1
+                events.extend(out)
+            if err_warn:
+                error_warnings.append(err_warn)
+            if note:
+                trunc_notes.append(note)
+
+        while pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                consume(done_q.get(timeout=remaining))
+            except queue.Empty:
+                break
+
+        if pending:
+            cancel.set()
+            # Brief 50ms grace window so workers already normalizing partial rows can enqueue before cutoff.
+            for key in list(pending):
+                threads[key].join(timeout=0.05)
+                while True:
+                    try:
+                        consume(done_q.get_nowait())
+                    except queue.Empty:
+                        break
+            for key in tasks:
+                if key in pending:
+                    error_warnings.append(f"{tasks[key][6]}日历加载超时，已跳过")
 
         if succeeded == 0:
             raise RuntimeError("所有财经日历数据源均不可用")

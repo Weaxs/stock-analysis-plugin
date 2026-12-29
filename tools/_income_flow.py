@@ -263,6 +263,20 @@ def build_income_flow_period(
     elif operating_income <= 0:
         can_sankey = False
         non_sankey_reason = "当期营业利润为亏损（靠营业外项转正），已切换为收支对照条形图"
+    else:
+        spine_amt = revenue if is_financial_like else gross
+        opex_amt = final_opex or 0.0
+        tax_int_out = pos_tax + (visible_interest or 0.0)
+        if spine_amt is not None and operating_income + opex_amt > spine_amt + max(
+            1.0, revenue * 0.005, spine_amt * 0.015
+        ):
+            can_sankey = False
+            non_sankey_reason = "当期存在较大营业内净收益（如利息净收入或投资收益），已切换为收支对照条形图"
+        elif tax_int_out > operating_income + max(1.0, operating_income * 0.01) or (
+            other_net is not None and other_net > net_income + max(1.0, net_income * 0.01)
+        ):
+            can_sankey = False
+            non_sankey_reason = "当期非经营性收益高于净利润（税费主要由非经常性收益覆盖），已切换为收支对照条形图"
 
     clean_segments: list[dict[str, Any]] = []
     # Only derive missing pct against current-period revenue when segments match this exact period;
@@ -426,11 +440,21 @@ def _subtract_cum_segments(
     # Reject differencing when a renamed/merged segment would inflate standalone amounts.
     if unmatched_prev > delta_base * 0.02 or unmatched_cur > delta_base * 0.02:
         return None
-    diffs = [
-        {"name": x["name"], "amount": delta, "pct": None}
-        for x in cur_items
-        if x["name"] in prev_cum and (delta := x["amount"] - prev_cum[x["name"]]) > 0
-    ]
+    diffs: list[dict[str, Any]] = []
+    neg_total = 0.0
+    for x in cur_items:
+        if x["name"] not in prev_cum:
+            continue
+        delta = x["amount"] - prev_cum[x["name"]]
+        if delta < 0:
+            neg_total += abs(delta)
+            continue
+        if delta > 0:
+            diffs.append({"name": x["name"], "amount": delta, "pct": None})
+    # Reject differencing when any material segment shrank (e.g. restatement/refund) so we never
+    # silently drop negative deltas and present the remaining segments as exact.
+    if neg_total > delta_base * 0.005:
+        return None
     return diffs if len(diffs) >= 2 else None
 
 

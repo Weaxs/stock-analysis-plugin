@@ -777,3 +777,91 @@ def test_stock_data_income_flow_cli_exit_codes_and_json():
         sd.output(res)
     parsed = json.loads(buf.getvalue())
     assert parsed["periods"][0]["bad_nan"] is None
+
+
+def test_unbalanced_operating_credit_and_non_operating_gain_use_fallback():
+    import _income_flow
+
+    # Negative finance expense creates an operating credit (gross 60 < op 50 + sales 20) -> fallback
+    op_credit = _income_flow.build_income_flow_period(
+        {
+            "date": "2025-12-31",
+            "revenue": 100.0,
+            "cost_of_revenue": 40.0,
+            "sales_expense": 20.0,
+            "finance_expense": -10.0,
+            "operating_income": 50.0,
+            "tax": 10.0,
+            "net_income": 40.0,
+        },
+        freq="annual",
+    )
+    assert op_credit["can_sankey"] is False
+    assert "营业内净收益" in (op_credit["non_sankey_reason"] or "")
+
+    # Balanced control (finance_expense=0, operating_income=40) stays Sankey-ready
+    balanced = _income_flow.build_income_flow_period(
+        {
+            "date": "2025-12-31",
+            "revenue": 100.0,
+            "cost_of_revenue": 40.0,
+            "sales_expense": 20.0,
+            "finance_expense": 0.0,
+            "operating_income": 40.0,
+            "tax": 10.0,
+            "net_income": 30.0,
+        },
+        freq="annual",
+    )
+    assert balanced["can_sankey"] is True
+
+    # Non-operating gain exceeding net income (op 10, other_net 50, tax 20, net 40) -> fallback
+    non_op_heavy = _income_flow.build_income_flow_period(
+        {
+            "date": "2025-12-31",
+            "revenue": 100.0,
+            "cost_of_revenue": 50.0,
+            "rd_expense": 40.0,
+            "operating_income": 10.0,
+            "tax": 20.0,
+            "net_income": 40.0,
+        },
+        freq="annual",
+    )
+    assert non_op_heavy["other_net"] == pytest.approx(50.0)
+    assert non_op_heavy["can_sankey"] is False
+    assert "非经营性收益" in (non_op_heavy["non_sankey_reason"] or "")
+
+
+def test_subtract_cum_segments_rejects_negative_quarterly_delta():
+    import _income_flow
+
+    prev_items = [
+        {"name": "A", "amount": 600.0, "pct": 60.0},
+        {"name": "B", "amount": 300.0, "pct": 30.0},
+        {"name": "C", "amount": 100.0, "pct": 10.0},
+    ]
+    shrunk_cur = [
+        {"name": "A", "amount": 800.0, "pct": None},
+        {"name": "B", "amount": 400.0, "pct": None},
+        {"name": "C", "amount": 90.0, "pct": None},
+    ]
+    assert _income_flow._subtract_cum_segments(shrunk_cur, prev_items, ref_rev=290.0) is None
+
+    by_date = {
+        "2025-06-30": ("2", "按产品分类", prev_items),
+        "2025-09-30": ("2", "按产品分类", shrunk_cur),
+    }
+    segs, _, exact = _income_flow._match_a_share_period_segments("2025-09-30", 290.0, "quarterly", by_date)
+    assert exact is False
+    assert segs == []
+
+    # Control: positive C delta (+10) still succeeds with exact quarterly segments totaling 310
+    grown_cur = [
+        {"name": "A", "amount": 800.0, "pct": None},
+        {"name": "B", "amount": 400.0, "pct": None},
+        {"name": "C", "amount": 110.0, "pct": None},
+    ]
+    diffs = _income_flow._subtract_cum_segments(grown_cur, prev_items, ref_rev=310.0)
+    assert diffs is not None
+    assert sum(d["amount"] for d in diffs) == pytest.approx(310.0)

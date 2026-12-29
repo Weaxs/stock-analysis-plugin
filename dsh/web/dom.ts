@@ -47,6 +47,7 @@ export interface SubpageHandle {
 }
 
 let activeSubpageClose: ((replacing?: boolean) => void) | null = null;
+const subpageSession = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 let subpageSeq = 0;
 
 function canUseTopHistory(): boolean {
@@ -91,11 +92,11 @@ export function openSubpage(opts: SubpageOptions): SubpageHandle {
   const card = el("div", "fin-page-card");
   root.append(head, card);
 
-  const token = ++subpageSeq;
+  const token = `${subpageSession}:${++subpageSeq}`;
   let pushed = false;
   if (canUseTopHistory()) {
     try {
-      if (replacing && (history.state as { stockSubpage?: number } | null)?.stockSubpage != null) {
+      if (replacing && (history.state as { stockSubpage?: string | number } | null)?.stockSubpage != null) {
         history.replaceState({ stockSubpage: token }, "");
       } else {
         history.pushState({ stockSubpage: token }, "");
@@ -114,7 +115,7 @@ export function openSubpage(opts: SubpageOptions): SubpageHandle {
     }
   };
   const onPopstate = () => {
-    if ((history.state as { stockSubpage?: number } | null)?.stockSubpage !== token) {
+    if ((history.state as { stockSubpage?: string | number } | null)?.stockSubpage !== token) {
       close(true, false);
     }
   };
@@ -133,7 +134,7 @@ export function openSubpage(opts: SubpageOptions): SubpageHandle {
       if (prevFocus && prevFocus.isConnected) prevFocus.focus?.();
       if (pushed && !fromPopstate && canUseTopHistory()) {
         try {
-          if ((history.state as { stockSubpage?: number } | null)?.stockSubpage === token) {
+          if ((history.state as { stockSubpage?: string | number } | null)?.stockSubpage === token) {
             history.back();
           }
         } catch { /* ignore history restrictions */ }

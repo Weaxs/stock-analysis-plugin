@@ -369,3 +369,98 @@ def test_trading_calendar_events_cli_success_and_failure(tmp_path):
     payload = json.loads(ok.stdout)
     assert len(payload["days"]) == 5
     assert payload["total_events"] == 0
+
+
+def test_pagination_wrapped_body_timeout_preserves_page1_and_skips_cache(monkeypatch, tmp_path):
+    import _cache
+    import _market_calendar
+    import requests
+    from urllib3.exceptions import ReadTimeoutError
+
+    monkeypatch.setattr(_cache, "CACHE_DIR", tmp_path)
+    today_iso = _market_calendar.datetime.now(_market_calendar.ZoneInfo("Asia/Shanghai")).date().isoformat()
+    monkeypatch.setattr(_market_calendar, "_PAGE_SIZE", 1)
+    monkeypatch.setattr(_market_calendar, "_MAX_PAGES", 3)
+
+    def fake_body_timeout(url, params=None, **kwargs):
+        rpt = (params or {}).get("reportName")
+        page = int((params or {}).get("pageNumber", "1"))
+        if rpt == "RPT_LIFT_STAGE":
+            if page == 1:
+                return _FakeResp(
+                    {
+                        "result": {
+                            "pages": 2,
+                            "data": [
+                                {
+                                    "SECURITY_CODE": "301526",
+                                    "SECURITY_NAME_ABBR": "国际复材",
+                                    "FREE_DATE": f"{today_iso} 00:00:00",
+                                    "FREE_SHARES_TYPE": "首发原股东限售股份",
+                                    "CURRENT_FREE_SHARES": 100.0,
+                                    "LIFT_MARKET_CAP": 5000.0,
+                                    "TOTAL_RATIO": 0.1,
+                                }
+                            ],
+                        }
+                    }
+                )
+            # Requests 2.32 wraps response-body read timeouts in ConnectionError(ReadTimeoutError)
+            raise requests.exceptions.ConnectionError(ReadTimeoutError(None, url, "Read timed out."))
+        return _FakeResp({"code": 9201, "result": None})
+
+    monkeypatch.setattr(_market_calendar, "http_get", fake_body_timeout)
+    res = _market_calendar.get_upcoming_events(days=7)
+    assert res["total_events"] == 1
+    assert res["events"][0]["symbol"] == "301526"
+    assert any("超时" in w for w in res["warnings"])
+    assert list(tmp_path.glob("*.json")) == []
+
+
+def test_get_upcoming_events_enforces_deadline_on_hung_source(monkeypatch, tmp_path):
+    import threading
+    import time
+
+    import _cache
+    import _market_calendar
+
+    monkeypatch.setattr(_cache, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(_market_calendar, "_TASK_BUDGET_S", 0.45)
+    today_iso = _market_calendar.datetime.now(_market_calendar.ZoneInfo("Asia/Shanghai")).date().isoformat()
+    release = threading.Event()
+
+    def fake_slow(url, params=None, **kwargs):
+        rpt = (params or {}).get("reportName")
+        if rpt == "RPT_LIFT_STAGE":
+            release.wait(timeout=5.0)
+            return _FakeResp({"code": 9201, "result": None})
+        if rpt == "RPT_SHAREBONUS_DET":
+            return _FakeResp(
+                {
+                    "result": {
+                        "pages": 1,
+                        "data": [
+                            {
+                                "SECURITY_CODE": "600519",
+                                "SECURITY_NAME_ABBR": "贵州茅台",
+                                "EX_DIVIDEND_DATE": f"{today_iso} 00:00:00",
+                                "IMPL_PLAN_PROFILE": "10派238元",
+                            }
+                        ],
+                    }
+                }
+            )
+        return _FakeResp({"code": 9201, "result": None})
+
+    monkeypatch.setattr(_market_calendar, "http_get", fake_slow)
+    t0 = time.monotonic()
+    try:
+        res = _market_calendar.get_upcoming_events(days=7)
+    finally:
+        release.set()
+    elapsed = time.monotonic() - t0
+    assert elapsed < 0.8, f"hung source must not stall past task deadline (elapsed={elapsed:.2f}s)"
+    assert res["total_events"] == 1
+    assert res["events"][0]["symbol"] == "600519"
+    assert any("限售解禁日历加载超时" in w for w in res["warnings"])
+    assert list(tmp_path.glob("*.json")) == []

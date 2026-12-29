@@ -168,6 +168,11 @@ try {
       assert.equal(await subpage.locator("svg line").count(), 1, "missing years break the line");
       assert.ok(await subpage.locator(".fin-labels strong").evaluateAll(labels =>
         labels.every(label => label.getBoundingClientRect().height < 23)), "compact values on mobile");
+      assert.equal(
+        await subpage.locator(".fin-tabs button").first().evaluate(el => getComputedStyle(el).minWidth),
+        "0px",
+        "mobile @media rule overrides desktop tab min-width",
+      );
       assert.ok(await subpage.evaluate(el => el.scrollWidth <= el.clientWidth));
       await subpage.getByRole("button", { name: "返回" }).click();
       await subpage.waitFor({ state: "detached" });
@@ -177,6 +182,16 @@ try {
       await page.keyboard.press("Escape");
       await subpage.waitFor({ state: "detached" });
       assert.equal(await page.locator(".app").isVisible(), true, "Escape returns to main dashboard");
+      // Reload while a subpage history entry is active, reopen, and verify a single browser Back closes it
+      await page.evaluate(() => (window as unknown as { dashboard: { showFundamentals: (s: string) => void } }).dashboard.showFundamentals("AAPL"));
+      await subpage.waitFor({ state: "visible" });
+      await page.reload();
+      await page.addStyleTag({ path: "dsh/web/style.css" });
+      await page.addScriptTag({ content: bundle.outputFiles[0].text + '\ndashboard.showFundamentals("AAPL");' });
+      await subpage.waitFor({ state: "visible" });
+      await page.goBack();
+      await subpage.waitFor({ state: "detached" });
+      assert.equal(await page.locator(".app").isVisible(), true, "single Back closes reopened subpage after reload");
     } finally {
       await browser.close();
     }

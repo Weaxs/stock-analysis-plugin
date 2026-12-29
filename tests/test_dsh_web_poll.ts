@@ -704,7 +704,7 @@ assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "
 
 // Sankey pure geometry & label wrapping invariants (no ribbon overflow, no sub-segment overlap, no duplicate opex)
 {
-  const { layoutSankey, wrapLabel } = await import("../dsh/web/sankey.js");
+  const { canRenderSankey, layoutSankey, wrapLabel } = await import("../dsh/web/sankey.js");
 
   // 1. CJK & multi-word Latin wrapping keep line 1 intact (no mid-text dropped characters or line-1 ellipsis)
   const cjkRaw = "高端新能源汽车动力电池系统集成业务";
@@ -726,43 +726,81 @@ assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "
   assert.ok(!wrappedLongFirst[0].endsWith("…"), "oversized first token falls back to contiguous wrap");
   assert.ok(longFirstRaw.startsWith(wrappedLongFirst[0] + wrappedLongFirst[1].replace(/…$/, "")));
 
-  // 2. Chinese GAAP case: operating_income + opex > gross_profit must NEVER push ribbon below Gross Profit bar
-  const cnGaap = layoutSankey(
+  // 2. Unbalanced operating credits (operating_income + opex > gross_profit) must fall back instead of hiding income
+  const unbalancedOpCredit = {
+    date: "2025-12-31",
+    label: "2025年报",
+    revenue: 200,
+    revenue_yoy: 10,
+    cost_of_revenue: 100,
+    cost_pct: 50,
+    gross_profit: 100,
+    gross_margin: 50,
+    gross_yoy: 12,
+    opex_items: [{ key: "sales", label: "销售费用", amount: 50, pct: 25, yoy: 5 }],
+    operating_expense: 50,
+    operating_income: 90, // 90 + 50 = 140 > gross 100
+    operating_margin: 45,
+    operating_yoy: 15,
+    tax: 15,
+    tax_pct: 7.5,
+    interest: null,
+    interest_pct: null,
+    other_net: 0,
+    net_income: 75,
+    net_margin: 37.5,
+    net_income_yoy: 18,
+    is_financial_like: false,
+    segments: [],
+    segments_note: null,
+    segments_exact: false,
+    can_sankey: true,
+    non_sankey_reason: null,
+  };
+  assert.equal(canRenderSankey(unbalancedOpCredit), false, "unbalanced operating credit routes to fallback");
+
+  // 2b. Profit-material other_net (<0.2% of revenue, >1% of net income) is preserved for both + and - reconciliation
+  const lowMarginOtherIn = layoutSankey(
     {
-      date: "2025-12-31",
-      label: "2025年报",
-      revenue: 200,
-      revenue_yoy: 10,
-      cost_of_revenue: 100,
-      cost_pct: 50,
-      gross_profit: 100,
-      gross_margin: 50,
-      gross_yoy: 12,
-      opex_items: [{ key: "sales", label: "销售费用", amount: 50, pct: 25, yoy: 5 }],
-      operating_expense: 50,
-      operating_income: 90, // 90 + 50 = 140 > gross 100 (e.g. investment income in Chinese GAAP)
-      operating_margin: 45,
-      operating_yoy: 15,
-      tax: 15,
-      tax_pct: 7.5,
-      interest: null,
-      interest_pct: null,
-      other_net: 0,
-      net_income: 75,
-      net_margin: 37.5,
-      net_income_yoy: 18,
-      is_financial_like: false,
-      segments: [],
-      segments_note: null,
-      segments_exact: false,
-      can_sankey: true,
-      non_sankey_reason: null,
+      date: "2025-12-31", label: "2025年报", revenue: 1e9, revenue_yoy: 5,
+      cost_of_revenue: 900e6, cost_pct: 90, gross_profit: 100e6, gross_margin: 10, gross_yoy: 4,
+      opex_items: [{ key: "sga", label: "销售及管理", amount: 90e6, pct: 9, yoy: 3 }],
+      operating_expense: 90e6, operating_income: 10e6, operating_margin: 1, operating_yoy: 2,
+      tax: 0, tax_pct: 0, interest: null, interest_pct: null, other_net: 1.5e6,
+      net_income: 11.5e6, net_margin: 1.15, net_income_yoy: 6, is_financial_like: false,
+      segments: [], segments_note: null, segments_exact: false, can_sankey: true, non_sankey_reason: null,
     },
-    "CNY",
+    "USD",
   );
-  const grossNode = cnGaap.nodes.find(n => n.id === "gross")!;
-  const opexRibbon = cnGaap.ribbons.find(r => r.from === "gross" && r.to === "opex-total")!;
-  assert.ok(opexRibbon.y0b <= grossNode.y + grossNode.h + 0.01, "opex ribbon must stay inside Gross Profit bar");
+  assert.ok(lowMarginOtherIn.nodes.some(n => n.id === "other-in" && n.amount === 1.5e6), "preserves profit-material +other_net");
+
+  const lowMarginOtherOut = layoutSankey(
+    {
+      date: "2025-12-31", label: "2025年报", revenue: 1e9, revenue_yoy: 5,
+      cost_of_revenue: 900e6, cost_pct: 90, gross_profit: 100e6, gross_margin: 10, gross_yoy: 4,
+      opex_items: [{ key: "sga", label: "销售及管理", amount: 90e6, pct: 9, yoy: 3 }],
+      operating_expense: 90e6, operating_income: 10e6, operating_margin: 1, operating_yoy: 2,
+      tax: 0, tax_pct: 0, interest: null, interest_pct: null, other_net: -1.5e6,
+      net_income: 8.5e6, net_margin: 0.85, net_income_yoy: -4, is_financial_like: false,
+      segments: [], segments_note: null, segments_exact: false, can_sankey: true, non_sankey_reason: null,
+    },
+    "USD",
+  );
+  assert.ok(lowMarginOtherOut.nodes.some(n => n.id === "other-out" && n.amount === 1.5e6), "preserves profit-material -other_net");
+
+  const lowMarginZeroOther = layoutSankey(
+    {
+      date: "2025-12-31", label: "2025年报", revenue: 1e9, revenue_yoy: 5,
+      cost_of_revenue: 900e6, cost_pct: 90, gross_profit: 100e6, gross_margin: 10, gross_yoy: 4,
+      opex_items: [{ key: "sga", label: "销售及管理", amount: 90e6, pct: 9, yoy: 3 }],
+      operating_expense: 90e6, operating_income: 10e6, operating_margin: 1, operating_yoy: 2,
+      tax: 0, tax_pct: 0, interest: null, interest_pct: null, other_net: 0,
+      net_income: 10e6, net_margin: 1, net_income_yoy: 2, is_financial_like: false,
+      segments: [], segments_note: null, segments_exact: false, can_sankey: true, non_sankey_reason: null,
+    },
+    "USD",
+  );
+  assert.equal(lowMarginZeroOther.nodes.some(n => n.id === "other-in" || n.id === "other-out"), false, "zero other_net control omits other nodes");
 
   // 3. Single un-itemized generic "opex" must NOT create a redundant 1-to-1 child node
   const bankLayout = layoutSankey(
@@ -800,30 +838,42 @@ assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "
   );
   assert.equal(bankLayout.nodes.filter(n => n.label === "营业费用").length, 1, "no duplicate 营业费用 -> 营业费用 nodes");
 
-  // 4. High non-operating gain (otherIn >= netInc) omits degenerate zero-width operating -> net ribbon
-  const highOther = layoutSankey(
+  // 4. Non-operating-dominated period (other_net > net_income / tax > operating_income) falls back,
+  //    while balanced large other-in + two-parent 2-level sub-segments keeps clean vertical separation
+  const unbalancedNonOp = {
+    date: "2025-12-31", label: "2025年报", revenue: 100, revenue_yoy: 10,
+    cost_of_revenue: 50, cost_pct: 50, gross_profit: 50, gross_margin: 50, gross_yoy: 10,
+    opex_items: [{ key: "rd", label: "研发费用", amount: 40, pct: 40, yoy: 0 }],
+    operating_expense: 40, operating_income: 10, operating_margin: 10, operating_yoy: 0,
+    tax: 20, tax_pct: 20, interest: null, interest_pct: null, other_net: 50,
+    net_income: 40, net_margin: 40, net_income_yoy: 20, is_financial_like: false,
+    segments: [], segments_note: null, segments_exact: false, can_sankey: true, non_sankey_reason: null,
+  };
+  assert.equal(canRenderSankey(unbalancedNonOp), false, "non-operating gain exceeding net income routes to fallback");
+
+  const balancedTwoParent = layoutSankey(
     {
       date: "2025-12-31",
       label: "2025年报",
       revenue: 100,
       revenue_yoy: 10,
-      cost_of_revenue: 50,
-      cost_pct: 50,
-      gross_profit: 50,
-      gross_margin: 50,
+      cost_of_revenue: 30,
+      cost_pct: 30,
+      gross_profit: 70,
+      gross_margin: 70,
       gross_yoy: 10,
-      opex_items: [{ key: "rd", label: "研发费用", amount: 40, pct: 40, yoy: 0 }],
-      operating_expense: 40,
-      operating_income: 10,
-      operating_margin: 10,
-      operating_yoy: 0,
-      tax: 20,
-      tax_pct: 20,
+      opex_items: [{ key: "rd", label: "研发费用", amount: 20, pct: 20, yoy: 0 }],
+      operating_expense: 20,
+      operating_income: 50,
+      operating_margin: 50,
+      operating_yoy: 8,
+      tax: 10,
+      tax_pct: 10,
       interest: null,
       interest_pct: null,
-      other_net: 50,
-      net_income: 40,
-      net_margin: 40,
+      other_net: 20,
+      net_income: 60,
+      net_margin: 60,
       net_income_yoy: 20,
       is_financial_like: false,
       segments: [
@@ -855,11 +905,10 @@ assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "
     },
     "USD",
   );
-  assert.equal(highOther.ribbons.some(r => r.from === "operating" && r.to === "net"), false, "no zero-width ribbon when otherIn >= netInc");
-  const otherInNode = highOther.nodes.find(n => n.id === "other-in")!;
-  const opNode = highOther.nodes.find(n => n.id === "operating")!;
+  const otherInNode = balancedTwoParent.nodes.find(n => n.id === "other-in")!;
+  const opNode = balancedTwoParent.nodes.find(n => n.id === "operating")!;
   assert.ok(otherInNode.y + otherInNode.h < opNode.y, "large other-in bar stays strictly above Operating profit");
-  const subNodes = highOther.nodes.filter(n => n.id.includes("-sub-")).sort((a, b) => a.y - b.y);
+  const subNodes = balancedTwoParent.nodes.filter(n => n.id.includes("-sub-")).sort((a, b) => a.y - b.y);
   assert.equal(subNodes.length, 4);
   for (let i = 1; i < subNodes.length; i++) {
     assert.ok(subNodes[i].y >= subNodes[i - 1].y + subNodes[i - 1].h + 10, "two-parent sub-segments must not overlap");
@@ -1059,6 +1108,7 @@ assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "
       onclose: null,
       get childElementCount() { return this.children.length; },
       setAttribute(k: string, v: string) { attrs[k] = String(v); },
+      focus() { uiDoc.activeElement = this; },
       remove() {
         const idx = uiDoc.body.children.indexOf(this);
         if (idx >= 0) uiDoc.body.children.splice(idx, 1);
@@ -1227,12 +1277,21 @@ assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "
   assert.doesNotMatch(JSON.stringify(walk(footNote).map(n => n.textContent)), /StockAnalysis/, "footer omits orphaned segment note on fallback");
   const retryBtn = walk(sankeyPanel).find(n => n.textContent === "重试加载");
   assert.ok(retryBtn, "failed quarterly prefetch renders retry button");
+  // Focus annual chip before retry prefetch completes -> focus must persist on the annual chip after rebuild
+  const annualChip = walk(sankeyPanel).find(n => n.dataset.chipKey === "annual:2025-12-31")!;
+  annualChip.focus();
   failQuarterly = false;
   retryBtn!.onclick?.();
   await new Promise(resolve => setTimeout(resolve, 15));
   assert.ok(walk(sankeyPanel).some(n => n.textContent === "Q3"), "clicking retry loads quarterly chips");
+  assert.equal(uiDoc.activeElement?.dataset.chipKey, "annual:2025-12-31", "prefetch rebuild preserves keyboard focus on active period chip");
+  // Activating Q3 chip keeps keyboard focus on the Q3 chip after paint()
+  const q3Chip = walk(sankeyPanel).find(n => n.dataset.chipKey === "quarterly:2026-09-30")!;
+  q3Chip.focus();
+  q3Chip.onclick?.();
+  assert.equal(uiDoc.activeElement?.dataset.chipKey, "quarterly:2026-09-30", "activating period chip preserves keyboard focus");
 
-  // Test showMarketCalendar: full subpage navigation, day selection, auto category switch, unlock vs mixed table, study/back/Escape return
+  // Test showMarketCalendar: full subpage navigation, focus preservation on day/category switch, unlock vs mixed table, study/back/Escape return
   const asked: string[] = [];
   const calApi = uiCtx as unknown as { CalUI: { showMarketCalendar: (cb: (p: string) => void) => void } };
   calApi.CalUI.showMarketCalendar(prompt => asked.push(prompt));
@@ -1242,11 +1301,18 @@ assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "
   assert.ok(calPage.className.includes("fin-page"), "calendar renders as full .fin-page subpage");
   // Day 1 defaults to unlock table with share-ratio column
   assert.ok(walk(calPage).some(n => n.textContent === "占总股本"), "unlock view shows unlock-specific columns");
-  // Switch to Day 2 (only dividend event) -> auto-falls back from unlock to dividend and switches to mixed table
+  // Switch to Day 2 (only dividend event) -> day button node is kept in place (focus preserved) & category falls back to dividend
   const dayButtons = walk(calPage).filter(n => n.className.includes("cal-day"));
   assert.equal(dayButtons.length, 2);
+  dayButtons[1].focus();
   dayButtons[1].onclick?.();
+  assert.equal(uiDoc.activeElement, dayButtons[1], "switching calendar day preserves keyboard focus on day button");
   assert.ok(walk(calPage).some(n => n.textContent === "10派0.24元(含税)"), "switching day auto-switches category to dividend");
+  // Activating category filter preserves keyboard focus on the corresponding category button
+  const allCatBtn = walk(calPage).find(n => n.dataset.calCat === "all")!;
+  allCatBtn.focus();
+  allCatBtn.onclick?.();
+  assert.equal(uiDoc.activeElement?.dataset.calCat, "all", "switching category tab preserves keyboard focus");
   // Clicking "研究" returns to main dashboard and emits a prompt referencing the symbol
   const studyBtn = walk(calPage).find(n => n.className === "cal-study-btn")!;
   studyBtn.onclick?.();
