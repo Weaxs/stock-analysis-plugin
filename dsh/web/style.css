@@ -410,6 +410,9 @@ table { width: 100%; border-collapse: collapse; }
   .add { grid-template-columns: 1fr; }
   .add-actions { justify-content: flex-end; }
   .sectors { grid-template-columns: 1fr; }
+  .fin-page { padding: 0 12px 20px; }
+  .fin-page-card { padding: 12px; border-radius: 10px; }
+  .fin-page .fin-tabs button { min-width: 0; font-size: 12px; padding: 6px 4px; }
 }
 @media (max-width: 520px) {
   .c-trend, .idx .ispark { display: none; }
@@ -443,6 +446,10 @@ table { width: 100%; border-collapse: collapse; }
   .row-btn svg { width: 17px; height: 17px; }
   .detail-panel { padding: 10px; grid-template-columns: minmax(0, 1fr); }
   .detail-actions { justify-content: flex-start; }
+  .fin-page { padding: 0 10px 16px; }
+  .fin-page-head { padding: 8px 0; margin-bottom: 10px; gap: 8px; }
+  .fin-page-card { padding: 10px; border-radius: 10px; }
+  .fin-page .fin-tabs button { min-width: 0; font-size: 12px; padding: 6px 4px; }
 }
 @media (pointer: coarse) {
   [data-sidebar="true"] :is(.bar-actions .btn, .row-btn, .detail-btn, .add .btn, .search-item) { min-height: 44px; min-width: 44px; }
@@ -471,14 +478,38 @@ table { width: 100%; border-collapse: collapse; }
   font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
 }
 .fin-dialog::backdrop { background: rgba(10, 15, 28, .36); }
+.fin-page {
+  width: min(100%, 1280px); margin: 0 auto; padding: 0 20px 32px;
+  color: var(--text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.fin-page-head {
+  position: sticky; top: 0; z-index: 5;
+  display: flex; align-items: center; gap: 12px;
+  padding: 14px 0 12px; margin-bottom: 14px;
+  background: var(--bg); border-bottom: 1px solid var(--border);
+}
+.fin-back { flex: none; padding-inline: 10px 12px; }
+.fin-page-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
+.fin-page-title h1 { font-size: 17px; font-weight: 650; letter-spacing: -.015em; }
+.fin-page-title .fin-note { margin: 0; }
+.fin-page-card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 14px; padding: 18px 22px 22px;
+}
 .fin-head, .fin-tabs { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .fin-head { margin-bottom: 12px; font-size: 15px; }
-.fin-dialog button { background: transparent; color: var(--muted); border: 0; padding: 7px; font-size: 13px; border-radius: 6px; }
-.fin-dialog button:hover { background: var(--surface-subtle); color: var(--text); }
+:is(.fin-dialog, .fin-page-card) button { background: transparent; color: var(--muted); border: 0; padding: 7px; font-size: 13px; border-radius: 6px; }
+:is(.fin-dialog, .fin-page-card) button:hover { background: var(--surface-subtle); color: var(--text); }
 .fin-tabs { background: var(--surface-subtle); padding: 3px; border-radius: 8px; }
 .fin-tabs button { flex: 1; padding-inline: 2px; }
 .fin-tabs button[aria-pressed=true] { color: var(--accent); background: var(--surface); font-weight: 600; }
 .fin-body { margin-top: 12px; overflow: auto; max-height: 60vh; min-height: 110px; }
+.fin-page .fin-tabs { flex-wrap: wrap; }
+.fin-page .fin-tabs button { min-width: 78px; }
+.fin-page .fin-body { margin-top: 16px; max-height: none; overflow: visible; min-height: 160px; }
+.fin-page .fin-body > .fin-panel-compact { max-width: 780px; margin: 0 auto; }
+.fin-page .fin-body > .fin-panel-compact > svg { display: block; max-width: 680px; margin: 6px auto; }
+.fin-page .fin-body > .fin-panel-wide { max-width: 1120px; margin: 0 auto; }
 .fin-note, .fin-warning { color: var(--muted); margin: 6px 0 0; font-size: 12px; }
 .fin-warning { color: var(--warn); }
 .fin-event, .fin-metric { padding: 12px 0; border-bottom: 1px solid var(--border); }
@@ -530,15 +561,15 @@ table { width: 100%; border-collapse: collapse; }
 .research-form input, .research-form select { display: block; width: 100%; margin-top: 5px; font-size: 14px; }
 .research-form details { grid-column: 1 / -1; }
 .research-form summary { cursor: pointer; color: var(--accent); }
-.research-dialog button.research-primary { background: var(--accent); color: var(--on-accent); grid-column: 1 / -1; justify-self: start; padding-inline: 16px; }
+:is(.research-dialog, .fin-page-card) button.research-primary { background: var(--accent); color: var(--on-accent); grid-column: 1 / -1; justify-self: start; padding-inline: 16px; }
 .research-bar { display: grid; grid-template-columns: 155px 1fr; align-items: center; margin: 6px 0; }
 .research-bar i { height: 8px; border-radius: 2px; }
 
-.fin-dialog.sankey-wide { width: min(940px, calc(100% - 28px)); padding: 20px; }
 .sankey-canvas {
   background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
   padding: 12px 10px 8px; overflow-x: auto; box-shadow: 0 1px 4px rgba(15, 23, 42, .05);
 }
+.fin-page-card .sankey-canvas { background: transparent; border: 0; border-radius: 0; padding: 6px 0 4px; box-shadow: none; }
 .sankey-stage .sankey-svg { width: 100%; max-width: 100% !important; height: auto; display: block; margin: 0 auto; }
 .sankey-svg text.sankey-headline { fill: var(--sankey-headline); font-size: 25px; font-weight: 700; letter-spacing: -.01em; }
 .sankey-link { fill-opacity: .92; transition: fill-opacity .15s ease; }
@@ -563,24 +594,24 @@ table { width: 100%; border-collapse: collapse; }
 }
 .sankey-year-title { font-size: 15px; font-weight: 600; color: var(--text); margin-bottom: 8px; font-variant-numeric: tabular-nums; }
 .sankey-year-chips { display: flex; gap: 6px; flex-wrap: nowrap; }
-.fin-dialog button.sankey-chip {
+:is(.fin-dialog, .fin-page-card) button.sankey-chip {
   appearance: none; background: var(--surface); color: var(--muted); cursor: pointer;
   border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px;
   font-size: 12.5px; font-weight: 500; white-space: nowrap;
   transition: background .15s ease, color .15s ease, border-color .15s ease;
 }
-.fin-dialog button.sankey-chip:hover { border-color: #64748b; color: var(--text); background: var(--surface-subtle); }
-.fin-dialog button.sankey-chip[aria-pressed=true] { background: #5c6670; border-color: #5c6670; color: #ffffff; font-weight: 600; }
+:is(.fin-dialog, .fin-page-card) button.sankey-chip:hover { border-color: #64748b; color: var(--text); background: var(--surface-subtle); }
+:is(.fin-dialog, .fin-page-card) button.sankey-chip[aria-pressed=true] { background: #5c6670; border-color: #5c6670; color: #ffffff; font-weight: 600; }
 .sankey-foot-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   margin-top: 10px; flex-wrap: wrap;
 }
-.fin-dialog button.sankey-primary-btn {
+:is(.fin-dialog, .fin-page-card) button.sankey-primary-btn {
   appearance: none; border: 0; background: #00a651; color: #ffffff; cursor: pointer;
   font-size: 13px; font-weight: 600; padding: 8px 16px; border-radius: 9px;
   transition: filter .15s ease;
 }
-.fin-dialog button.sankey-primary-btn:hover { background: #00a651; color: #ffffff; filter: brightness(.93); }
+:is(.fin-dialog, .fin-page-card) button.sankey-primary-btn:hover { background: #00a651; color: #ffffff; filter: brightness(.93); }
 .sankey-segments, .sankey-fallback { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
 .sankey-seg-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 13px; }
 .sankey-bar-row { display: grid; grid-template-columns: 100px 1fr 130px; align-items: center; gap: 10px; margin: 7px 0; font-size: 12px; }
@@ -589,24 +620,23 @@ table { width: 100%; border-collapse: collapse; }
 .sankey-bar-fill { height: 100%; border-radius: 999px; }
 .sankey-bar-num { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
 
-.cal-dialog { width: min(860px, calc(100% - 24px)); padding: 20px 24px; }
-.cal-head-title { display: flex; align-items: baseline; gap: 10px; }
-.cal-body { max-height: 74vh; }
+.cal-page .cal-body { margin-top: 0; }
 .cal-timeline {
   display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px;
+  max-width: 760px; margin: 0 auto;
   padding: 8px 4px 16px; position: relative;
 }
 .cal-timeline::before {
   content: ""; position: absolute; left: 7%; right: 7%; top: 47px;
   border-top: 1px dashed var(--border); z-index: 0; pointer-events: none;
 }
-.fin-dialog button.cal-day {
+:is(.fin-dialog, .fin-page-card) button.cal-day {
   appearance: none; border: 0; background: transparent; cursor: pointer;
   display: flex; flex-direction: column; align-items: center; gap: 7px;
   padding: 2px; position: relative; z-index: 1;
 }
-.fin-dialog button.cal-day:hover { background: transparent; }
-.fin-dialog button.cal-day:hover .cal-num { border-color: var(--accent); color: var(--accent); }
+:is(.fin-dialog, .fin-page-card) button.cal-day:hover { background: transparent; }
+:is(.fin-dialog, .fin-page-card) button.cal-day:hover .cal-num { border-color: var(--accent); color: var(--accent); }
 .cal-wk { font-size: 12px; color: var(--muted); font-weight: 500; }
 .cal-num {
   width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center;
@@ -614,11 +644,11 @@ table { width: 100%; border-collapse: collapse; }
   border: 1px solid var(--border); background: var(--surface);
   transition: background .15s ease, color .15s ease, border-color .15s ease, box-shadow .15s ease;
 }
-.fin-dialog button.cal-day[aria-pressed=true] .cal-num {
+:is(.fin-dialog, .fin-page-card) button.cal-day[aria-pressed=true] .cal-num {
   background: var(--accent); color: var(--on-accent); border-color: var(--accent);
   box-shadow: 0 3px 10px color-mix(in srgb, var(--accent) 32%, transparent);
 }
-.fin-dialog button.cal-day[aria-pressed=true] .cal-wk { color: var(--text); font-weight: 600; }
+:is(.fin-dialog, .fin-page-card) button.cal-day[aria-pressed=true] .cal-wk { color: var(--text); font-weight: 600; }
 .cal-dot { width: 5px; height: 5px; border-radius: 50%; background: transparent; }
 .cal-day.has-events .cal-dot { background: var(--accent); }
 .cal-toolbar {
@@ -626,13 +656,13 @@ table { width: 100%; border-collapse: collapse; }
   margin: 4px 0 6px; border-bottom: 1px solid var(--border); padding-bottom: 2px; flex-wrap: wrap;
 }
 .cal-cats { display: flex; gap: 16px; flex-wrap: wrap; }
-.fin-dialog button.cal-cat {
+:is(.fin-dialog, .fin-page-card) button.cal-cat {
   appearance: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent;
   padding: 6px 2px 8px; font-size: 13px; color: var(--muted); cursor: pointer;
   margin-bottom: -3px; transition: color .15s ease, border-color .15s ease;
 }
-.fin-dialog button.cal-cat:hover { color: var(--text); background: transparent; }
-.fin-dialog button.cal-cat[aria-pressed=true] { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+:is(.fin-dialog, .fin-page-card) button.cal-cat:hover { color: var(--text); background: transparent; }
+:is(.fin-dialog, .fin-page-card) button.cal-cat[aria-pressed=true] { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
 .cal-table-wrap { overflow-x: auto; }
 .cal-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .cal-table th {
@@ -660,14 +690,14 @@ table { width: 100%; border-collapse: collapse; }
 .cal-type-cell, .cal-detail-cell { color: var(--text); min-width: 110px; }
 .cal-num-col { text-align: right !important; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .cal-act { text-align: right; white-space: nowrap; }
-.fin-dialog button.cal-ask-btn,
-.fin-dialog button.cal-study-btn {
+:is(.fin-dialog, .fin-page-card) button.cal-ask-btn,
+:is(.fin-dialog, .fin-page-card) button.cal-study-btn {
   appearance: none; border: 0; background: transparent; color: var(--accent); cursor: pointer;
   font-size: 12.5px; font-weight: 600; padding: 4px 8px; border-radius: 6px;
   transition: background .15s ease;
 }
-.fin-dialog button.cal-ask-btn:hover,
-.fin-dialog button.cal-study-btn:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); }
+:is(.fin-dialog, .fin-page-card) button.cal-ask-btn:hover,
+:is(.fin-dialog, .fin-page-card) button.cal-study-btn:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); }
 .cal-empty { padding: 28px 0; text-align: center; }
 
 

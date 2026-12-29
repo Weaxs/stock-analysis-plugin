@@ -1,5 +1,5 @@
 import type { AnnualRow, Candle, Notice, CalendarEvent, IncomeFlowData, ValuationMetric } from "../fundamentals.js";
-import { el, svgEl } from "./dom.js";
+import { el, openSubpage, svgEl } from "./dom.js";
 import { fixed } from "./format.js";
 import { appendResearch } from "./research.js";
 import { renderSankeyPanel } from "./sankey.js";
@@ -187,18 +187,17 @@ function noticeChart(body: HTMLElement, data: Details, study?: (notice: Notice) 
 }
 
 export function showFundamentals(symbol: string, onAsk?: (prompt: string) => void) {
-  const dialog = el("dialog", "fin-dialog");
   const controller = new AbortController();
-  dialog.setAttribute("aria-label", symbol + " 财务与日历");
-  const head = el("div", "fin-head");
-  const close = el("button", "", "关闭");
-  close.onclick = () => dialog.close();
-  head.append(el("strong", "", symbol + " · 财务与日历"), close);
+  const page = openSubpage({
+    title: symbol + " · 财务与日历",
+    ariaLabel: symbol + " 财务与日历",
+    onClose: () => controller.abort(),
+  });
   const tabs = el("div", "fin-tabs");
   const body = el("div", "fin-body");
   body.setAttribute("aria-live", "polite");
   // Each panel owns its response, even if tabs change while the provider is running.
-  const askAndClose = onAsk ? (prompt: string) => { dialog.close(); onAsk(prompt); } : undefined;
+  const askAndClose = onAsk ? (prompt: string) => { page.close(); onAsk(prompt); } : undefined;
   const sankey = (panel: HTMLElement, data: Details) => {
     renderSankeyPanel(panel, symbol, data as unknown as IncomeFlowData, controller.signal, askAndClose);
   };
@@ -220,12 +219,12 @@ export function showFundamentals(symbol: string, onAsk?: (prompt: string) => voi
   for (const spec of views) {
     if (spec.id === "notices" && /\.(T|KS|KQ|TW|TWO)$/.test(symbol)) continue;
     const tab = el("button", "", spec.label);
-    const panel = el("div");
+    const panel = el("div", spec.wide ? "fin-panel-wide" : "fin-panel-compact");
     panel.hidden = true;
     tab.onclick = async () => {
       for (const button of tabs.children) button.setAttribute("aria-pressed", String(button === tab));
       for (const child of body.children) (child as HTMLElement).hidden = child !== panel;
-      dialog.classList.toggle("sankey-wide", Boolean(spec.wide));
+      if (typeof window !== "undefined") window.scrollTo?.(0, 0);
       if (panel.childElementCount) return;
       panel.replaceChildren(note("正在查询" + spec.label + "…"));
       try {
@@ -250,10 +249,6 @@ export function showFundamentals(symbol: string, onAsk?: (prompt: string) => voi
     body.append(panel);
   }
   const study = researchSymbol(symbol) ? appendResearch(symbol, tabs, body, controller.signal) : undefined;
-  if (study) dialog.classList.add("research-dialog");
-  dialog.append(head, tabs, body);
-  dialog.onclose = () => { controller.abort(); dialog.remove(); };
-  document.body.append(dialog);
-  dialog.showModal();
+  page.card.append(tabs, body);
   tabs.querySelector("button")!.click();
 }

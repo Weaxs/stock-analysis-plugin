@@ -1059,6 +1059,10 @@ assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "
       onclose: null,
       get childElementCount() { return this.children.length; },
       setAttribute(k: string, v: string) { attrs[k] = String(v); },
+      remove() {
+        const idx = uiDoc.body.children.indexOf(this);
+        if (idx >= 0) uiDoc.body.children.splice(idx, 1);
+      },
       close() {
         this.hidden = true;
         this.onclose?.();
@@ -1066,10 +1070,24 @@ assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "
     };
     return node;
   }
+  const uiDocListeners = new Map<string, Array<(e: unknown) => void>>();
+  const uiApp = makeDomEl("div");
+  uiApp.className = "app";
+  const uiBody = makeDomEl("body");
+  uiBody.append(uiApp);
   const uiDoc = {
-    body: makeDomEl("body"),
+    body: uiBody,
+    activeElement: null as MockEl | null,
     createElement: (tag: string) => makeDomEl(tag),
     createElementNS: (_ns: string, tag: string) => makeDomEl(tag),
+    querySelector: (selector: string) => selector === ".app" ? uiApp : null,
+    getElementById: () => null,
+    addEventListener(type: string, fn: (e: unknown) => void) {
+      uiDocListeners.set(type, [...(uiDocListeners.get(type) ?? []), fn]);
+    },
+    removeEventListener(type: string, fn: (e: unknown) => void) {
+      uiDocListeners.set(type, (uiDocListeners.get(type) ?? []).filter(f => f !== fn));
+    },
   };
   const walk = (root: MockEl): MockEl[] => {
     const out: MockEl[] = [root];
@@ -1214,27 +1232,46 @@ assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "
   await new Promise(resolve => setTimeout(resolve, 15));
   assert.ok(walk(sankeyPanel).some(n => n.textContent === "Q3"), "clicking retry loads quarterly chips");
 
-  // Test showMarketCalendar: day selection, auto category switch, unlock vs mixed table, study closes modal
+  // Test showMarketCalendar: full subpage navigation, day selection, auto category switch, unlock vs mixed table, study/back/Escape return
   const asked: string[] = [];
-  (uiCtx as unknown as { CalUI: { showMarketCalendar: (cb: (p: string) => void) => void } }).CalUI.showMarketCalendar(
-    prompt => asked.push(prompt),
-  );
+  const calApi = uiCtx as unknown as { CalUI: { showMarketCalendar: (cb: (p: string) => void) => void } };
+  calApi.CalUI.showMarketCalendar(prompt => asked.push(prompt));
   await new Promise(resolve => setTimeout(resolve, 15));
-  const calDialog = uiDoc.body.children.at(-1) as MockEl;
-  assert.equal(calDialog.hidden, false);
+  assert.equal(uiApp.hidden, true, "opening calendar subpage hides main .app");
+  const calPage = uiDoc.body.children.at(-1) as MockEl;
+  assert.ok(calPage.className.includes("fin-page"), "calendar renders as full .fin-page subpage");
   // Day 1 defaults to unlock table with share-ratio column
-  assert.ok(walk(calDialog).some(n => n.textContent === "占总股本"), "unlock view shows unlock-specific columns");
+  assert.ok(walk(calPage).some(n => n.textContent === "占总股本"), "unlock view shows unlock-specific columns");
   // Switch to Day 2 (only dividend event) -> auto-falls back from unlock to dividend and switches to mixed table
-  const dayButtons = walk(calDialog).filter(n => n.className.includes("cal-day"));
+  const dayButtons = walk(calPage).filter(n => n.className.includes("cal-day"));
   assert.equal(dayButtons.length, 2);
   dayButtons[1].onclick?.();
-  assert.ok(walk(calDialog).some(n => n.textContent === "10派0.24元(含税)"), "switching day auto-switches category to dividend");
-  // Clicking "研究" closes the modal and emits a prompt referencing the symbol
-  const studyBtn = walk(calDialog).find(n => n.className === "cal-study-btn")!;
+  assert.ok(walk(calPage).some(n => n.textContent === "10派0.24元(含税)"), "switching day auto-switches category to dividend");
+  // Clicking "研究" returns to main dashboard and emits a prompt referencing the symbol
+  const studyBtn = walk(calPage).find(n => n.className === "cal-study-btn")!;
   studyBtn.onclick?.();
-  assert.equal(calDialog.hidden, true, "clicking study closes calendar modal");
+  assert.equal(uiApp.hidden, false, "clicking study restores main .app");
+  assert.ok(!uiDoc.body.children.includes(calPage), "clicking study removes calendar subpage");
   assert.equal(asked.length, 1);
   assert.match(asked[0], /600278/);
+
+  // Reopen calendar and verify explicit Back button and Escape key return cleanly
+  calApi.CalUI.showMarketCalendar(prompt => asked.push(prompt));
+  assert.equal(uiApp.hidden, true);
+  const calPage2 = uiDoc.body.children.at(-1) as MockEl;
+  const backBtn = walk(calPage2).find(n => n.className.includes("fin-back"))!;
+  assert.ok(backBtn, "subpage header renders Back button");
+  backBtn.onclick?.();
+  assert.equal(uiApp.hidden, false, "clicking Back restores main .app");
+  assert.ok(!uiDoc.body.children.includes(calPage2), "clicking Back removes subpage");
+
+  calApi.CalUI.showMarketCalendar(prompt => asked.push(prompt));
+  const calPage3 = uiDoc.body.children.at(-1) as MockEl;
+  for (const fn of [...(uiDocListeners.get("keydown") ?? [])]) {
+    fn({ key: "Escape", defaultPrevented: false, isComposing: false, preventDefault() {} });
+  }
+  assert.equal(uiApp.hidden, false, "Escape restores main .app");
+  assert.ok(!uiDoc.body.children.includes(calPage3), "Escape removes subpage");
 }
 
 console.log("dsh web: watchlist polling, fund NAV, advisor rows, search, groups, alerts, analyze, undo, UX polish, compare, presets, sankey, and calendar passed");

@@ -1,4 +1,4 @@
-import { el } from "./dom.js";
+import { el, openSubpage } from "./dom.js";
 import { fixed } from "./format.js";
 import { api } from "./io.js";
 
@@ -86,30 +86,20 @@ function batchPrompt(dateStr: string, category: CategoryFilter, rows: MarketCale
 }
 
 export function showMarketCalendar(onAsk: (prompt: string) => void) {
-  const dialog = el("dialog", "fin-dialog cal-dialog");
   const controller = new AbortController();
-  dialog.setAttribute("aria-label", "未来 7 日财经日历");
-
-  const head = el("div", "fin-head");
-  const titleWrap = el("div", "cal-head-title");
-  titleWrap.append(el("strong", "", "财经日历"));
   const subtitle = el("span", "fin-note", "未来 7 日 · 东方财富");
-  titleWrap.append(subtitle);
-  const close = el("button", "", "关闭");
-  close.onclick = () => dialog.close();
-  head.append(titleWrap, close);
+  const page = openSubpage({
+    title: "财经日历",
+    subtitle,
+    ariaLabel: "未来 7 日财经日历",
+    className: "cal-page",
+    onClose: () => controller.abort(),
+  });
 
   const body = el("div", "fin-body cal-body");
   body.setAttribute("aria-live", "polite");
   body.append(el("p", "fin-note", "正在加载未来 7 日财经日历…"));
-
-  dialog.append(head, body);
-  dialog.onclose = () => {
-    controller.abort();
-    dialog.remove();
-  };
-  document.body.append(dialog);
-  dialog.showModal();
+  page.card.append(body);
 
   async function load() {
     try {
@@ -204,7 +194,7 @@ export function showMarketCalendar(onAsk: (prompt: string) => void) {
       askAllBtn.hidden = rows.length === 0;
       askAllBtn.onclick = () => {
         if (!rows.length) return;
-        dialog.close();
+        page.close();
         onAsk(batchPrompt(selectedDate, selectedCategory, rows));
       };
 
@@ -257,7 +247,7 @@ export function showMarketCalendar(onAsk: (prompt: string) => void) {
         const studyBtn = el("button", "cal-study-btn", "研究");
         studyBtn.type = "button";
         studyBtn.onclick = () => {
-          dialog.close();
+          page.close();
           onAsk(eventPrompt(ev));
         };
         actTd.append(studyBtn);
