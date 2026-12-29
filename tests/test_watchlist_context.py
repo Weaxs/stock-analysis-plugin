@@ -171,3 +171,9 @@ def test_context_deduplicates_aliases_in_input_order(monkeypatch):
     result = watchlist_context.build_context(["sh600519", "600519", "AAPL", "AAPL"])
     assert [i["symbol"] for i in result["items"]] == ["sh600519", "AAPL"]
     assert result["summary"]["total"] == result["summary"]["failed"] == 2
+
+
+def test_class_share_aliases_keep_first_spelling(monkeypatch):
+    monkeypatch.setattr("watchlist.gather_analysis", lambda *a, **kw: None)
+    result = watchlist_context.build_context(["BRK.B", "BRK-B", "BRK.A", "000001", "sh000001"])
+    assert [i["symbol"] for i in result["items"]] == ["BRK.B", "BRK.A", "000001", "sh000001"]

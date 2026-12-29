@@ -65,6 +65,15 @@ def calc_limit_price(pre_close: float, ratio: float, direction: str = "up") -> f
     return float(price.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
+def _cn_code(symbol: str) -> str:
+    """Exchange-prefixed code shared by Tencent and Sina: 600519 → sh600519, BSE → bj920001."""
+    if _A_PREFIXED_RE.fullmatch(symbol):
+        return symbol.lower()
+    if symbol.startswith(("43", "81", "82", "83", "87", "88", "92")):
+        return f"bj{symbol}"
+    return f"sh{symbol}" if symbol.startswith(("5", "6", "9")) else f"sz{symbol}"
+
+
 def _canonical_symbol(symbol: str) -> str:
     raw = str(symbol).strip()
     upper = raw.upper()
@@ -73,7 +82,9 @@ def _canonical_symbol(symbol: str) -> str:
         return upper.lower()
     # A-share stocks / ETFs: sh600519 and 600519 refer to the same instrument
     if _A_PREFIXED_RE.fullmatch(upper):
-        return upper[2:]
+        return upper[2:] if _cn_code(upper[2:]) == upper.lower() else upper.lower()
+    if _US_CLASS_SHARE_RE.fullmatch(upper):
+        return upper.replace(".", "-")
     # HK stocks / ETFs: 700.HK / 0700.HK / 00700.HK refer to the same instrument
     m_hk = re.fullmatch(r"0*(\d{1,5})\.HK", upper)
     if m_hk:

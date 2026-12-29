@@ -37,6 +37,12 @@ def cached_values(namespace, ttl):
             yield entry.get("data")
 
 
+def _lock_path(path):
+    # Never unlink a lock that another process may have opened. Bound the set
+    # to 4096 stable inodes, shared across namespaces by the key digest.
+    return path.parent / f"cache-{path.stem[-3:]}.lock"
+
+
 def _prune(path, ttl):
     """Drop expired siblings of a fresh entry so date-scoped keys cannot grow the cache forever."""
     now = time.time()
@@ -53,13 +59,15 @@ def _prune(path, ttl):
     with contextlib.suppress(OSError), os.scandir(cache_dir) as entries:
         for entry in entries:
             name = entry.name
-            if not name.startswith(prefix) or not name.endswith((".json", ".lock")):
+            if not name.startswith(prefix) or not name.endswith(".json"):
                 continue
             if name[:-5] == stem:
                 continue
             with contextlib.suppress(OSError):
                 if entry.stat().st_mtime < cutoff:
-                    os.unlink(entry.path)
+                    with file_lock(_lock_path(Path(entry.path)), timeout=0):
+                        if os.stat(entry.path).st_mtime < cutoff:
+                            os.unlink(entry.path)
 
 
 @contextlib.contextmanager
@@ -139,10 +147,12 @@ def cached(key: str, ttl: int, fetch, *, lock_timeout: float = 5):
     if entry and "data" in entry:
         return entry["data"]
     with contextlib.ExitStack() as stack:
-        with contextlib.suppress(OSError):
-            stack.enter_context(file_lock(path.with_suffix(".lock"), timeout=lock_timeout))
-            # A held lock must look fresh so another key's prune never unlinks it mid-fetch.
-            os.utime(path.with_suffix(".lock"))
+        try:
+            stack.enter_context(file_lock(_lock_path(path), timeout=lock_timeout))
+        except OSError:
+            # A caller without the lock can still fetch, but cannot publish.
+            entry = _read(path, ttl)
+            return entry["data"] if entry and "data" in entry else fetch()
         entry = _read(path, ttl)
         if entry and "data" in entry:
             return entry["data"]

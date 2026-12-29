@@ -10,7 +10,7 @@ import { withJsonInput } from "../scripts/json-input.mjs";
 import { failureMessage } from "../scripts/cli-json.mjs";
 import { cleanWarnings, loadFundamentals } from "./fundamentals.js";
 import {
-  defaultCnSymbol, distinctResearchSymbols, hasComparableTrend,
+  classShareKey, defaultCnSymbol, distinctResearchSymbols, hasComparableTrend,
   MAX_COMPARISON, MAX_PARALLEL_RESEARCH, researchSymbol, type Quote,
 } from "./web/types.js";
 
@@ -279,7 +279,7 @@ async function readBodyText(req: IncomingMessage, signal: AbortSignal): Promise<
 export function dashboardQuoteSymbol(symbol: string): string {
   if (/^\d{1,5}\.HK$/.test(symbol)) return symbol.slice(0, -3).padStart(5, "0") + ".HK";
   // A bare 399xxx uses stock history, while sz399xxx explicitly requests index history.
-  if (!/^\d{6}$/.test(symbol) || INDEX_399.test(symbol)) return symbol;
+  if (!/^\d{6}$/.test(symbol) || INDEX_399.test(symbol)) return classShareKey(symbol);
   return defaultCnSymbol(symbol);
 }
 
@@ -889,7 +889,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
       if (rest === "/api/research") {
         if (method !== "POST") return reply(405, { error: "Method not allowed" });
         const symbol = normalizeSymbol(query.get("symbol"));
-        if (!cachedWatchlist().includes(symbol)) return reply(404, { error: "请先加入自选" });
+        if (!cachedWatchlist().some(s => classShareKey(s) === classShareKey(symbol))) return reply(404, { error: "请先加入自选" });
         const code = researchSymbol(symbol);
         if (!code) {
           return reply(400, { error: "仅支持 A 股、港股和美股个股，请核对代码和交易所前缀" });
@@ -919,8 +919,8 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
             return reply(400, { error: "请选择 2 至 6 家公司" });
           }
           const symbols = companies.map(item => item?.symbol);
-          const watched = new Set(cachedWatchlist());
-          if (!symbols.includes(symbol) || symbols.some(s => !watched.has(s) || !researchSymbol(s)) ||
+          const watched = new Set(cachedWatchlist().map(classShareKey));
+          if (!symbols.includes(symbol) || symbols.some(s => typeof s !== "string" || !watched.has(classShareKey(s)) || !researchSymbol(s)) ||
               !distinctResearchSymbols(symbols)) {
             return reply(400, { error: "请选择不同的自选股票" });
           }
@@ -989,7 +989,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
       if (rest === "/api/comparison") {
         if (method !== "GET") return reply(405, { error: "Method not allowed" });
         const symbols = query.getAll("symbol");
-        const watched = new Set(cachedWatchlist());
+        const watched = new Set(cachedWatchlist().map(classShareKey));
         if (symbols.length < 2 || symbols.length > MAX_COMPARISON || new Set(symbols).size !== symbols.length || symbols.some(s => !watched.has(s))) {
           throw new HttpError(400, "请选择 2 至 6 只不同的自选标的");
         }

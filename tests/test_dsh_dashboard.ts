@@ -129,6 +129,7 @@ try {
   assert.deepEqual(normalizeWatchlist([" aapl ", "AAPL", "00700.hk", "sh600519"]), ["AAPL", "00700.HK", "sh600519"]);
   // One A-share under bare and exchange-prefixed spellings is one row and one quota slot.
   assert.deepEqual(normalizeWatchlist(["600519", "sh600519", "SH600519", "bj920001", "920001"]), ["600519", "bj920001"]);
+  assert.deepEqual(normalizeWatchlist(["BRK.B", "BRK-B", "BRK.A"]), ["BRK.B", "BRK.A"]);
   assert.throws(() => normalizeWatchlist("AAPL"), /数组/);
   assert.throws(() => normalizeWatchlist(["AAPL;rm"]), /代码/);
   assert.throws(() => normalizeWatchlist(Array.from({ length: 31 }, (_, i) => `S${i}`)), /30/);

@@ -12,10 +12,9 @@ from contextlib import nullcontext
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _stock_codes import _A_INDEX_RE
+from _stock_codes import _canonical_symbol
 from _subproc import error_message, utf8_stdio
 from gather import Collection, gather_analysis
-from stock_data import _cn_code
 
 MAX_WATCHLIST = 30
 
@@ -38,15 +37,7 @@ def has_analysis_data(data) -> bool:
 def unique_symbols(symbols: list[str]) -> list[str]:
     first = {}
     for symbol in symbols:
-        key = symbol.upper()
-        if re.fullmatch(r"[0-9]{6}", key):
-            quote = _cn_code(key)
-            # An explicit index and a bare code can share a quote but request different history.
-            if not _A_INDEX_RE.fullmatch(quote):
-                key = quote.upper()
-        elif re.fullmatch(r"[0-9]{1,5}\.HK", key):
-            key = key[:-3].zfill(5) + ".HK"
-        first.setdefault(key, symbol)
+        first.setdefault(_canonical_symbol(symbol), symbol)
     return list(first.values())
 
 

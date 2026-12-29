@@ -22,8 +22,12 @@ export function researchSymbol(symbol: string): string | null {
   return code && /^(?:\d{6}|\d{1,5}\.HK|[A-Z][A-Z0-9-]*(?:\.[ABC])?)$/.test(code) ? code : null;
 }
 
+export function classShareKey(symbol: string): string {
+  return symbol.replace(/^([A-Z][A-Z0-9-]*)\.([ABC])$/, "$1-$2");
+}
+
 export function distinctResearchSymbols(symbols: string[]): boolean {
-  return new Set(symbols.map(symbol => symbol.replace(/\.([ABC])$/, "-$1"))).size === symbols.length;
+  return new Set(symbols.map(classShareKey)).size === symbols.length;
 }
 
 export type Numeric = number | string | null | undefined;

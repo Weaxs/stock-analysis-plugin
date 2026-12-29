@@ -29,6 +29,8 @@ from _cache import CACHE_DIR, DAY, WEEK, atomic_write, cached, cached_values  # 
 from _stock_codes import (  # noqa: E402
     _A_INDEX_RE,
     _A_PREFIXED_RE,
+    _cn_code,
+    _US_CLASS_SHARE_RE,
     _TENCENT_HK_INDEX,
     detect_market,
     normalize_stock_code,
@@ -295,15 +297,6 @@ def _kline_baostock(symbol: str, period: str, count: int) -> list:
 # kills the whole A-share chain. Tencent (qt.gtimg.cn) and Sina (hq.sinajs.cn) are
 # independent quote endpoints needing no credentials; both cover stocks, ETFs,
 # indices and BSE codes.
-
-
-def _cn_code(symbol: str) -> str:
-    """Exchange-prefixed code shared by Tencent and Sina: 600519 → sh600519, BSE → bj920001."""
-    if _A_PREFIXED_RE.fullmatch(symbol):
-        return symbol.lower()
-    if symbol.startswith(("43", "81", "82", "83", "87", "88", "92")):
-        return f"bj{symbol}"
-    return f"sh{symbol}" if symbol.startswith(("5", "6", "9")) else f"sz{symbol}"
 
 
 def _parse_float(value):
@@ -3134,6 +3127,8 @@ def _stock_boards_from_cache(symbol: str) -> list:
 def _yf_hk_symbol(symbol: str) -> str:
     """Yahoo HK tickers are zero-padded to exactly 4 digits: 01801.HK → 1801.HK.
     A bare lstrip('0') would turn 0700.HK into the bogus 700.HK, so pad back."""
+    if _US_CLASS_SHARE_RE.fullmatch(symbol):
+        return symbol.upper().replace(".", "-")
     code, sep, suffix = symbol.upper().partition(".HK")
     if not sep or not code.isdigit():
         return symbol
