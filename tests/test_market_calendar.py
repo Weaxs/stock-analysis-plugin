@@ -464,3 +464,68 @@ def test_get_upcoming_events_enforces_deadline_on_hung_source(monkeypatch, tmp_p
     assert res["events"][0]["symbol"] == "600519"
     assert any("限售解禁日历加载超时" in w for w in res["warnings"])
     assert list(tmp_path.glob("*.json")) == []
+
+
+def test_page2_hung_past_deadline_preserves_page1_and_retires_worker(monkeypatch, tmp_path):
+    import threading
+    import time
+
+    import _cache
+    import _market_calendar
+    import _worker
+
+    monkeypatch.setattr(_cache, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(_market_calendar, "_TASK_BUDGET_S", 0.45)
+    monkeypatch.setattr(_market_calendar, "_PAGE_SIZE", 1)
+    monkeypatch.setattr(_market_calendar, "_MAX_PAGES", 3)
+    today_iso = _market_calendar.datetime.now(_market_calendar.ZoneInfo("Asia/Shanghai")).date().isoformat()
+    release = threading.Event()
+
+    def fake_page2_hung(url, params=None, **kwargs):
+        rpt = (params or {}).get("reportName")
+        page = int((params or {}).get("pageNumber", "1"))
+        if rpt == "RPT_LIFT_STAGE":
+            if page == 1:
+                return _FakeResp(
+                    {
+                        "result": {
+                            "pages": 2,
+                            "data": [
+                                {
+                                    "SECURITY_CODE": "301526",
+                                    "SECURITY_NAME_ABBR": "国际复材",
+                                    "FREE_DATE": f"{today_iso} 00:00:00",
+                                    "FREE_SHARES_TYPE": "首发原股东限售股份",
+                                    "CURRENT_FREE_SHARES": 100.0,
+                                    "LIFT_MARKET_CAP": 5000.0,
+                                    "TOTAL_RATIO": 0.1,
+                                }
+                            ],
+                        }
+                    }
+                )
+            release.wait(timeout=5.0)
+            return _FakeResp({"code": 9201, "result": None})
+        return _FakeResp({"code": 9201, "result": None})
+
+    monkeypatch.setattr(_market_calendar, "http_get", fake_page2_hung)
+    t0 = time.monotonic()
+    try:
+        res = _worker._execute("trading_calendar.py", ["events", "--days", "7"])
+    finally:
+        release.set()
+    elapsed = time.monotonic() - t0
+    assert elapsed < 1.0, f"worker execution must bound past-deadline page-2 hang (elapsed={elapsed:.2f}s)"
+    assert res["returncode"] == 0
+    assert res["retire"] is True, "pooled worker must request retirement when a blocked thread remains alive"
+    payload = json.loads(res["stdout"])
+    assert payload["total_events"] == 1
+    assert payload["events"][0]["symbol"] == "301526"
+    assert any("限售解禁日历加载超时，仅展示部分条目" in w for w in payload["warnings"])
+    assert list(tmp_path.glob("*.json")) == []
+
+    # Fast clean control does not retire the pooled worker
+    monkeypatch.setattr(_market_calendar, "http_get", lambda *a, **kw: _FakeResp({"code": 9201, "result": None}))
+    fast = _worker._execute("trading_calendar.py", ["events", "--days", "7"])
+    assert fast["returncode"] == 0
+    assert fast["retire"] is False

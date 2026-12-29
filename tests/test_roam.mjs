@@ -50,6 +50,23 @@ const modules = {
         queueMicrotask(() => { child.stdout.emit("data", Buffer.from("[]")); child.emit("close", 0); });
         return child;
       }
+      if (args[0].endsWith("trading_calendar.py") && args[1] === "events") {
+        const body = JSON.stringify({
+          start_date: "2026-12-29", end_date: "2027-01-04", total_events: 0,
+          days: [{ date: "2026-12-29", day: 29, weekday: "二", is_today: true, count: 0 }],
+          events: [], warnings: [], argv: args.slice(1),
+        });
+        queueMicrotask(() => { child.stdout.emit("data", Buffer.from(body)); child.emit("close", 0); });
+        return child;
+      }
+      if (args[0].endsWith("stock_data.py") && args[1] === "income_flow") {
+        const body = JSON.stringify({
+          symbol: args[2], freq: "annual", currency: "USD", source: "yfinance", warnings: [],
+          periods: [{ date: "2025-09-27", label: "2025 年报", revenue: 100, net_income: 25, can_sankey: true }],
+        });
+        queueMicrotask(() => { child.stdout.emit("data", Buffer.from(body)); child.emit("close", 0); });
+        return child;
+      }
       children.push(child);
       return child;
     },
@@ -204,6 +221,14 @@ try {
   assert.ok(component().srcDoc);
   const invalid = await request("./api/snapshot?region=invalid", {});
   assert.equal(invalid.status, 400);
+  const calPost = await request("./api/calendar", { method: "POST", body: "{}" });
+  assert.equal(calPost.status, 405);
+  const calGet = await request("./api/calendar?days=7", {});
+  assert.equal(calGet.status, 200);
+  assert.equal((await calGet.json()).start_date, "2026-12-29");
+  const sankeyGet = await request("./api/fundamentals?symbol=AAPL&view=sankey&freq=annual", {});
+  assert.equal(sankeyGet.status, 200);
+  assert.equal((await sankeyGet.json()).symbol, "AAPL");
   const badWrite = await request("./api/watchlist", { method: "POST", body: "{}" });
   assert.equal(badWrite.status, 400);
 

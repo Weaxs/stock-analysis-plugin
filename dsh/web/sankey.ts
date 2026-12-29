@@ -1099,6 +1099,7 @@ export function renderSankeyPanel(
 
     yearStrip.replaceChildren();
     let restoreBtn: HTMLButtonElement | null = null;
+    let activeBtn: HTMLButtonElement | null = null;
     const groups = buildYearGroups();
     for (const [year, items] of groups) {
       const card = el("div", "sankey-year-card");
@@ -1116,6 +1117,7 @@ export function renderSankeyPanel(
           selectedIdx = item.index;
           paint();
         };
+        if (active) activeBtn = btn;
         if (focusedKey === key) restoreBtn = btn;
         chips.append(btn);
       }
@@ -1133,7 +1135,7 @@ export function renderSankeyPanel(
       retryCard.append(retryBtn);
       yearStrip.append(retryCard);
     }
-    restoreBtn?.focus?.();
+    if (focusedKey) (restoreBtn ?? activeBtn)?.focus?.();
   }
 
   function paint() {

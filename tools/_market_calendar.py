@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import queue
 import socket
+import sys
 import threading
 import time
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -61,6 +63,7 @@ def _em_query(
     *,
     deadline: float | None = None,
     cancel: threading.Event | None = None,
+    on_batch: Callable[[list[dict[str, Any]]], None] | None = None,
 ) -> tuple[list[dict[str, Any]], bool, bool]:
     """Return `(rows, capped_by_max_pages, timed_out)` for an EastMoney datacenter query."""
     rows: list[dict[str, Any]] = []
@@ -113,6 +116,8 @@ def _em_query(
             raise ValueError(f"eastmoney {report_name} unavailable: {str(body.get('message'))[:80]}")
         batch = list(result.get("data") or [])
         rows.extend(batch)
+        if on_batch is not None and batch:
+            on_batch(batch)
         total_pages = int(result.get("pages") or 1)
         if page >= total_pages or len(batch) < _PAGE_SIZE:
             break
@@ -331,15 +336,36 @@ def get_upcoming_events(days: int = 7, watchlist: list[str] | None = None) -> di
         succeeded = 0
 
         cancel = threading.Event()
+        partial_lock = threading.Lock()
+        partial_events: dict[str, list[dict[str, Any]]] = {key: [] for key in tasks}
         done_q: queue.Queue[tuple[str, list[dict[str, Any]], str | None, str | None, bool]] = queue.Queue()
 
         def run_one(key: str, spec: tuple[Any, ...]) -> None:
             report, cols, flt, sort_cols, sort_types, normalizer, label = spec
+
+            def record_batch(batch: list[dict[str, Any]]) -> None:
+                normalized = [ev for r in batch if (ev := normalizer(r)) is not None]
+                if normalized:
+                    with partial_lock:
+                        partial_events[key].extend(normalized)
+
             try:
                 rows, capped, timed_out = _em_query(
-                    report, cols, flt, sort_cols, sort_types, deadline=deadline, cancel=cancel
+                    report,
+                    cols,
+                    flt,
+                    sort_cols,
+                    sort_types,
+                    deadline=deadline,
+                    cancel=cancel,
+                    on_batch=record_batch,
                 )
-                out = [ev for r in rows if (ev := normalizer(r)) is not None]
+                with partial_lock:
+                    out = (
+                        list(partial_events[key])
+                        if partial_events[key]
+                        else [ev for r in rows if (ev := normalizer(r)) is not None]
+                    )
                 if timed_out:
                     # Keep already-fetched rows for this reply, but record as error warning so it is NOT cached.
                     done_q.put((key, out, f"{label}日历加载超时，仅展示部分条目", None, True))
@@ -394,7 +420,21 @@ def get_upcoming_events(days: int = 7, watchlist: list[str] | None = None) -> di
                         break
             for key in tasks:
                 if key in pending:
-                    error_warnings.append(f"{tasks[key][6]}日历加载超时，已跳过")
+                    label = tasks[key][6]
+                    with partial_lock:
+                        already_fetched = list(partial_events[key])
+                    if already_fetched:
+                        succeeded += 1
+                        events.extend(already_fetched)
+                        error_warnings.append(f"{label}日历加载超时，仅展示部分条目")
+                    else:
+                        error_warnings.append(f"{label}日历加载超时，已跳过")
+            # Retire persistent Python workers when a blocked HTTP thread remains alive past cutoff
+            # so repeated slow calendar requests cannot accumulate orphaned threads.
+            if any(t.is_alive() for t in threads.values()):
+                worker = sys.modules.get("_worker") or sys.modules.get("tools._worker")
+                if worker is not None and getattr(worker, "is_active", lambda: False)():
+                    worker.request_retire()
 
         if succeeded == 0:
             raise RuntimeError("所有财经日历数据源均不可用")

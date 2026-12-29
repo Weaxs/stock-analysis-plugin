@@ -54,8 +54,8 @@ function canUseTopHistory(): boolean {
   try {
     return typeof window !== "undefined"
       && window.self === window.top
-      && typeof history !== "undefined"
-      && typeof history.pushState === "function"
+      && typeof window.history !== "undefined"
+      && typeof window.history.pushState === "function"
       && window.location?.protocol !== "about:";
   } catch {
     return false;
@@ -69,9 +69,9 @@ export function openSubpage(opts: SubpageOptions): SubpageHandle {
   const app = document.querySelector?.<HTMLElement>(".app") ?? null;
   const tip = document.getElementById?.("tip") ?? null;
   const prevScrollY = typeof window !== "undefined" ? (window.scrollY || 0) : 0;
-  const prevFocus = typeof HTMLElement !== "undefined" && document.activeElement instanceof HTMLElement
-    ? document.activeElement
-    : null;
+  // Avoid `instanceof HTMLElement` so focus restoration works across iframe realms (e.g. Pi Roam).
+  const active = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
+  const prevFocus = active && typeof active.focus === "function" ? active : null;
 
   if (tip) tip.hidden = true;
   if (app) app.hidden = true;
@@ -96,10 +96,10 @@ export function openSubpage(opts: SubpageOptions): SubpageHandle {
   let pushed = false;
   if (canUseTopHistory()) {
     try {
-      if (replacing && (history.state as { stockSubpage?: string | number } | null)?.stockSubpage != null) {
-        history.replaceState({ stockSubpage: token }, "");
+      if (replacing && (window.history.state as { stockSubpage?: string | number } | null)?.stockSubpage != null) {
+        window.history.replaceState({ stockSubpage: token }, "");
       } else {
-        history.pushState({ stockSubpage: token }, "");
+        window.history.pushState({ stockSubpage: token }, "");
       }
       pushed = true;
     } catch {
@@ -115,7 +115,7 @@ export function openSubpage(opts: SubpageOptions): SubpageHandle {
     }
   };
   const onPopstate = () => {
-    if ((history.state as { stockSubpage?: string | number } | null)?.stockSubpage !== token) {
+    if ((window.history.state as { stockSubpage?: string | number } | null)?.stockSubpage !== token) {
       close(true, false);
     }
   };
@@ -134,8 +134,8 @@ export function openSubpage(opts: SubpageOptions): SubpageHandle {
       if (prevFocus && prevFocus.isConnected) prevFocus.focus?.();
       if (pushed && !fromPopstate && canUseTopHistory()) {
         try {
-          if ((history.state as { stockSubpage?: string | number } | null)?.stockSubpage === token) {
-            history.back();
+          if ((window.history.state as { stockSubpage?: string | number } | null)?.stockSubpage === token) {
+            window.history.back();
           }
         } catch { /* ignore history restrictions */ }
       }

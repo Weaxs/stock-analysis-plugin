@@ -1109,6 +1109,13 @@ assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "
       get childElementCount() { return this.children.length; },
       setAttribute(k: string, v: string) { attrs[k] = String(v); },
       focus() { uiDoc.activeElement = this; },
+      replaceChildren(...nodes: unknown[]) {
+        if (uiDoc.activeElement && walk(this).includes(uiDoc.activeElement) && uiDoc.activeElement !== this) {
+          uiDoc.activeElement = null;
+        }
+        this.children.length = 0;
+        this.children.push(...nodes);
+      },
       remove() {
         const idx = uiDoc.body.children.indexOf(this);
         if (idx >= 0) uiDoc.body.children.splice(idx, 1);
@@ -1275,21 +1282,27 @@ assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "
   assert.deepEqual(segFillWidths, ["100%", "50%"], "reference segment bars scale by amount when pct is null");
   const footNote = walk(sankeyPanel).find(n => n.className === "sankey-foot-bar")!;
   assert.doesNotMatch(JSON.stringify(walk(footNote).map(n => n.textContent)), /StockAnalysis/, "footer omits orphaned segment note on fallback");
-  const retryBtn = walk(sankeyPanel).find(n => n.textContent === "重试加载");
+  const retryBtn = walk(sankeyPanel).find(n => n.textContent === "重试加载")!;
   assert.ok(retryBtn, "failed quarterly prefetch renders retry button");
-  // Focus annual chip before retry prefetch completes -> focus must persist on the annual chip after rebuild
-  const annualChip = walk(sankeyPanel).find(n => n.dataset.chipKey === "annual:2025-12-31")!;
-  annualChip.focus();
+  // Keyboard-activating Retry removes the Retry button; focus must move to the active period chip
+  // and remain on its replacement after prefetch completes (assert strict DOM object identity).
+  retryBtn.focus();
   failQuarterly = false;
-  retryBtn!.onclick?.();
+  retryBtn.onclick?.();
+  const activeAfterRetryClick = walk(sankeyPanel).find(n => n.dataset.chipKey === "annual:2025-12-31")!;
+  assert.equal(uiDoc.activeElement, activeAfterRetryClick, "removing Retry button moves focus to active period chip");
   await new Promise(resolve => setTimeout(resolve, 15));
   assert.ok(walk(sankeyPanel).some(n => n.textContent === "Q3"), "clicking retry loads quarterly chips");
-  assert.equal(uiDoc.activeElement?.dataset.chipKey, "annual:2025-12-31", "prefetch rebuild preserves keyboard focus on active period chip");
-  // Activating Q3 chip keeps keyboard focus on the Q3 chip after paint()
+  const activeAfterPrefetch = walk(sankeyPanel).find(n => n.dataset.chipKey === "annual:2025-12-31")!;
+  assert.notEqual(activeAfterPrefetch, activeAfterRetryClick, "prefetch rebuilt the period strip");
+  assert.equal(uiDoc.activeElement, activeAfterPrefetch, "prefetch rebuild restores focus to the replacement active chip");
+  // Activating Q3 chip restores focus to the newly rendered Q3 replacement button
   const q3Chip = walk(sankeyPanel).find(n => n.dataset.chipKey === "quarterly:2026-09-30")!;
   q3Chip.focus();
   q3Chip.onclick?.();
-  assert.equal(uiDoc.activeElement?.dataset.chipKey, "quarterly:2026-09-30", "activating period chip preserves keyboard focus");
+  const q3ChipAfter = walk(sankeyPanel).find(n => n.dataset.chipKey === "quarterly:2026-09-30")!;
+  assert.notEqual(q3ChipAfter, q3Chip);
+  assert.equal(uiDoc.activeElement, q3ChipAfter, "activating period chip focuses replacement Q3 button");
 
   // Test showMarketCalendar: full subpage navigation, focus preservation on day/category switch, unlock vs mixed table, study/back/Escape return
   const asked: string[] = [];
@@ -1308,11 +1321,13 @@ assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "
   dayButtons[1].onclick?.();
   assert.equal(uiDoc.activeElement, dayButtons[1], "switching calendar day preserves keyboard focus on day button");
   assert.ok(walk(calPage).some(n => n.textContent === "10派0.24元(含税)"), "switching day auto-switches category to dividend");
-  // Activating category filter preserves keyboard focus on the corresponding category button
+  // Activating category filter restores focus to the newly rendered replacement category button
   const allCatBtn = walk(calPage).find(n => n.dataset.calCat === "all")!;
   allCatBtn.focus();
   allCatBtn.onclick?.();
-  assert.equal(uiDoc.activeElement?.dataset.calCat, "all", "switching category tab preserves keyboard focus");
+  const allCatBtnAfter = walk(calPage).find(n => n.dataset.calCat === "all")!;
+  assert.notEqual(allCatBtnAfter, allCatBtn);
+  assert.equal(uiDoc.activeElement, allCatBtnAfter, "switching category tab focuses replacement category button");
   // Clicking "研究" returns to main dashboard and emits a prompt referencing the symbol
   const studyBtn = walk(calPage).find(n => n.className === "cal-study-btn")!;
   studyBtn.onclick?.();
