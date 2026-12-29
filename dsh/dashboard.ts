@@ -8,7 +8,7 @@ import type { Context } from "@deepseek-ai/cordis";
 
 import { withJsonInput } from "../scripts/json-input.mjs";
 import { failureMessage } from "../scripts/cli-json.mjs";
-import { loadFundamentals } from "./fundamentals.js";
+import { cleanWarnings, loadFundamentals } from "./fundamentals.js";
 import {
   defaultCnSymbol, distinctResearchSymbols, hasComparableTrend,
   MAX_COMPARISON, MAX_PARALLEL_RESEARCH, researchSymbol, type Quote,
@@ -877,7 +877,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
     if (requestSignal) signals.push(requestSignal);
     // Research allows 45 s in the browser. Other views share a 15 s budget including queue time.
     const deadline = rest === "/api/research" ? AbortSignal.timeout(42_000)
-      : rest === "/api/comparison" || rest === "/api/fundamentals" ? AbortSignal.timeout(14_000) : undefined;
+      : rest === "/api/comparison" || rest === "/api/fundamentals" || rest === "/api/calendar" ? AbortSignal.timeout(14_000) : undefined;
     if (deadline) signals.push(deadline);
     const signal = signals.length === 1 ? abort.signal : AbortSignal.any(signals);
     const reply = (status: number, value: unknown) => ({ status, value });
@@ -958,7 +958,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
           interactive(limiter, signal, async () => {
             rejectKnownFund(symbol);
             return runPy(script, args, 14_000, signal);
-          }));
+          }), { freq: query.get("freq") });
         rejectKnownFund(symbol);
         // A calendar may still have useful partial results when one source times out.
         if (result.status !== 200 || requestSignal?.aborted || abort.signal.aborted) signal.throwIfAborted();
@@ -1007,6 +1007,22 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
         if (!result || typeof result !== "object" || !("series" in result)) throw new HttpError(502, "走势对比暂不可用");
         return reply(200, result);
       }
+      if (rest === "/api/calendar") {
+        if (method !== "GET") return reply(405, { error: "Method not allowed" });
+        const daysParam = (query.get("days") ?? "").trim();
+        const rawDays = daysParam ? Number(daysParam) : 7;
+        const days = Number.isFinite(rawDays) && rawDays > 0 ? Math.max(1, Math.min(14, Math.trunc(rawDays))) : 7;
+        const watchArg = cachedWatchlist().join(",");
+        const raw = await interactive(limiter, signal, () =>
+          runPy("trading_calendar.py", ["events", "--days", String(days), "--watchlist", watchArg], 14_000, signal));
+        signal.throwIfAborted();
+        const result = parseJson(raw);
+        if (!result || typeof result !== "object" || !Array.isArray((result as { days?: unknown }).days)) {
+          throw new HttpError(502, "财经日历暂不可用");
+        }
+        const cal = result as Record<string, unknown>;
+        return reply(200, { ...cal, warnings: cleanWarnings(cal.warnings) });
+      }
       if (rest === "/api/search") {
         if (method !== "GET") return reply(405, { error: "Method not allowed" });
         const q = (query.get("q") ?? "").trim();
@@ -1044,7 +1060,7 @@ export function createDashboardHandler(options: DashboardOptions): DashboardHand
       const rest = url.pathname.slice(DASHBOARD_BASE.length) || "/";
       if (rest.startsWith("/api/")) {
         assertApiAccess(req);
-        const client = rest === "/api/research" || rest === "/api/comparison" || rest === "/api/fundamentals" ? new AbortController() : undefined;
+        const client = rest === "/api/research" || rest === "/api/comparison" || rest === "/api/fundamentals" || rest === "/api/calendar" ? new AbortController() : undefined;
         if (client) res.once("close", () => { if (!res.writableEnded) client.abort(); });
         const { status, value } = await api(rest, req.method, url.searchParams, signal => readBodyText(req, signal), client?.signal);
         if (!client?.signal.aborted) sendJson(res, status, value);

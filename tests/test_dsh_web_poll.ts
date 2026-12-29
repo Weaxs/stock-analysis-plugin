@@ -702,4 +702,539 @@ for (const listener of byId("rows").listeners.get("click") ?? []) {
 await new Promise(resolve => setTimeout(resolve, 10));
 assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "510300"] }, "empty-state preset imports symbols");
 
-console.log("dsh web: watchlist polling, fund NAV, advisor rows, search, groups, alerts, analyze, undo, UX polish, compare and presets passed");
+// Sankey pure geometry & label wrapping invariants (no ribbon overflow, no sub-segment overlap, no duplicate opex)
+{
+  const { layoutSankey, wrapLabel } = await import("../dsh/web/sankey.js");
+
+  // 1. CJK & multi-word Latin wrapping keep line 1 intact (no mid-text dropped characters or line-1 ellipsis)
+  const cjkRaw = "高端新能源汽车动力电池系统集成业务";
+  const wrappedCjk = wrapLabel(cjkRaw, 100);
+  assert.equal(wrappedCjk.length, 2, "long CJK label wraps into 2 lines instead of overflowing");
+  assert.ok(!wrappedCjk[0].endsWith("…"), "CJK line 1 must not truncate or drop middle characters");
+  assert.ok(cjkRaw.startsWith(wrappedCjk[0] + wrappedCjk[1].replace(/…$/, "")), "wrapped CJK lines are a contiguous prefix");
+
+  const latinRaw = "Data Center Compute and Networking";
+  const wrappedLatin = wrapLabel(latinRaw, 114);
+  assert.equal(wrappedLatin.length, 2);
+  assert.ok(!wrappedLatin[0].endsWith("…"), "multi-word Latin line 1 must not truncate mid-word");
+  assert.ok(latinRaw.startsWith(`${wrappedLatin[0]} ${wrappedLatin[1].replace(/…$/, "")}`));
+
+  // Spaced label whose first token alone exceeds maxPx falls back to character split without dropping middle chars
+  const longFirstRaw = "新能源汽车动力电池系统 业务";
+  const wrappedLongFirst = wrapLabel(longFirstRaw, 100);
+  assert.equal(wrappedLongFirst.length, 2);
+  assert.ok(!wrappedLongFirst[0].endsWith("…"), "oversized first token falls back to contiguous wrap");
+  assert.ok(longFirstRaw.startsWith(wrappedLongFirst[0] + wrappedLongFirst[1].replace(/…$/, "")));
+
+  // 2. Chinese GAAP case: operating_income + opex > gross_profit must NEVER push ribbon below Gross Profit bar
+  const cnGaap = layoutSankey(
+    {
+      date: "2025-12-31",
+      label: "2025年报",
+      revenue: 200,
+      revenue_yoy: 10,
+      cost_of_revenue: 100,
+      cost_pct: 50,
+      gross_profit: 100,
+      gross_margin: 50,
+      gross_yoy: 12,
+      opex_items: [{ key: "sales", label: "销售费用", amount: 50, pct: 25, yoy: 5 }],
+      operating_expense: 50,
+      operating_income: 90, // 90 + 50 = 140 > gross 100 (e.g. investment income in Chinese GAAP)
+      operating_margin: 45,
+      operating_yoy: 15,
+      tax: 15,
+      tax_pct: 7.5,
+      interest: null,
+      interest_pct: null,
+      other_net: 0,
+      net_income: 75,
+      net_margin: 37.5,
+      net_income_yoy: 18,
+      is_financial_like: false,
+      segments: [],
+      segments_note: null,
+      segments_exact: false,
+      can_sankey: true,
+      non_sankey_reason: null,
+    },
+    "CNY",
+  );
+  const grossNode = cnGaap.nodes.find(n => n.id === "gross")!;
+  const opexRibbon = cnGaap.ribbons.find(r => r.from === "gross" && r.to === "opex-total")!;
+  assert.ok(opexRibbon.y0b <= grossNode.y + grossNode.h + 0.01, "opex ribbon must stay inside Gross Profit bar");
+
+  // 3. Single un-itemized generic "opex" must NOT create a redundant 1-to-1 child node
+  const bankLayout = layoutSankey(
+    {
+      date: "2025-12-31",
+      label: "2025年报",
+      revenue: 500,
+      revenue_yoy: 5,
+      cost_of_revenue: null,
+      cost_pct: null,
+      gross_profit: null,
+      gross_margin: null,
+      gross_yoy: null,
+      opex_items: [{ key: "opex", label: "营业费用", amount: 180, pct: 36, yoy: null }],
+      operating_expense: 180,
+      operating_income: 320,
+      operating_margin: 64,
+      operating_yoy: 4,
+      tax: 60,
+      tax_pct: 12,
+      interest: null,
+      interest_pct: null,
+      other_net: 0,
+      net_income: 260,
+      net_margin: 52,
+      net_income_yoy: 4,
+      is_financial_like: true,
+      segments: [],
+      segments_note: null,
+      segments_exact: false,
+      can_sankey: true,
+      non_sankey_reason: null,
+    },
+    "CNY",
+  );
+  assert.equal(bankLayout.nodes.filter(n => n.label === "营业费用").length, 1, "no duplicate 营业费用 -> 营业费用 nodes");
+
+  // 4. High non-operating gain (otherIn >= netInc) omits degenerate zero-width operating -> net ribbon
+  const highOther = layoutSankey(
+    {
+      date: "2025-12-31",
+      label: "2025年报",
+      revenue: 100,
+      revenue_yoy: 10,
+      cost_of_revenue: 50,
+      cost_pct: 50,
+      gross_profit: 50,
+      gross_margin: 50,
+      gross_yoy: 10,
+      opex_items: [{ key: "rd", label: "研发费用", amount: 40, pct: 40, yoy: 0 }],
+      operating_expense: 40,
+      operating_income: 10,
+      operating_margin: 10,
+      operating_yoy: 0,
+      tax: 20,
+      tax_pct: 20,
+      interest: null,
+      interest_pct: null,
+      other_net: 50,
+      net_income: 40,
+      net_margin: 40,
+      net_income_yoy: 20,
+      is_financial_like: false,
+      segments: [
+        {
+          name: "Cloud",
+          amount: 60,
+          pct: 60,
+          yoy: 20,
+          children: [
+            { name: "Compute", amount: 40, pct: 40, yoy: 25 },
+            { name: "Storage", amount: 20, pct: 20, yoy: 10 },
+          ],
+        },
+        {
+          name: "Devices",
+          amount: 40,
+          pct: 40,
+          yoy: 5,
+          children: [
+            { name: "Phones", amount: 25, pct: 25, yoy: 6 },
+            { name: "Tablets", amount: 15, pct: 15, yoy: 4 },
+          ],
+        },
+      ],
+      segments_note: null,
+      segments_exact: true,
+      can_sankey: true,
+      non_sankey_reason: null,
+    },
+    "USD",
+  );
+  assert.equal(highOther.ribbons.some(r => r.from === "operating" && r.to === "net"), false, "no zero-width ribbon when otherIn >= netInc");
+  const otherInNode = highOther.nodes.find(n => n.id === "other-in")!;
+  const opNode = highOther.nodes.find(n => n.id === "operating")!;
+  assert.ok(otherInNode.y + otherInNode.h < opNode.y, "large other-in bar stays strictly above Operating profit");
+  const subNodes = highOther.nodes.filter(n => n.id.includes("-sub-")).sort((a, b) => a.y - b.y);
+  assert.equal(subNodes.length, 4);
+  for (let i = 1; i < subNodes.length; i++) {
+    assert.ok(subNodes[i].y >= subNodes[i - 1].y + subNodes[i - 1].h + 10, "two-parent sub-segments must not overlap");
+  }
+
+  // 5. Small (<10%) segment WITH children must stay in xSeg column (never stagger left onto xSub)
+  const smallParentWithKids = layoutSankey(
+    {
+      date: "2025-12-31",
+      label: "2025年报",
+      revenue: 1000,
+      revenue_yoy: 10,
+      cost_of_revenue: 400,
+      cost_pct: 40,
+      gross_profit: 600,
+      gross_margin: 60,
+      gross_yoy: 10,
+      opex_items: [{ key: "rd", label: "研发费用", amount: 100, pct: 10, yoy: 5 }],
+      operating_expense: 100,
+      operating_income: 500,
+      operating_margin: 50,
+      operating_yoy: 10,
+      tax: 100,
+      tax_pct: 10,
+      interest: null,
+      interest_pct: null,
+      other_net: 0,
+      net_income: 400,
+      net_margin: 40,
+      net_income_yoy: 10,
+      is_financial_like: false,
+      segments: [
+        { name: "Core", amount: 850, pct: 85, yoy: 10 },
+        { name: "Other", amount: 80, pct: 8, yoy: 5 },
+        {
+          name: "Cloud",
+          amount: 70,
+          pct: 7,
+          yoy: 30,
+          children: [
+            { name: "IaaS", amount: 45, pct: 4.5, yoy: 35 },
+            { name: "SaaS", amount: 25, pct: 2.5, yoy: 20 },
+          ],
+        },
+      ],
+      segments_note: null,
+      segments_exact: true,
+      can_sankey: true,
+      non_sankey_reason: null,
+    },
+    "USD",
+  );
+  const cloudParent = smallParentWithKids.nodes.find(n => n.label === "Cloud")!;
+  const otherSeg = smallParentWithKids.nodes.find(n => n.label === "Other")!;
+  const iaasKid = smallParentWithKids.nodes.find(n => n.label === "IaaS")!;
+  assert.ok(cloudParent.x - (iaasKid.x + iaasKid.w) >= 120, "small parent with sub-segments keeps full label clearance from xSub");
+  assert.ok(iaasKid.y > otherSeg.y + otherSeg.h, "sub-segments below an earlier staggered segment do not overlap it");
+
+  // 6. Compressing >5 OpEx items when `other_opex` is already in top 4 produces only one "其他营业费用" bar,
+  //    and zero-OpEx statements still place Cost of revenue below all finalOutflows (tax/interest/other-out).
+  const manyOpex = layoutSankey(
+    {
+      date: "2025-12-31", label: "2025年报", revenue: 1000, revenue_yoy: 10, cost_of_revenue: 300, cost_pct: 30,
+      gross_profit: 700, gross_margin: 70, gross_yoy: 10,
+      opex_items: [
+        { key: "sales", label: "销售费用", amount: 120, pct: 12, yoy: 5 },
+        { key: "other_opex", label: "其他营业费用", amount: 100, pct: 10, yoy: null },
+        { key: "admin", label: "管理费用", amount: 80, pct: 8, yoy: 2 },
+        { key: "rd", label: "研发费用", amount: 60, pct: 6, yoy: 10 },
+        { key: "operate_tax", label: "税金及附加", amount: 40, pct: 4, yoy: 3 },
+        { key: "finance", label: "财务费用", amount: 20, pct: 2, yoy: 1 },
+      ],
+      operating_expense: 420, operating_income: 280, operating_margin: 28, operating_yoy: 5,
+      tax: 50, tax_pct: 5, interest: null, interest_pct: null, other_net: 0, net_income: 230, net_margin: 23, net_income_yoy: 5,
+      is_financial_like: false, segments: [], segments_note: null, segments_exact: false, can_sankey: true, non_sankey_reason: null,
+    },
+    "CNY",
+  );
+  assert.equal(manyOpex.nodes.filter(n => n.label === "其他营业费用").length, 1, "no duplicate 其他营业费用 bars");
+
+  const zeroOpexMultiOut = layoutSankey(
+    {
+      date: "2025-12-31", label: "2025年报", revenue: 1000, revenue_yoy: 5, cost_of_revenue: 700, cost_pct: 70,
+      gross_profit: 300, gross_margin: 30, gross_yoy: 5, opex_items: [], operating_expense: null,
+      operating_income: 300, operating_margin: 30, operating_yoy: 5,
+      tax: 80, tax_pct: 8, interest: 60, interest_pct: 6, other_net: -50, net_income: 110, net_margin: 11, net_income_yoy: 5,
+      is_financial_like: false, segments: [], segments_note: null, segments_exact: false, can_sankey: true, non_sankey_reason: null,
+    },
+    "USD",
+  );
+  const costNode = zeroOpexMultiOut.nodes.find(n => n.id === "cost")!;
+  const lowestOutflow = Math.max(...zeroOpexMultiOut.nodes.filter(n => ["tax", "interest", "other-out"].includes(n.id)).map(n => n.y + n.h));
+  assert.ok(costNode.y > lowestOutflow, "cost node stays below right-side outflows even when opex_items is empty");
+
+  // 7. Low-margin company (e.g. 7.5% GM, 4% OpM, 3.5% OpEx) keeps Operating profit and Operating costs labels clear,
+  //    and medium 12%-15% wrapped segments maintain >= 66px vertical stride so 4-line labels never overlap.
+  const lowMarginAndMediumSegs = layoutSankey(
+    {
+      date: "2025-12-31", label: "2025年报", revenue: 1000, revenue_yoy: 12,
+      cost_of_revenue: 925, cost_pct: 92.5, gross_profit: 75, gross_margin: 7.5, gross_yoy: 10,
+      opex_items: [
+        { key: "rd", label: "研发费用", amount: 20, pct: 2.0, yoy: 8 },
+        { key: "admin", label: "管理费用", amount: 15, pct: 1.5, yoy: 4 },
+      ],
+      operating_expense: 35, operating_income: 40, operating_margin: 4.0, operating_yoy: 15,
+      tax: 8, tax_pct: 0.8, interest: null, interest_pct: null, other_net: 0,
+      net_income: 32, net_margin: 3.2, net_income_yoy: 14, is_financial_like: false,
+      segments: [
+        { name: "云计算与人工智能数据中心服务器整机业务", amount: 400, pct: 40, yoy: 20 },
+        { name: "通信及移动网络设备高端精密制造业务板块", amount: 150, pct: 15, yoy: 5 },
+        { name: "精密机构件与智能终端核心组件研发生产", amount: 150, pct: 15, yoy: 4 },
+        { name: "工业互联网与智能制造自动化系统解决方", amount: 150, pct: 15, yoy: 6 },
+        { name: "其他高端制造与全球数字化供应链服务项", amount: 150, pct: 15, yoy: 3 },
+      ],
+      segments_note: "按产品分类（2025-12-31）", segments_exact: true, can_sankey: true, non_sankey_reason: null,
+    },
+    "CNY",
+  );
+  const lowOp = lowMarginAndMediumSegs.nodes.find(n => n.id === "operating")!;
+  const lowOpex = lowMarginAndMediumSegs.nodes.find(n => n.id === "opex-total")!;
+  const lowOpLabelBottom = lowOp.y + lowOp.h / 2 + 22.5 + 4; // 3-line half height + 4px backdrop padding
+  const lowOpexLabelTop = lowOpex.y + lowOpex.h / 2 - 22.5 + (lowOpex.labelYOffset ?? 0);
+  assert.ok(lowOpexLabelTop >= lowOpLabelBottom + 4, "low-margin Operating profit and Operating costs labels do not overlap");
+
+  const medSegs = lowMarginAndMediumSegs.nodes.filter(n => n.id.startsWith("seg-")).sort((a, b) => a.y - b.y);
+  for (let i = 1; i < medSegs.length; i++) {
+    const prevCenter = medSegs[i - 1].y + medSegs[i - 1].h / 2;
+    const curCenter = medSegs[i].y + medSegs[i].h / 2;
+    assert.ok(curCenter - prevCenter >= 70, "medium 2-line wrapped segments preserve >= 70px center-to-center clearance");
+  }
+
+  // 8. 2D bounding-box check on stress layouts: low-margin net->tax, 23.5% SG&A + 2% R&D, wrapped 24%+2% sub-segments,
+  //    and low-margin Operating profit + positive other-in must have zero vertical label overlap within the same column.
+  const boxOf = (n: (typeof lowMarginAndMediumSegs.nodes)[number]) => {
+    const lines = wrapLabel(n.label, n.maxLabelPx).length + 1 + (n.sub ? 1 : 0);
+    const half = (lines * 15) / 2 + (n.backdrop ? 4 : 0);
+    const cy = n.y + n.h / 2 + (n.labelYOffset ?? 0);
+    return { top: cy - half, bottom: cy + half };
+  };
+  const assertNoColumnLabelOverlap = (layout: typeof lowMarginAndMediumSegs, ids: string[], msg: string) => {
+    const list = ids.map(id => layout.nodes.find(n => n.id === id)!).sort((a, b) => boxOf(a).top - boxOf(b).top);
+    for (let i = 1; i < list.length; i++) {
+      assert.ok(boxOf(list[i]).top >= boxOf(list[i - 1]).bottom + 4, `${msg} (${list[i - 1].id} vs ${list[i].id})`);
+    }
+  };
+  const stressRightAndKids = layoutSankey(
+    {
+      date: "2025-12-31", label: "2025年报", revenue: 1000, revenue_yoy: 8,
+      cost_of_revenue: 700, cost_pct: 70, gross_profit: 300, gross_margin: 30, gross_yoy: 6,
+      opex_items: [
+        { key: "sga", label: "销售及管理", amount: 235, pct: 23.5, yoy: 5 },
+        { key: "rd", label: "研发费用", amount: 20, pct: 2.0, yoy: 10 },
+      ],
+      operating_expense: 255, operating_income: 34, operating_margin: 3.4, operating_yoy: 4,
+      tax: 8, tax_pct: 0.8, interest: null, interest_pct: null, other_net: 9, other_net_yoy: 20,
+      net_income: 35, net_margin: 3.5, net_income_yoy: 10, is_financial_like: false,
+      segments: [
+        { name: "Retail", amount: 740, pct: 74, yoy: 5 },
+        {
+          name: "Cloud Platform", amount: 260, pct: 26, yoy: 20,
+          children: [
+            { name: "Cloud Infrastructure Services", amount: 240, pct: 24, yoy: 22 },
+            { name: "Managed Security Operations", amount: 20, pct: 2, yoy: 15 },
+          ],
+        },
+      ],
+      segments_note: null, segments_exact: true, can_sankey: true, non_sankey_reason: null,
+    },
+    "USD",
+  );
+  assertNoColumnLabelOverlap(stressRightAndKids, ["net", "tax", "opex-sga", "opex-rd"], "right column labels never overlap");
+  assertNoColumnLabelOverlap(stressRightAndKids, ["seg-1-sub-0", "seg-1-sub-1"], "wrapped 2-level sub-segment labels never overlap");
+  const stressOther = stressRightAndKids.nodes.find(n => n.id === "other-in")!;
+  const stressOp = stressRightAndKids.nodes.find(n => n.id === "operating")!;
+  assert.ok(boxOf(stressOther).bottom <= boxOf(stressOp).top - 4, "other-in label stays cleanly above Operating profit backdrop");
+}
+
+// Interactive UI flows for renderSankeyPanel (loss fallback with exact segments + sibling prefetch fail/retry)
+// and showMarketCalendar (day selection, category auto-fallback, unlock vs mixed table, study prompt closes modal)
+{
+  type MockEl = Omit<ReturnType<typeof element>, "setAttribute"> & {
+    tagName?: string;
+    type?: string;
+    attrs: Record<string, string>;
+    onclick?: (() => void) | null;
+    onclose?: (() => void) | null;
+    childElementCount: number;
+    setAttribute(k: string, v: string): void;
+  };
+  function makeDomEl(tag = "div"): MockEl {
+    const attrs: Record<string, string> = {};
+    const node: MockEl = {
+      ...element(),
+      tagName: tag.toUpperCase(),
+      attrs,
+      onclick: null,
+      onclose: null,
+      get childElementCount() { return this.children.length; },
+      setAttribute(k: string, v: string) { attrs[k] = String(v); },
+      close() {
+        this.hidden = true;
+        this.onclose?.();
+      },
+    };
+    return node;
+  }
+  const uiDoc = {
+    body: makeDomEl("body"),
+    createElement: (tag: string) => makeDomEl(tag),
+    createElementNS: (_ns: string, tag: string) => makeDomEl(tag),
+  };
+  const walk = (root: MockEl): MockEl[] => {
+    const out: MockEl[] = [root];
+    for (const ch of root.children as MockEl[]) out.push(...walk(ch));
+    return out;
+  };
+
+  let failQuarterly = true;
+  const mockCalendarPayload = {
+    start_date: "2026-12-28",
+    end_date: "2027-01-03",
+    total_events: 2,
+    days: [
+      { date: "2026-12-28", day: 28, weekday: "一", is_today: true, count: 1 },
+      { date: "2026-12-29", day: 29, weekday: "二", is_today: false, count: 1 },
+    ],
+    events: [
+      {
+        date: "2026-12-28",
+        category: "unlock",
+        symbol: "301526",
+        name: "国际复材",
+        title: "首发原股东限售股份",
+        detail: "首发原股东限售股份 · 236,648.51万股 · 约368.94亿",
+        shares_wan: 236648.51,
+        market_cap_cny: 36_893_503_098.75,
+        total_ratio_pct: 62.76,
+        status: "解禁",
+        source: "东方财富",
+        in_watchlist: true,
+      },
+      {
+        date: "2026-12-29",
+        category: "dividend",
+        symbol: "600278",
+        name: "东方创业",
+        title: "除权除息",
+        detail: "10派0.24元(含税)",
+        status: "除权除息",
+        source: "东方财富",
+        in_watchlist: false,
+      },
+    ],
+    warnings: [],
+  };
+
+  const sankeyBundle = await build({
+    entryPoints: ["dsh/web/sankey.ts"],
+    bundle: true,
+    format: "iife",
+    globalName: "SankeyUI",
+    write: false,
+  });
+  const calBundle = await build({
+    entryPoints: ["dsh/web/calendar.ts"],
+    bundle: true,
+    format: "iife",
+    globalName: "CalUI",
+    write: false,
+  });
+
+  const uiCtx = vm.createContext({
+    document: uiDoc,
+    AbortController,
+    AbortSignal,
+    URLSearchParams,
+    encodeURIComponent,
+    setTimeout,
+    clearTimeout,
+    fetch: async (url: string) => {
+      if (url.includes("freq=quarterly")) {
+        if (failQuarterly) return { ok: false, status: 504, json: async () => ({ error: "timeout" }) };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            symbol: "LOSS",
+            freq: "quarterly",
+            currency: "USD",
+            source: "yfinance",
+            warnings: [],
+            periods: [{
+              date: "2026-09-30", label: "2026 Q3", revenue: 100, revenue_yoy: 5, cost_of_revenue: 60, cost_pct: 60,
+              gross_profit: 40, gross_margin: 40, gross_yoy: 5, opex_items: [], operating_expense: 50,
+              operating_income: -10, operating_margin: -10, operating_yoy: null, tax: 0, tax_pct: null,
+              interest: null, interest_pct: null, other_net: 0, net_income: -10, net_margin: -10, net_income_yoy: null,
+              is_financial_like: false, segments: [], segments_note: null, segments_exact: false,
+              can_sankey: false, non_sankey_reason: "当期净利润为亏损",
+            }],
+          }),
+        };
+      }
+      if (url.includes("/api/calendar")) {
+        return { ok: true, status: 200, json: async () => mockCalendarPayload };
+      }
+      return { ok: false, status: 404, json: async () => ({ error: "not found" }) };
+    },
+  });
+  vm.runInContext(sankeyBundle.outputFiles[0].text, uiCtx);
+  vm.runInContext(calBundle.outputFiles[0].text, uiCtx);
+
+  // Test renderSankeyPanel: loss period with segments_exact=true still shows "主营构成参考", and retry chip recovers quarterly
+  const sankeyPanel = makeDomEl("div");
+  const lossInitial = {
+    symbol: "LOSS",
+    freq: "annual",
+    currency: "USD",
+    source: "yfinance",
+    warnings: [],
+    periods: [{
+      date: "2025-12-31", label: "2025 年报", revenue: 1000, revenue_yoy: 10, cost_of_revenue: 700, cost_pct: 70,
+      gross_profit: 300, gross_margin: 30, gross_yoy: 5, opex_items: [{ key: "rd", label: "研发费用", amount: 500, pct: 50, yoy: 20 }],
+      operating_expense: 500, operating_income: -200, operating_margin: -20, operating_yoy: null,
+      tax: 0, tax_pct: null, interest: null, interest_pct: null, other_net: 0, net_income: -210, net_margin: -21, net_income_yoy: null,
+      is_financial_like: false,
+      segments: [{ name: "Cloud", amount: 600, pct: null, yoy: 20 }, { name: "Hardware", amount: 300, pct: null, yoy: -5 }],
+      segments_note: "业务分部（StockAnalysis / 财报披露）",
+      segments_exact: true,
+      can_sankey: false,
+      non_sankey_reason: "当期净利润为亏损，已切换为收支对照条形图",
+    }],
+  };
+  (uiCtx as unknown as { SankeyUI: { renderSankeyPanel: (...a: unknown[]) => void } }).SankeyUI.renderSankeyPanel(
+    sankeyPanel, "LOSS", lossInitial, new AbortController().signal, () => {},
+  );
+  await new Promise(resolve => setTimeout(resolve, 15));
+  const sankeyTexts = walk(sankeyPanel).map(n => n.textContent);
+  assert.ok(sankeyTexts.includes("主营构成参考"), "loss fallback preserves exact segments section");
+  assert.ok(sankeyTexts.includes("Cloud") && sankeyTexts.includes("Hardware"));
+  // Even when pct is null, reference segment bars scale proportionally by amount (600 -> 100%, 300 -> 50%)
+  const segSection = walk(sankeyPanel).find(n => n.className === "sankey-segments")!;
+  const segFillWidths = walk(segSection)
+    .filter(n => n.className === "sankey-bar-fill")
+    .map(n => (n.style as unknown as { width?: string }).width);
+  assert.deepEqual(segFillWidths, ["100%", "50%"], "reference segment bars scale by amount when pct is null");
+  const footNote = walk(sankeyPanel).find(n => n.className === "sankey-foot-bar")!;
+  assert.doesNotMatch(JSON.stringify(walk(footNote).map(n => n.textContent)), /StockAnalysis/, "footer omits orphaned segment note on fallback");
+  const retryBtn = walk(sankeyPanel).find(n => n.textContent === "重试加载");
+  assert.ok(retryBtn, "failed quarterly prefetch renders retry button");
+  failQuarterly = false;
+  retryBtn!.onclick?.();
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.ok(walk(sankeyPanel).some(n => n.textContent === "Q3"), "clicking retry loads quarterly chips");
+
+  // Test showMarketCalendar: day selection, auto category switch, unlock vs mixed table, study closes modal
+  const asked: string[] = [];
+  (uiCtx as unknown as { CalUI: { showMarketCalendar: (cb: (p: string) => void) => void } }).CalUI.showMarketCalendar(
+    prompt => asked.push(prompt),
+  );
+  await new Promise(resolve => setTimeout(resolve, 15));
+  const calDialog = uiDoc.body.children.at(-1) as MockEl;
+  assert.equal(calDialog.hidden, false);
+  // Day 1 defaults to unlock table with share-ratio column
+  assert.ok(walk(calDialog).some(n => n.textContent === "占总股本"), "unlock view shows unlock-specific columns");
+  // Switch to Day 2 (only dividend event) -> auto-falls back from unlock to dividend and switches to mixed table
+  const dayButtons = walk(calDialog).filter(n => n.className.includes("cal-day"));
+  assert.equal(dayButtons.length, 2);
+  dayButtons[1].onclick?.();
+  assert.ok(walk(calDialog).some(n => n.textContent === "10派0.24元(含税)"), "switching day auto-switches category to dividend");
+  // Clicking "研究" closes the modal and emits a prompt referencing the symbol
+  const studyBtn = walk(calDialog).find(n => n.className === "cal-study-btn")!;
+  studyBtn.onclick?.();
+  assert.equal(calDialog.hidden, true, "clicking study closes calendar modal");
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /600278/);
+}
+
+console.log("dsh web: watchlist polling, fund NAV, advisor rows, search, groups, alerts, analyze, undo, UX polish, compare, presets, sankey, and calendar passed");

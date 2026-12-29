@@ -980,6 +980,7 @@ export function appendResearch(symbol: string, tabs: HTMLElement, body: HTMLElem
     tab.onclick = async () => {
       for (const b of tabs.children) b.setAttribute("aria-pressed", String(b === tab));
       for (const child of body.children) (child as HTMLElement).hidden = child !== panel;
+      tabs.closest("dialog")?.classList.remove("sankey-wide");
       body.scrollTop = 0;
       if (panel.childElementCount && !selected) return;
       panel.replaceChildren();

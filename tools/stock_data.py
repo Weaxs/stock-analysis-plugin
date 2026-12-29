@@ -57,6 +57,7 @@ from _subproc import (  # noqa: E402
     error_message,
     http_get,
     http_post,
+    json_safe,
     run_tool,
     scrub_secrets,
     socket_timeout,
@@ -3527,7 +3528,7 @@ from _stock_short_term import (  # noqa: E402, F401
 
 
 def output(data):
-    print(json.dumps(data, ensure_ascii=False, default=str))
+    print(json.dumps(json_safe(data), ensure_ascii=False, allow_nan=False, default=str))
 
 
 def _build_parser(*, exit_on_error: bool = True) -> argparse.ArgumentParser:
@@ -3628,7 +3629,21 @@ def _build_parser(*, exit_on_error: bool = True) -> argparse.ArgumentParser:
 
     p_nb = add_sub("northbound_flow")
     p_nb.add_argument("--days", type=int, default=10)
+
+    p_if = add_sub("income_flow")
+    p_if.add_argument("symbol")
+    p_if.add_argument("--freq", choices=["quarterly", "annual"], default="quarterly")
+    p_if.add_argument("--periods", type=int, default=6)
     return parser
+
+
+def cmd_income_flow(args):
+    from _income_flow import get_income_flow
+
+    try:
+        return get_income_flow(args.symbol, freq=args.freq, periods=args.periods)
+    except Exception as exc:
+        return {"error": error_message(exc)}
 
 
 def main():
@@ -3663,6 +3678,7 @@ def main():
         "hot_stocks": cmd_hot_stocks,
         "margin_trading": cmd_margin_trading,
         "northbound_flow": cmd_northbound_flow,
+        "income_flow": cmd_income_flow,
     }
     # Provider libraries (baostock etc.) print prose to stdout on failure,
     # which would corrupt the JSON-only contract — divert that noise to stderr.

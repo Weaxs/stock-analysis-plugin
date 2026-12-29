@@ -64,6 +64,67 @@ export interface CalendarEvent {
   source: string;
 }
 
+export interface IncomeFlowOpex {
+  key: string;
+  label: string;
+  amount: number;
+  pct: number | null;
+  yoy: number | null;
+}
+
+export interface IncomeFlowSegment {
+  name: string;
+  amount: number;
+  pct: number | null;
+  yoy?: number | null;
+  children?: IncomeFlowSegment[];
+}
+
+export interface IncomeFlowPeriod {
+  date: string;
+  label: string;
+  revenue: number | null;
+  revenue_yoy: number | null;
+  cost_of_revenue: number | null;
+  cost_pct: number | null;
+  cost_yoy?: number | null;
+  gross_profit: number | null;
+  gross_margin: number | null;
+  gross_yoy: number | null;
+  opex_items: IncomeFlowOpex[];
+  operating_expense: number | null;
+  operating_expense_yoy?: number | null;
+  operating_income: number | null;
+  operating_margin: number | null;
+  operating_yoy: number | null;
+  tax: number | null;
+  tax_pct: number | null;
+  tax_yoy?: number | null;
+  interest: number | null;
+  interest_pct: number | null;
+  interest_yoy?: number | null;
+  other_net: number | null;
+  other_net_yoy?: number | null;
+  net_income: number | null;
+  net_margin: number | null;
+  net_income_yoy: number | null;
+  is_financial_like: boolean;
+  segments: IncomeFlowSegment[];
+  segments_note: string | null;
+  segments_exact?: boolean;
+  can_sankey: boolean;
+  non_sankey_reason: string | null;
+}
+
+export interface IncomeFlowData {
+  symbol: string;
+  freq: "quarterly" | "annual";
+  currency: string | null;
+  source: string;
+  warnings: string[];
+  periods: IncomeFlowPeriod[];
+}
+
 // A-share appointment lists require a specific reporting period. Include both
 // the last quarter and the current one, whose appointments can already be public.
 function reportDates() {
@@ -74,7 +135,21 @@ function reportDates() {
   return windows.map(q => new Date(Date.UTC(shanghai.getUTCFullYear(), q * 3, 0)).toISOString().slice(0, 10));
 }
 
-export async function loadFundamentals(code: string, view: string | null, run: RunPy) {
+export function cleanWarnings(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((w): w is string => typeof w === "string")
+    .map(w => w.replace(/[\r\n]+/g, " ").trim())
+    .filter(w => w.length > 0 && w.length <= 120 && !/(?:https?:\/\/|Traceback|[A-Za-z]:\\|\/Users\/|\/home\/)/i.test(w))
+    .slice(0, 6);
+}
+
+export async function loadFundamentals(
+  code: string,
+  view: string | null,
+  run: RunPy,
+  options?: { freq?: string | null },
+) {
   const symbol = fundamentalSymbol(code);
   if (!symbol) {
     return { status: 400, value: { error: "该标的不支持个股财务分析" } };
@@ -142,6 +217,26 @@ export async function loadFundamentals(code: string, view: string | null, run: R
     return { status: 200, value: { warnings, bars, notices, source: data.source, priceSource: bars.length ? raw[0].source : undefined, adjusted: bars.length ? raw[0].adjusted : undefined } };
   }
 
+  if (view === "sankey") {
+    const freq = options?.freq === "annual" ? "annual" : "quarterly";
+    try {
+      const raw = JSON.parse(await run("stock_data.py", ["income_flow", symbol, "--freq", freq, "--periods", "6"]));
+      if (raw && typeof raw === "object" && !Array.isArray(raw) && !raw.error && Array.isArray(raw.periods) && raw.periods.length) {
+        return {
+          status: 200,
+          value: {
+            symbol: raw.symbol || symbol,
+            freq: raw.freq === "annual" ? "annual" : "quarterly",
+            currency: raw.currency ?? null,
+            source: raw.source || (/^\d{6}$/.test(symbol) ? "东方财富" : "yfinance"),
+            warnings: cleanWarnings(raw.warnings),
+            periods: raw.periods as IncomeFlowPeriod[],
+          },
+        };
+      }
+    } catch { /* Never forward Python errors, provider details or local paths. */ }
+    return { status: 502, value: { error: "收支桑基图数据暂不可用" } };
+  }
   if (view === "financials") {
     const data = await read("get_financials", { periods: 5, annual: true }, "年报");
     const periods: AnnualRow[] = [];

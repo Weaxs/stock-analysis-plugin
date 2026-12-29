@@ -271,6 +271,26 @@ def http_post(url: str, **kwargs):
     return http_request("post", url, **kwargs)
 
 
+def finite_float(value) -> float | None:
+    """Convert value to a finite float, returning None for bool/null/non-numeric/NaN/Inf."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+def first_finite(*values) -> float | None:
+    """Return the first finite numeric value (preserving 0.0 unlike `a or b`)."""
+    for value in values:
+        num = finite_float(value)
+        if num is not None:
+            return num
+    return None
+
+
 def json_safe(obj):
     """Replace non-finite floats (inf/-inf/nan, e.g. an all-flat P&L profit_loss_ratio)
     with None so json.dumps never emits the non-standard Infinity/NaN tokens that
