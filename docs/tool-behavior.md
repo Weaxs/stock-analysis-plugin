@@ -23,6 +23,12 @@ Pi 的 `get_watchlist` 与 Roam 共用 `~/.pi/stock-analysis/watchlist.json`。�
 
 `evaluate_signals` 遇到高低价倒置、开盘价或收盘价超出高低区间时返回 `skipped_no_data`，信号保持未结算。新结算的信号到期价等于入场价时记为 `timeout_flat`，在 `get_signal_summary.summary.timeout_flat` 中单列。胜率仍为获胜数除以全部已结算数，持平只计入分母。旧记录保留原分类。
 
+## A 股个股查询
+
+`get_dragon_tiger` 省略 `symbol` 时按 `top` 返回全榜中的前几项。传入空白或显式指数（如 `sh000001`）会报错，`000001` 和 `sz000001` 都按平安银行过滤。
+
+`get_fundamental_context` 在全部请求项都缺失时返回 `error`，部分缺失时保留可用数据并在 `warnings` 中列明缺失项。估值、盈利能力和增速至少需要一个有限数值，零值有效。分红需要分红方案或股权登记日。
+
 ## 一致预期
 
 `get_financials` 默认不查询预测。CLI 示例：

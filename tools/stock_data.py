@@ -125,6 +125,7 @@ from _stock_quotes import (  # noqa: E402, F401
 )
 from _subproc import (  # noqa: E402
     error_message,
+    finite_float,
     http_get,
     json_safe,
     run_tool,
@@ -1555,7 +1556,16 @@ def cmd_fundamental_context(args):
         if collected.get("dividends") is not None:
             result["dividends"] = collected["dividends"]
 
-        missing = sorted(section for section in sections if not result.get(section))
+        def has_data(section):
+            if section == "dividends":
+                return any(row.get("plan") or row.get("record_date") for row in result.get("dividends", []))
+            return any(
+                finite_float(value) is not None
+                for key, value in result.get(section, {}).items()
+                if key not in {"pe_basis", "report_date"}
+            )
+
+        missing = sorted(section for section in sections if not has_data(section))
         if len(missing) == len(sections):
             result["error"] = "No requested fundamental data available"
         elif missing:

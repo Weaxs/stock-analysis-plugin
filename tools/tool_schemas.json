@@ -802,7 +802,7 @@
   },
   {
     "name": "get_kline",
-    "description": "获取股票K线数据（OHLCV）。支持A股（如600519）、港股（如00700.HK）、美股（如AAPL）、日股（如7203.T）、韩股（如005930.KS）、台股（如2330.TW）及A股ETF。A股股票/ETF返回前复权价格，每条记录 adjusted=qfq；sh000xxx/sz399xxx 指数返回原始点位，adjusted=none。需要历史价格自行计算或画图时用；只问指标用 get_technical_analysis，只问现价用 get_quote。每条记录附 source、UTC fetched_at、data_as_of 和 adjusted；已收录的境外价格指数从 Yahoo 或腾讯读取原始点位，adjusted=none。非A股股票复权口径可能为total_return/qfq/unknown，未知不能假定已复权。部分来源附 adjustment_factor（复权价格/原始价格）；缺失不能猜测换算系数。",
+    "description": "获取股票K线数据（OHLCV）。支持A股（如600519）、港股（如00700.HK）、美股（如AAPL）、日股（如7203.T）、韩股（如005930.KS）、台股（如2330.TW）及A股ETF。A股股票/ETF返回前复权价格，每条记录 adjusted=qfq；sh000xxx/sz399xxx 指数返回原始点位，adjusted=none。需要历史价格自行计算或画图时用；只问指标用 get_technical_analysis，只问现价用 get_quote。每条记录附 source、UTC fetched_at、data_as_of 和 adjusted；Yahoo 返回的目录内价格指数和腾讯返回的恒生科技指数使用原始点位，adjusted=none，其他来源请核对实际 adjusted。非A股股票复权口径可能为total_return/qfq/unknown，未知不能假定已复权。部分来源附 adjustment_factor（复权价格/原始价格）；缺失不能猜测换算系数。",
     "parameters": {
       "type": "object",
       "properties": {
@@ -1181,7 +1181,7 @@
         },
         "symbol": {
           "type": "string",
-          "description": "A股股票代码（可选，按个股过滤），如 600519"
+          "description": "A股股票代码（如 600519）。省略时按 top 返回榜单，空白和显式指数会报错"
         },
         "top": {
           "type": "number",
@@ -1242,7 +1242,7 @@
   },
   {
     "name": "get_fundamental_context",
-    "description": "获取A股基本面上下文（估值 PE/PB/市值 + 营收/净利增速 + ROE/毛利率/净利率 + 分红历史）。用于评估公司质地与长期持有价值",
+    "description": "获取A股基本面上下文（估值 PE/PB/市值 + 营收/净利增速 + ROE/毛利率/净利率 + 分红历史）。用于评估公司质地与长期持有价值。部分缺失见 warnings，全部缺失返回 error。",
     "parameters": {
       "type": "object",
       "properties": {

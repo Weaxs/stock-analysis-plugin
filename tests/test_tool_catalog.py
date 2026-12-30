@@ -64,6 +64,13 @@ def _parse(parser, tokens, args):
     return parser.parse_args(list(map(str, argv)))
 
 
+def test_dragon_tiger_does_not_turn_an_empty_filter_into_an_unfiltered_query():
+    spec = _TOOL_DISPATCH["get_dragon_tiger"]
+    parser = _cli_parser(spec["script"])
+    assert _parse(parser, spec["args"], {}).symbol is None
+    assert _parse(parser, spec["args"], {"symbol": ""}).symbol == ""
+
+
 def test_capabilities_dispatch_prefers_a_symbol_over_an_explicit_market():
     spec = _TOOL_DISPATCH["get_market_capabilities"]
     parser = _cli_parser(spec["script"])

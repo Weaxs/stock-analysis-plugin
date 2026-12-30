@@ -392,7 +392,10 @@ class TestKlineFinnhub:
             _kline_finnhub("AAPL", "daily", 10)
 
     @patch.dict("os.environ", {"FINNHUB_API_KEY": "test_key"})
-    def test_hk_suffix_removed(self, mock_finnhub):
+    @pytest.mark.parametrize(
+        ("symbol", "expected"), [("0700.HK", "0700"), ("000700.hk", "0700"), ("10700.HK", "10700")]
+    )
+    def test_hk_suffix_removed(self, mock_finnhub, symbol, expected):
         mock_client = MagicMock()
         mock_finnhub.Client.return_value = mock_client
         mock_client.stock_candles.return_value = {
@@ -404,9 +407,9 @@ class TestKlineFinnhub:
             "v": [1000],
             "t": [1716000000],
         }
-        _kline_finnhub("0700.HK", "daily", 5)
+        _kline_finnhub(symbol, "daily", 5)
         call_args = mock_client.stock_candles.call_args
-        assert call_args[0][0] == "0700"
+        assert call_args[0][0] == expected
 
 
 class TestFundamentalContext:
@@ -434,6 +437,28 @@ class TestFundamentalContext:
                 stock_data.main()
             assert exc.value.code == 1
             assert "error" in json.loads(capsys.readouterr().out)
+
+    @pytest.mark.parametrize("pe", [None, 0])
+    def test_cli_requires_data_beyond_metadata_and_empty_rows(self, pe, monkeypatch, capsys):
+        import pandas as pd
+
+        from tools import stock_data
+
+        monkeypatch.setattr(stock_data, "quote_a", lambda symbol: {"price": 10, "pe": pe, "pe_basis": "dynamic"})
+        financials = pd.DataFrame({"日期": ["2026-06-30", "2026-03-31"], "净利润增长率(%)": [float("nan"), 5]})
+        monkeypatch.setattr(stock_data, "_financials_a_frame", lambda symbol: financials)
+        monkeypatch.setattr("akshare.stock_history_dividend_detail", lambda **kw: pd.DataFrame({"报告期": [2025]}))
+        monkeypatch.setattr(sys, "argv", ["stock_data.py", "fundamental_context", "600519"])
+        if pe is None:
+            with pytest.raises(SystemExit) as exc:
+                stock_data.main()
+            assert exc.value.code == 1
+            assert "error" in json.loads(capsys.readouterr().out)
+        else:
+            stock_data.main()
+            result = json.loads(capsys.readouterr().out)
+            assert result["valuation"]["pe"] == 0
+            assert all(section in result["warnings"][0] for section in ("dividends", "growth", "profitability"))
 
     def test_metadata_is_not_a_fundamental_section(self):
         from tools import stock_data
@@ -519,7 +544,10 @@ class TestQuoteFinnhub:
             _quote_finnhub("INVALID")
 
     @patch.dict("os.environ", {"FINNHUB_API_KEY": "test_key"})
-    def test_hk_suffix_removed(self, mock_finnhub):
+    @pytest.mark.parametrize(
+        ("symbol", "expected"), [("0700.HK", "0700"), ("000700.hk", "0700"), ("10700.HK", "10700")]
+    )
+    def test_hk_suffix_removed(self, mock_finnhub, symbol, expected):
         mock_client = MagicMock()
         mock_finnhub.Client.return_value = mock_client
         mock_client.quote.return_value = {
@@ -531,8 +559,8 @@ class TestQuoteFinnhub:
             "o": 348.0,
             "pc": 345.0,
         }
-        _quote_finnhub("0700.HK")
-        mock_client.quote.assert_called_with("0700")
+        assert _quote_finnhub(symbol)["symbol"] == symbol
+        mock_client.quote.assert_called_with(expected)
 
 
 class TestKlineYfFailover:

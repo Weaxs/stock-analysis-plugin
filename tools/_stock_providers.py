@@ -570,14 +570,17 @@ def _disk_cache_set(key: str, data):
         pass
 
 
+def _hk_ticker(symbol: str, suffix: str = "") -> str:
+    """Yahoo and Finnhub use at least four digits: 00700 → 0700, 10700 stays unchanged."""
+    code = hk_code(symbol)
+    return code.removeprefix("0") + suffix if code else symbol
+
+
 def _yf_hk_symbol(symbol: str) -> str:
-    """Yahoo HK tickers use at least 4 digits: 01801.HK → 1801.HK, 10700.HK stays unchanged.
-    A bare lstrip('0') would turn 0700.HK into the bogus 700.HK, so pad back."""
     symbol = symbol.strip()
     if _US_CLASS_SHARE_RE.fullmatch(symbol):
         return symbol.upper().replace(".", "-")
-    code = hk_code(symbol)
-    return f"{code.lstrip('0').zfill(4)}.HK" if code else symbol
+    return _hk_ticker(symbol, ".HK")
 
 
 def _gbk_var_payload(content: bytes) -> str:

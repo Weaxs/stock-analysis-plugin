@@ -158,6 +158,8 @@ def cmd_dragon_tiger(args):
     Same date resolution as cmd_limit_up_pool (issue #31): a non-trading or future
     date is served the last trading day's list, labeled with requested_date and
     stale=True."""
+    if args.symbol is not None and not is_a_share_listing(args.symbol):
+        return {"error": "dragon_tiger requires an A-share stock code when filtering by symbol"}
     try:
         req, data_day = _resolve_cn_data_date((args.date or providers._cn_now().strftime("%Y-%m-%d")).replace("-", ""))
     except ValueError:
@@ -187,9 +189,8 @@ def cmd_dragon_tiger(args):
             result["note"] = f"no dragon-tiger data for {date}"
         return result
     source = rows[0]["source"]
-    if args.symbol:
-        m = re.fullmatch(r"(?:sh|sz|bj)(\d{6})", str(args.symbol), re.IGNORECASE)
-        want = m.group(1) if m else str(args.symbol)
+    if args.symbol is not None:
+        want = _cn_code(args.symbol)[2:]
         rows = [r for r in rows if str(r.get("code")) == want]
     if any(isinstance(r.get("net_buy"), (int, float)) for r in rows):
         rows = sorted(

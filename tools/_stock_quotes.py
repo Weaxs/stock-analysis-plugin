@@ -338,7 +338,7 @@ def _quote_finnhub(symbol: str) -> dict:
     import finnhub
 
     client = finnhub.Client(api_key=api_key)
-    q = client.quote(symbol.replace(".HK", ""))
+    q = client.quote(providers._hk_ticker(symbol))
     if not q or q.get("c") is None or q["c"] == 0:
         raise ValueError(f"finnhub returned no quote for {symbol}")
     return providers._clean_row(

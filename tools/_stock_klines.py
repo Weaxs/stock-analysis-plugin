@@ -247,7 +247,7 @@ def _kline_finnhub(symbol: str, period: str, count: int) -> list:
     days = count * 2 if period == "daily" else count * 10 if period == "weekly" else count * 35
     end = int(datetime.now().timestamp())
     start = int((datetime.now() - timedelta(days=days)).timestamp())
-    candles = client.stock_candles(symbol.replace(".HK", ""), resolution, start, end)
+    candles = client.stock_candles(providers._hk_ticker(symbol), resolution, start, end)
     if candles.get("s") != "ok" or not candles.get("c"):
         raise ValueError(f"finnhub returned no data for {symbol}")
     rows = []
