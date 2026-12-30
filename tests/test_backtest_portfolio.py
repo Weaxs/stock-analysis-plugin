@@ -56,7 +56,7 @@ def test_run_portfolio_discloses_truncated_data_and_stale_final_mark(tmp_path, m
         "AAPL": _make_df(dates[:31], [10.0] * 31),
         "MSFT": _make_df(dates.delete(15), [10.0] * 59),
     }
-    monkeypatch.setattr(backtest, "run_tool", lambda _script, argv, **_: frames[argv[1]].to_dict("records"))
+    monkeypatch.setattr("_price_data.run_tool", lambda _script, argv, **_: frames[argv[1]].to_dict("records"))
     strategy = tmp_path / "allocation.yaml"
     strategy.write_text("portfolio: {weighting: equal}\nsimulation: {slippage: 0, commission: 0}\n", encoding="utf-8")
     monkeypatch.setattr(

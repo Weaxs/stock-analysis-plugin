@@ -301,7 +301,7 @@ def backtest(payload):
 def simulate_allocation(market, currency, members, start, end, warmup, capital, cost):
     import exchange_calendars as xcals
     import pandas as pd
-    from backtest import compute_metrics
+    from _backtest_metrics import compute_metrics
 
     first = min(frame.index.min() for frame, _basis in members.values())
     first = first.to_period("W-FRI").start_time

@@ -7,17 +7,9 @@ from datetime import date, datetime
 
 import numpy as np
 import pandas as pd
+from _backtest_conditions import _condition_series, _condition_value, _entry_warmup_warnings, evaluate_conditions
+from _price_data import _validate_adjustment_basis
 from _stock_codes import _canonical_symbol, detect_market
-
-
-def _backtest_module():
-    import sys
-
-    mod = sys.modules.get("tools.backtest") or sys.modules.get("backtest")
-    if mod is None:
-        import backtest as mod
-    return mod
-
 
 _BIWEEKLY_ANCHOR = date(1970, 1, 5)  # Monday epoch for continuous 14-day buckets across year boundaries
 
@@ -148,7 +140,6 @@ def simulate_portfolio(
     start: str | None = None,
 ) -> dict:
     """Multi-asset portfolio simulation with optional periodic rebalancing, DCA, and multi-position signals."""
-    bt = _backtest_module()
     if not datasets:
         raise ValueError("datasets must contain at least one symbol")
     if not math.isfinite(capital) or capital <= 0:
@@ -228,7 +219,7 @@ def simulate_portfolio(
     all_dates: set[pd.Timestamp] = set()
     for sym, raw_df in datasets.items():
         df = raw_df.copy().reset_index(drop=True)
-        bt._validate_adjustment_basis(df)
+        _validate_adjustment_basis(df)
         if not np.isfinite(df["close"]).all() or (df["close"] <= 0).any():
             raise ValueError(f"backtest prices for {sym} must be finite and positive")
         if execution == "next_open" and (
@@ -240,8 +231,8 @@ def simulate_portfolio(
             raise ValueError(f"backtest dates for {sym} must be valid, unique and increasing")
         cache: dict = {}
         for cond in entry_conditions + exit_conditions:
-            bt._condition_series(df, cond, cache)
-            bt._condition_value(cond)
+            _condition_series(df, cond, cache)
+            _condition_value(cond)
         date_to_idx = {ts: idx for idx, ts in enumerate(dates)}
         per_sym[sym] = {"df": df, "dates": dates, "bars": df.to_dict("records"), "idx": date_to_idx, "cache": cache}
         all_dates.update(dates.tolist())
@@ -280,7 +271,7 @@ def simulate_portfolio(
             first = int(info["dates"].searchsorted(eval_dates[0]))
             signal_idx = first if execution == "same_close" else max(0, first - 1)
             if first < len(info["df"]):
-                for warning in bt._entry_warmup_warnings(info["df"], entry_conditions, signal_idx, info["cache"]):
+                for warning in _entry_warmup_warnings(info["df"], entry_conditions, signal_idx, info["cache"]):
                     warnings.append(f"{sym}: {warning}")
     initially_allocated: set[str] = set()
     has_explicit_exits = bool(
@@ -421,7 +412,7 @@ def simulate_portfolio(
             elif take_profit is not None and pnl_pct >= take_profit:
                 sell, reason = True, f"止盈触发 ({round(pnl_pct * 100, 1)}% >= {round(take_profit * 100, 1)}%)"
             elif exit_conditions:
-                sell, reason = bt.evaluate_conditions(info["df"], exit_conditions, exit_logic, sig_idx, info["cache"])
+                sell, reason = evaluate_conditions(info["df"], exit_conditions, exit_logic, sig_idx, info["cache"])
 
             if sym in pending_exits:
                 sell, reason, sig_date = True, pending_exits[sym][0], pending_exits[sym][1]
@@ -494,7 +485,7 @@ def simulate_portfolio(
                 sig_idx = idx if execution == "same_close" else idx - 1
                 if sig_idx < 0:
                     continue
-                hit, reason = bt.evaluate_conditions(info["df"], entry_conditions, entry_logic, sig_idx, info["cache"])
+                hit, reason = evaluate_conditions(info["df"], entry_conditions, entry_logic, sig_idx, info["cache"])
                 if not hit:
                     continue
                 row = info["bars"][idx]

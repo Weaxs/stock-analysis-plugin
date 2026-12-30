@@ -118,6 +118,8 @@ def event_study(p):
 
 def robustness(p):
     import pandas as pd
+    from _backtest_conditions import CONDITION_OPERATORS, _resolve_refs, get_indicator
+    from _backtest_metrics import compute_metrics
     from _backtest_robustness import (
         DEFAULT_COST_MULTIPLIERS,
         classify_reference_regimes,
@@ -127,8 +129,8 @@ def robustness(p):
         compute_regime_breakdown,
         compute_yearly_breakdown,
     )
+    from _backtest_simulation import simulate
     from _data_quality import build_data_quality, summarize_data_quality
-    from backtest import CONDITION_OPERATORS, _resolve_refs, compute_metrics, get_indicator, simulate
 
     capital = positive(p.get("capital", 1000000), "capital")
     train = integer(p.get("train_bars", 126), "train_bars", 30, 1000)

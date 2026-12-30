@@ -225,7 +225,7 @@ def fraction_to_json_number(value, rounding=None):
 
 
 def fetch_dataset(symbol, p):
-    from backtest import fetch_kline
+    from _price_data import fetch_kline
 
     symbol = text(symbol, "symbol")
     start = date.fromisoformat(p["start_date"]).isoformat()

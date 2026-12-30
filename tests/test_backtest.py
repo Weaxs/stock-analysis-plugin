@@ -613,7 +613,7 @@ class TestJsonSafe:
     def test_main_fetch_failure_prints_error_json(self, monkeypatch, capsys):
         # fetch_kline raises when the kline subprocess fails (run_tool → None);
         # stdout must still be a parseable {"error": ...} document.
-        monkeypatch.setattr(backtest, "run_tool", lambda *a, **kw: None)
+        monkeypatch.setattr("_price_data.run_tool", lambda *a, **kw: None)
         strategy = Path(__file__).parent.parent / "strategies" / "examples" / "ma_crossover.yaml"
         monkeypatch.setattr(sys, "argv", ["backtest.py", "run", str(strategy), "600000"])
         with pytest.raises(SystemExit) as exc:
@@ -724,7 +724,7 @@ class TestRunBacktest:
             counts.append(int(args[args.index("--count") + 1]))
             return rows
 
-        monkeypatch.setattr(backtest, "run_tool", fake_run)
+        monkeypatch.setattr("_price_data.run_tool", fake_run)
         monkeypatch.setattr(
             backtest,
             "load_strategy",
@@ -748,8 +748,7 @@ class TestRunBacktest:
         for row, stamp, close in zip(rows, dates, range(100, 100 + len(dates)), strict=True):
             row.update(date=stamp, open=close, close=close, high=close + 1, low=close - 1)
         monkeypatch.setattr(
-            backtest,
-            "run_tool",
+            "_price_data.run_tool",
             lambda _script, args, **_kwargs: rows[-int(args[args.index("--count") + 1]) :],
         )
         strategy = {
@@ -821,7 +820,7 @@ class TestRunBacktest:
         for i, row in enumerate(rows):
             row.update(open=100 + i, high=101 + i, low=99 + i, close=100 + i, volume=1000)
         dates = pd.DatetimeIndex(row["date"] for row in rows)
-        monkeypatch.setattr(backtest, "run_tool", lambda *args, **kwargs: rows)
+        monkeypatch.setattr("_price_data.run_tool", lambda *args, **kwargs: rows)
         strategy = {
             "entry": {"conditions": [condition]},
             "exit": {"stop_loss": -1, "take_profit": 1000},
