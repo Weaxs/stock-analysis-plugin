@@ -2805,46 +2805,33 @@ class TestCmdSectorConstituents:
 
 class TestStockBoardsEm:
     def test_returns_industry(self):
-        import pandas as pd
-
-        mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.return_value = pd.DataFrame(
-            {"item": ["股票简称", "行业"], "value": ["贵州茅台", "酿酒行业"]}
-        )
-        with patch.dict(sys.modules, {"akshare": mock_ak}):
+        body = {"data": {"f57": "600519", "f58": "贵州茅台", "f127": "酿酒行业"}}
+        with patch("_stock_providers._get_json", return_value=body):
             result = _stock_boards_em("600519")
         assert result == [{"name": "酿酒行业", "source": "eastmoney", "board_type": "industry"}]
 
-    def test_empty_raises(self):
-        import pandas as pd
-
-        mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.return_value = pd.DataFrame()
+    @pytest.mark.parametrize(
+        "body", [{"data": None}, {"rc": 100, "data": None}, {"data": {"f57": "000001", "f127": "银行"}}]
+    )
+    def test_empty_or_wrong_listing_is_a_data_miss(self, body):
         with (
-            patch.dict(sys.modules, {"akshare": mock_ak}),
-            pytest.raises(ValueError, match="unavailable"),
+            patch("_stock_providers._get_json", return_value=body),
+            pytest.raises(_DataMiss, match="unavailable"),
         ):
             _stock_boards_em("600519")
 
     def test_info_map_skips_network(self):
-        """An already-fetched info_map is reused as-is — no akshare call at all."""
-        mock_ak = MagicMock()
-        with patch.dict(sys.modules, {"akshare": mock_ak}):
+        with patch("_stock_providers._get_json") as fetch:
             result = _stock_boards_em("600519", info_map={"行业": "酿酒行业"})
         assert result == [{"name": "酿酒行业", "source": "eastmoney", "board_type": "industry"}]
-        mock_ak.stock_individual_info_em.assert_not_called()
+        fetch.assert_not_called()
 
     def test_nan_industry_raises(self):
-        """pandas NaN is truthy — a missing 行业 field must not become a "nan" board."""
-        import pandas as pd
-
-        mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.return_value = pd.DataFrame(
-            {"item": ["股票简称", "行业"], "value": ["贵州茅台", float("nan")]}
-        )
+        """A missing industry field must not become a "nan" board."""
+        body = {"data": {"f57": "600519", "f58": "贵州茅台", "f127": float("nan")}}
         with (
-            patch.dict(sys.modules, {"akshare": mock_ak}),
-            pytest.raises(ValueError, match="no industry"),
+            patch("_stock_providers._get_json", return_value=body),
+            pytest.raises(_DataMiss, match="no industry"),
         ):
             _stock_boards_em("600519")
 
@@ -3445,17 +3432,63 @@ class TestCmdStockInfoBoards:
     """Regression: boards was dead code — stock_board_industry_cons_em was called with a
     stock code instead of a board name and the exception was swallowed forever."""
 
-    def _info_df(self):
-        import pandas as pd
+    @pytest.mark.parametrize(
+        "symbol,secid",
+        [
+            ("sh510300", "1.510300"),
+            ("510300", "1.510300"),
+            ("sz159915", "0.159915"),
+            ("sh600519", "1.600519"),
+            ("sz000001", "0.000001"),
+            ("bj920001", "0.920001"),
+        ],
+    )
+    def test_basic_and_sector_requests_use_the_listing_exchange(self, symbol, secid, monkeypatch, capsys):
+        from tools import stock_data
 
-        return pd.DataFrame({"item": ["股票简称", "行业", "上市时间"], "value": ["贵州茅台", "酿酒行业", "2001-08-27"]})
+        response = MagicMock()
+        response.json.return_value = {
+            "rc": 0,
+            "rt": 0,
+            "svr": 0,
+            "lt": 0,
+            "full": 1,
+            "data": {
+                "f57": secid[2:],
+                "f58": "示例",
+                "f127": "示例行业",
+                "f189": 20251231,
+                "f84": 100,
+                "f85": 80,
+                "f116": 300,
+                "f117": 240,
+            },
+        }
+        monkeypatch.setattr(sys, "argv", ["stock_data.py", "stock_info", symbol])
+        with (
+            patch("requests.sessions.Session.request", return_value=response) as request,
+            patch("tools.stock_data._etf_nav_a", return_value={}),
+            patch("tools.stock_data._stock_boards_efinance", return_value=[]),
+            patch("tools.stock_data._stock_boards_xueqiu", return_value=[]),
+            patch("tools.stock_data._stock_boards_from_cache", return_value=[]),
+            patch("tools.stock_data._stock_boards_cninfo", return_value=[]),
+        ):
+            sectors = resolve_stock_sectors(symbol)
+            assert sectors["sectors"][0]["name"] == "示例行业"
+            stock_data.main()
+        assert request.call_count == 2
+        for call in request.call_args_list:
+            assert (call.kwargs.get("url") or call.args[1]).endswith("/stock/get")
+            assert call.kwargs["params"]["secid"] == secid
+        result = json.loads(capsys.readouterr().out)
+        assert result["symbol"] == symbol and result["name"] == "示例"
+        assert result["listing_date"] == "20251231" and result["industry"] == "示例行业"
+        assert (result["total_shares"], result["float_shares"]) == (100, 80)
+        assert (result["total_market_cap"], result["float_market_cap"]) == (300, 240)
+
+    INFO = {"data": {"f57": "600519", "f58": "贵州茅台", "f127": "酿酒行业", "f189": 20010827}}
 
     def test_boards_filled_from_resolve(self):
-        mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.return_value = self._info_df()
-        mock_ak.stock_board_industry_cons_em.side_effect = AssertionError(
-            "stock_board_industry_cons_em must not be called with a stock code"
-        )
         resolved = {
             "symbol": "600519",
             "market": "A",
@@ -3465,7 +3498,7 @@ class TestCmdStockInfoBoards:
             ],
         }
         with (
-            patch.dict(sys.modules, {"akshare": mock_ak}),
+            patch("_stock_providers._get_json", return_value=self.INFO),
             patch("tools.stock_data.resolve_stock_sectors", return_value=resolved),
         ):
             result = cmd_stock_info(Namespace(symbol="600519"))
@@ -3473,10 +3506,8 @@ class TestCmdStockInfoBoards:
         assert result["industry"] == "酿酒行业"
 
     def test_boards_absent_when_resolve_fails(self):
-        mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.return_value = self._info_df()
         with (
-            patch.dict(sys.modules, {"akshare": mock_ak}),
+            patch("_stock_providers._get_json", return_value=self.INFO),
             patch("tools.stock_data.resolve_stock_sectors", side_effect=Exception("all sources down")),
         ):
             result = cmd_stock_info(Namespace(symbol="600519"))
@@ -3485,11 +3516,9 @@ class TestCmdStockInfoBoards:
         assert result["industry"] == "酿酒行业"
 
     def test_zero_shares_are_data_even_with_nullable_labels(self):
-        import pandas as pd
-
-        df = pd.DataFrame({"item": ["股票简称", "上市时间", "流通股"], "value": [pd.NA, pd.NA, 0]})
+        body = {"data": {"f57": "600519", "f58": None, "f189": None, "f85": 0}}
         with (
-            patch("_stock_providers._akshare_retry", return_value=df),
+            patch("_stock_providers._get_json", return_value=body),
             patch("tools.stock_data.resolve_stock_sectors", return_value={"error": "down"}),
         ):
             result = cmd_stock_info(Namespace(symbol="sh600519"))
@@ -3500,10 +3529,8 @@ class TestCmdStockInfoBoards:
     def test_boards_reuse_info_map_single_fetch(self):
         """cmd_stock_info hands its already-parsed info_map down to the boards
         reverse map — eastmoney individual info must be fetched exactly once."""
-        mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.return_value = self._info_df()
         with (
-            patch.dict(sys.modules, {"akshare": mock_ak}),
+            patch("_stock_providers._get_json", return_value=self.INFO) as fetch,
             patch(
                 "tools.stock_data._stock_boards_efinance",
                 return_value=[{"name": "白酒", "source": "efinance", "board_type": "concept"}],
@@ -3512,24 +3539,21 @@ class TestCmdStockInfoBoards:
             patch("tools.stock_data._stock_boards_from_cache", return_value=[]),
         ):
             result = cmd_stock_info(Namespace(symbol="600519"))
-        assert mock_ak.stock_individual_info_em.call_count == 1
+        assert fetch.call_count == 1
         assert result["industry"] == "酿酒行业"
         assert result["boards"] == ["酿酒行业", "白酒"]
 
     def test_boards_refetch_when_info_fetch_failed(self):
         """First fetch failed → info_map is None → resolve_stock_sectors fetches
         the individual info itself (standalone behavior unchanged)."""
-        mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.side_effect = [ConnectionError("blocked"), self._info_df()]
         with (
-            patch.dict(sys.modules, {"akshare": mock_ak}),
-            patch("_stock_providers._akshare_retry", side_effect=lambda fn, **kw: fn(**kw)),
+            patch("_stock_providers._get_json", side_effect=[ValueError("blocked"), self.INFO]) as fetch,
             patch("tools.stock_data._stock_boards_efinance", return_value=[]),
             patch("tools.stock_data._stock_boards_xueqiu", return_value=[]),
             patch("tools.stock_data._stock_boards_from_cache", return_value=[]),
         ):
             result = cmd_stock_info(Namespace(symbol="600519"))
-        assert mock_ak.stock_individual_info_em.call_count == 2
+        assert fetch.call_count == 2
         assert "error" not in result and result["warnings"]
         assert result["boards"] == ["酿酒行业"]
 
@@ -3551,17 +3575,14 @@ class TestCmdStockInfoETF:
             }
         )
 
-    def _etf_info_df(self):
-        import pandas as pd
-
-        return pd.DataFrame({"item": ["股票简称", "上市时间"], "value": ["沪深300ETF", "2012-05-28"]})
+    ETF_INFO = {"data": {"f57": "510300", "f58": "沪深300ETF", "f189": 20120528}}
 
     def test_etf_stock_info_has_nav_fields(self):
         mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.return_value = self._etf_info_df()
         mock_ak.fund_exchange_nav_hist_em.return_value = self._fund_info_df()
         with (
             patch.dict(sys.modules, {"akshare": mock_ak}),
+            patch("_stock_providers._get_json", return_value=self.ETF_INFO),
             patch("tools.stock_data.resolve_stock_sectors", return_value={"symbol": "510300", "market": "A"}),
         ):
             result = cmd_stock_info(Namespace(symbol="510300"))
@@ -3577,17 +3598,17 @@ class TestCmdStockInfoETF:
         import pandas as pd
 
         mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.return_value = pd.DataFrame()
         mock_ak.fund_exchange_nav_hist_em.return_value = pd.DataFrame({"单位净值": [pd.NA], "累计净值": [4.15]})
         with (
             patch.dict(sys.modules, {"akshare": mock_ak}),
+            patch("_stock_providers._get_json", return_value={"data": None}) as fetch,
             patch("tools.stock_data.resolve_stock_sectors", return_value={"error": "down"}),
         ):
             result = cmd_stock_info(Namespace(symbol="sh510300"))
         assert "error" not in result and result["warnings"]
         assert result["symbol"] == "sh510300" and result["nav"] is None
         assert result["accumulated_nav"] == 4.15
-        assert mock_ak.stock_individual_info_em.call_args.kwargs["symbol"] == "510300"
+        assert fetch.call_args.args[1]["secid"] == "1.510300"
         assert mock_ak.fund_exchange_nav_hist_em.call_args.kwargs["fund"] == "510300"
 
     @pytest.mark.parametrize("name", ["   ", "沪深300ETF"])
@@ -3596,14 +3617,14 @@ class TestCmdStockInfoETF:
 
         from tools import stock_data
 
-        info = pd.DataFrame({"item": ["上市时间", "股票简称"], "value": [float("nan"), name]})
+        info = {"data": {"f57": "510300", "f189": None, "f58": name}}
         nav = pd.DataFrame({"净值日期": ["2026-09-21"], "单位净值": [float("nan")]})
         monkeypatch.setattr(sys, "argv", ["stock_data.py", "stock_info", "sh510300"])
         mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.side_effect = [info, self._etf_info_df()]
         mock_ak.fund_exchange_nav_hist_em.side_effect = [nav, self._fund_info_df()]
         with (
             patch.dict(sys.modules, {"akshare": mock_ak}),
+            patch("_stock_providers._get_json", side_effect=[info, self.ETF_INFO]) as fetch,
             patch("tools.stock_data.resolve_stock_sectors", return_value={"sectors": [{"name": " "}]}),
         ):
             if name.strip():
@@ -3623,18 +3644,18 @@ class TestCmdStockInfoETF:
             assert result["error"] and "basic information unavailable" in result["warnings"]
         assert recovered["name"] == "沪深300ETF"
         assert recovered["nav"] == repeated["nav"] == 4.05
-        assert mock_ak.stock_individual_info_em.call_count == (1 if name.strip() else 2)
+        assert fetch.call_count == (1 if name.strip() else 2)
         assert mock_ak.fund_exchange_nav_hist_em.call_count == 2
 
     def test_etf_stock_info_nav_failure_degrades(self):
         """A failed nav fetch must not lose the rest of the info payload."""
         mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.return_value = self._etf_info_df()
         mock_ak.fund_exchange_nav_hist_em.side_effect = ConnectionError("blocked")
         with (
             patch.dict(sys.modules, {"akshare": mock_ak}),
+            patch("_stock_providers._get_json", return_value=self.ETF_INFO),
             # skip the retry sleeps — the failure path is what is under test
-            patch("_stock_providers._akshare_retry", side_effect=lambda fn, **kw: fn(**kw)),
+            patch("_stock_providers._akshare_retry", side_effect=lambda fn, *args, **kw: fn(*args, **kw)),
             patch("tools.stock_data.resolve_stock_sectors", return_value={"symbol": "510300", "market": "A"}),
         ):
             result = cmd_stock_info(Namespace(symbol="510300"))
@@ -3646,15 +3667,11 @@ class TestCmdStockInfoETF:
 
     def test_stock_stock_info_has_no_etf_fields(self):
         """Plain A-share stock_info is unchanged: no fund nav call, no ETF-only keys."""
-        import pandas as pd
-
         mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.return_value = pd.DataFrame(
-            {"item": ["股票简称", "行业"], "value": ["贵州茅台", "酿酒行业"]}
-        )
         mock_ak.fund_exchange_nav_hist_em.side_effect = AssertionError("fund api must not be called for stock")
         with (
             patch.dict(sys.modules, {"akshare": mock_ak}),
+            patch("_stock_providers._get_json", return_value={"data": {"f57": "600519", "f58": "贵州茅台"}}),
             patch("tools.stock_data.resolve_stock_sectors", return_value={"symbol": "600519", "market": "A"}),
         ):
             result = cmd_stock_info(Namespace(symbol="600519"))

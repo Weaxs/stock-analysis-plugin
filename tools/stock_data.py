@@ -1109,13 +1109,13 @@ def _stock_boards_em(symbol: str, info_map=None) -> list:
     """A-share industry board from eastmoney individual info. Pass an already-fetched
     info_map (item → value) to reuse it instead of hitting the network again."""
     if info_map is None:
-        import akshare as ak
-
-        df = providers._akshare_retry(ak.stock_individual_info_em, symbol=symbol)
-        if df is None or df.empty:
+        basic = _basic_info_a(symbol)
+        if not basic:
             raise _DataMiss("eastmoney individual info unavailable")
-        info_map = {row.iloc[0]: row.iloc[1] for _, row in df.iterrows()}
-    industry = _require_industry(info_map.get("行业"), "eastmoney individual info")
+        value = basic["industry"]
+    else:
+        value = info_map.get("行业")
+    industry = _require_industry(value, "eastmoney individual info")
     return [_board_entry(industry, "eastmoney", "industry")]
 
 
@@ -1331,7 +1331,7 @@ def cmd_stock_info(args):
             result = {"symbol": args.symbol, "market": "A"}
             basic, nav = {}, {}
             with contextlib.suppress(Exception):
-                basic = _basic_info_a(symbol)
+                basic = cached(f"a-basic-info:v2:{symbol}", DAY, lambda: _basic_info_a(symbol))
             if not basic:
                 result["warnings"] = ["basic information unavailable"]
             result.update(basic)

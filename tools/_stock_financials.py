@@ -49,34 +49,35 @@ def _cached_frame(key, fetch):
 
 
 def _basic_info_a(symbol: str) -> dict:
-    """Only cache useful fields. Empty provider tables and blank rows are retried on the next lookup."""
-    import akshare as ak
-
-    def fetch():
-        df = providers._akshare_retry(ak.stock_individual_info_em, symbol=symbol)
-        if df is None or df.empty:
-            return {}
-        info = providers._clean_row({row.iloc[0]: row.iloc[1] for _, row in df.iterrows()})
-        listing_date = info.get("上市时间")
-        result = {
-            "name": info.get("股票简称"),
-            "industry": info.get("行业"),
-            "listing_date": str(listing_date) if listing_date is not None else "",
-            "total_shares": info.get("总股本"),
-            "float_shares": info.get("流通股"),
-            "total_market_cap": info.get("总市值"),
-            "float_market_cap": info.get("流通市值"),
-        }
-        if any(providers._has_text(result[key]) for key in ("name", "industry", "listing_date")):
-            return result
-        if any(
-            finite_float(result[key]) is not None
-            for key in ("total_shares", "float_shares", "total_market_cap", "float_market_cap")
-        ):
-            return result
+    """Use the quote exchange for Eastmoney stock/get. Shanghai ETFs also need market 1."""
+    secid = providers._em_secid(symbol)
+    params = {"secid": secid, "fields": "f57,f58,f84,f85,f116,f117,f127,f189", "fltt": 2, "invt": 2}
+    body = providers._akshare_retry(providers._get_json, "stock/get", params)
+    if isinstance(body, dict) and body.get("rc") in (100, "100") and not body.get("data"):
+        return {}  # An unknown listing must not mark the whole source down.
+    row = providers._eastmoney_data(body, "stock info")
+    if not isinstance(row, dict) or row.get("f57") != secid[2:]:
         return {}
-
-    return cached(f"a-basic-info:v2:{symbol}", DAY, fetch)
+    listing_date = providers._sanitize(row.get("f189"))
+    result = providers._clean_row(
+        {
+            "name": row.get("f58"),
+            "industry": row.get("f127"),
+            "listing_date": str(listing_date) if listing_date is not None else "",
+            "total_shares": row.get("f84"),
+            "float_shares": row.get("f85"),
+            "total_market_cap": row.get("f116"),
+            "float_market_cap": row.get("f117"),
+        }
+    )
+    if any(providers._has_text(result[key]) for key in ("name", "industry", "listing_date")):
+        return result
+    if any(
+        finite_float(result[key]) is not None
+        for key in ("total_shares", "float_shares", "total_market_cap", "float_market_cap")
+    ):
+        return result
+    return {}
 
 
 def _etf_nav_a(symbol: str) -> dict:

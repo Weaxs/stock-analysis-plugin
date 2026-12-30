@@ -439,6 +439,11 @@ def _eastmoney_data(body: dict, label: str):
     return body.get("data")
 
 
+def _em_secid(symbol: str) -> str:
+    code = _cn_code(symbol)
+    return f"{1 if code[:2] == 'sh' else 0}.{code[2:]}"
+
+
 def _em_ulist(secids: list, fields: str) -> list:
     body = _get_json("ulist.np/get", {"fltt": 2, "invt": 2, "secids": ",".join(secids), "fields": fields})
     return (_eastmoney_data(body, "quote list") or {}).get("diff") or []

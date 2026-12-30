@@ -233,20 +233,14 @@ def _quote_alphavantage(symbol: str) -> dict:
     )
 
 
-def _em_secid(symbol: str) -> str:
-    code = _cn_code(symbol)
-    return f"{1 if code[:2] == 'sh' else 0}.{code[2:]}"
-
-
 _EM_QUOTE_FIELDS = "f2,f3,f4,f5,f6,f7,f8,f9,f10,f12,f14,f15,f16,f17,f18,f20,f23,f24,f38,f441"
 
 
 def _quote_eastmoney(symbol: str) -> dict:
     """One-code eastmoney quote. ETFs add iopv (盘中实时估值), fund_shares (最新份额) and
     premium_discount_rate = (price - iopv) / iopv * 100 (positive = 溢价); None without an IOPV."""
-    row = next(
-        (r for r in providers._em_ulist([_em_secid(symbol)], _EM_QUOTE_FIELDS) if str(r.get("f12")) == symbol), {}
-    )
+    rows = providers._em_ulist([providers._em_secid(symbol)], _EM_QUOTE_FIELDS)
+    row = next((r for r in rows if str(r.get("f12")) == symbol), {})
 
     def value(key):
         return providers._parse_float(row.get(key))
