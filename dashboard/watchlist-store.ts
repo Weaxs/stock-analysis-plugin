@@ -15,7 +15,7 @@ export function normalizeSymbol(value: unknown): string {
 
 export function watchlistLookup(symbols: string[]) {
   const saved = new Map(symbols.map(s => [dashboardQuoteSymbol(s), s]));
-  return (symbol: unknown) => typeof symbol === "string" ? saved.get(dashboardQuoteSymbol(symbol)) : undefined;
+  return (symbol: unknown) => saved.get(dashboardQuoteSymbol(normalizeSymbol(symbol)));
 }
 
 export function normalizeWatchlist(input: unknown): string[] {

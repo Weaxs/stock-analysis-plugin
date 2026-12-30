@@ -692,7 +692,10 @@ try {
         assert.equal((result.value as {symbol: string}).symbol, spelling);
         assert.equal((await peers([report.symbol, spelling])).status, 200);
       }
+      assert.equal((await peers([" SH600519 ", "brk.b", " 700.hk "])).status, 200);
       assert.equal((await peers([report.symbol, "BRK-B", "BRK.B"])).status, 400);
+      assert.equal((await peers([report.symbol, "000700.HK", "700.hk"])).status, 400);
+      assert.equal((await call(dashboard, get("/stock-analysis/api/comparison?symbol=brk.b&symbol=aapl"))).status(), 409);
       assert.equal((await research("BRK-B", "peers", { companies: [{symbol: "BRK.B"}, {symbol: "AAPL"}] })).status, 200);
       assert.equal((await call(dashboard, get("/stock-analysis/api/comparison?symbol=BRK-B&symbol=AAPL"))).status(), 409);
       assert.equal((await call(dashboard, get("/stock-analysis/api/comparison?symbol=BRK-B&symbol=BRK.B"))).status(), 400);

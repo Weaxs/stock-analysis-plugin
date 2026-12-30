@@ -1,6 +1,6 @@
 import { cleanWarnings, loadFundamentals } from "./fundamentals.js";
 import { MAX_COMPARISON, hasComparableTrend } from "./web/types.js";
-import { createWatchlistStore, normalizeSymbol, watchlistLookup } from "./watchlist-store.js";
+import { createWatchlistStore, watchlistLookup } from "./watchlist-store.js";
 import { createSnapshot, REGIONS, symbolRegion, type Region, type SnapshotOptions } from "./snapshot.js";
 import { createDashboardJobs, HttpError, parseJson } from "./jobs.js";
 import { createResearch } from "./research.js";
@@ -51,7 +51,7 @@ export function createDashboard(options: DashboardOptions) {
       }
       if (rest === "/api/fundamentals") {
         if (method !== "GET") return reply(405, { error: "Method not allowed" });
-        const symbol = watchlistLookup(cachedWatchlist())(normalizeSymbol(query.get("symbol")));
+        const symbol = watchlistLookup(cachedWatchlist())(query.get("symbol"));
         if (!symbol) return reply(404, { error: "请先加入自选" });
         if (needsListingCheck(symbol)) await checkListing(symbol, limiter, signal);
         const result = await loadFundamentals(symbol, query.get("view"), (script, args) =>
