@@ -3558,7 +3558,7 @@ class TestQuoteTencent:
             _quote_tencent("999999")
 
 
-@pytest.mark.parametrize("symbol", ["00700.HK", "0700.HK", "700.hk"])
+@pytest.mark.parametrize("symbol", ["00700.HK", "0700.HK", "700.hk", "000700.HK"])
 def test_hk_quote_tencent_fallback_without_keys(monkeypatch, symbol):
     """Captured HK quote: shares and HKD, unlike A-share lots and ten-thousand CNY."""
     payload = (

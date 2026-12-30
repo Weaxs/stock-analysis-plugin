@@ -1,7 +1,7 @@
 // Dashboard page logic; esbuild compiles it to dist/web/app.js as an IIFE loaded by index.html.
 import { createSnapshotPoller } from "./poll.js";
 import { showPeers } from "./research.js";
-import { distinctResearchSymbols, hasCurrentQuote, MAX_COMPARISON, researchSymbol, supportsFundamentals } from "./types.js";
+import { distinctResearchSymbols, hasCurrentQuote, hkListing, MAX_COMPARISON, researchSymbol, supportsFundamentals } from "./types.js";
 import { comparisonPanel } from "./comparison.js";
 import { $, el, icon, skeleton } from "./dom.js";
 import { showHeatmap } from "./heatmap.js";
@@ -92,7 +92,11 @@ function toggleExpanded(symbol: string, restoreSelector?: string) {
   if (restoreSelector) document.querySelector<HTMLElement>(restoreSelector)?.focus();
 }
 const SORT_KEYS = new Set<SortKey>(["order", "price", "change_pct", "change", "turnover", "trend"]);
-const EXACT_CODE_RE = /^(?:(?:sh|sz|bj)?\d{6}|\d{1,5}\.HK|\d{4}\.(?:T|TW|TWO)|\d{6}\.(?:KS|KQ)|TIAA\d{6})$/i;
+const EXACT_CODE_RE = /^(?:(?:sh|sz|bj)?\d{6}|\d{4}\.(?:T|TW|TWO)|\d{6}\.(?:KS|KQ)|TIAA\d{6})$/i;
+
+function isNameQuery(q: string): boolean {
+  return !!q && !/[\s,，、;；]/.test(q) && !hkListing(q) && !EXACT_CODE_RE.test(q);
+}
 
 const isRegion = (value: unknown): value is Region => typeof value === "string" && value in REGION_NAMES;
 const isWatchRegion = (value: unknown): value is WatchRegion => value === "fund" || value === "advisor" || isRegion(value);
@@ -958,7 +962,7 @@ async function runNameSearch(raw: string) {
   const q = raw.trim();
   const box = document.getElementById("search-results");
   if (!box) return;
-  if (!q || /[\s,，、;；]/.test(q) || EXACT_CODE_RE.test(q)) {
+  if (!isNameQuery(q)) {
     hideSearchResults();
     return;
   }
@@ -1083,7 +1087,7 @@ $("symbol-input").addEventListener("input", () => {
   hideSearchResults();
   const value = $<HTMLInputElement>("symbol-input").value;
   const q = value.trim();
-  if (!q || /[\s,，、;；]/.test(q) || EXACT_CODE_RE.test(q)) {
+  if (!isNameQuery(q)) {
     return;
   }
   state.searchTimer = setTimeout(() => { void runNameSearch(value); }, 250);

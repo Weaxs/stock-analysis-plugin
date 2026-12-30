@@ -30,6 +30,7 @@ node_modules/
 !tools/tool_dispatch.json
 !tools/tool_schemas.json
 !tests/fixtures/analysis_quality.json
+!tests/fixtures/instrument_identity.json
 !tests/fixtures/stateless_analysis.json
 !tests/fixtures/trend_temperature.json
 !openclaw/openclaw.plugin.json

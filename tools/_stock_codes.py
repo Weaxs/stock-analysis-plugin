@@ -97,6 +97,12 @@ def _cn_code(symbol: str) -> str:
     return f"sh{symbol}" if symbol.startswith(("5", "6", "9")) else f"sz{symbol}"
 
 
+def hk_code(symbol: str) -> str | None:
+    """Five-digit listing code, accepting redundant leading zeroes but no extra significant digits."""
+    match = re.fullmatch(r"0*([0-9]{1,5})\.HK", symbol, re.IGNORECASE)
+    return match[1].zfill(5) if match else None
+
+
 def _canonical_symbol(symbol: str) -> str:
     raw = str(symbol).strip()
     upper = raw.upper()
@@ -108,8 +114,5 @@ def _canonical_symbol(symbol: str) -> str:
         return upper[2:] if _cn_code(upper[2:]) == upper.lower() else upper.lower()
     if _US_CLASS_SHARE_RE.fullmatch(upper):
         return upper.replace(".", "-")
-    # HK stocks / ETFs: 700.HK / 0700.HK / 00700.HK refer to the same instrument
-    m_hk = re.fullmatch(r"0*(\d{1,5})\.HK", upper)
-    if m_hk:
-        return f"{int(m_hk.group(1)):05d}.HK"
-    return upper
+    code = hk_code(upper)
+    return f"{code}.HK" if code else upper

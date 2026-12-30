@@ -34,6 +34,7 @@ from _stock_codes import (  # noqa: E402
     _TENCENT_HK_INDEX,
     _cn_code,
     detect_market,
+    hk_code,
     normalize_stock_code,
 )
 from _stock_codes import calc_limit_price as calc_limit_price  # noqa: E402
@@ -116,9 +117,10 @@ def _unix_quote_time(value) -> str | None:
 
 
 def _tencent_hk_code(symbol: str) -> str:
-    if not re.fullmatch(r"[0-9]{1,5}\.HK", symbol, re.IGNORECASE):
+    code = hk_code(symbol)
+    if not code:
         raise ValueError(f"invalid HK symbol: {symbol}")
-    return f"hk{symbol[:-3].zfill(5)}"
+    return f"hk{code}"
 
 
 def _tencent_us_code(symbol: str) -> str:

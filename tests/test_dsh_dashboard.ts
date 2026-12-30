@@ -126,10 +126,9 @@ function quoted(calls: string[], symbol: string, command = "quotes"): number {
 
 try {
   // ---------- watchlist storage ----------
-  assert.deepEqual(normalizeWatchlist([" aapl ", "AAPL", "00700.hk", "sh600519"]), ["AAPL", "00700.HK", "sh600519"]);
-  // One A-share under bare and exchange-prefixed spellings is one row and one quota slot.
-  assert.deepEqual(normalizeWatchlist(["600519", "sh600519", "SH600519", "bj920001", "920001"]), ["600519", "bj920001"]);
-  assert.deepEqual(normalizeWatchlist(["BRK.B", "BRK-B", "BRK.A"]), ["BRK.B", "BRK.A"]);
+  const identity = JSON.parse(readFileSync(join(here, "fixtures/instrument_identity.json"), "utf8"));
+  for (const { input, symbols } of identity.valid) assert.deepEqual(normalizeWatchlist(input), symbols);
+  for (const symbol of identity.invalid) assert.throws(() => normalizeWatchlist([symbol]), /代码/);
   assert.throws(() => normalizeWatchlist("AAPL"), /数组/);
   assert.throws(() => normalizeWatchlist(["AAPL;rm"]), /代码/);
   assert.throws(() => normalizeWatchlist(Array.from({ length: 31 }, (_, i) => `S${i}`)), /30/);
@@ -148,14 +147,14 @@ try {
   assert.deepEqual(readWatchlist(watchlistFile), ["AAPL", "00700.HK"]);
   const parityFile = join(temp, "parity", "watchlist.json");
   mkdirSync(dirname(parityFile), { recursive: true });
-  writeFileSync(parityFile, JSON.stringify({ symbols: ["600519", "sh600519", "700.hk", "00700.HK", "0700.HK", "10700.HK"] }), "utf8");
+  writeFileSync(parityFile, JSON.stringify({ symbols: ["600519", "sh600519", "000700.hk", "700.hk", "00700.HK", "0700.HK", "10700.HK"] }), "utf8");
   const readPythonWatchlist = () => JSON.parse(execFileSync(resolvePython(repoRoot), [join(repoRoot, "tools", "watchlist.py"), "list"], {
     encoding: "utf8",
     env: { ...process.env, STOCK_WATCHLIST_FILE: parityFile },
   }));
   const pythonWatchlist = readPythonWatchlist();
   assert.deepEqual(pythonWatchlist.symbols, readWatchlist(parityFile), "Python and dashboard preserve the same first spelling");
-  assert.deepEqual(pythonWatchlist.symbols, ["600519", "700.HK", "10700.HK"]);
+  assert.deepEqual(pythonWatchlist.symbols, ["600519", "000700.HK", "10700.HK"]);
   assert.deepEqual(await updateWatchlist(parityFile, "remove", ["00700.HK"]), ["600519", "10700.HK"]);
   assert.deepEqual(await updateWatchlist(parityFile, "add", ["399006", "sz399006"]), ["600519", "10700.HK", "399006", "sz399006"]);
   // Legacy readers ignore version and require symbols. Never expose a lossy v1 projection.
@@ -667,7 +666,7 @@ try {
     const file = join(temp, "research.json");
     const symbols = ["sh600519", "AAPL", "MSFT", "AMD", "GOOG", "AMZN", "NVDA"];
     const mismatched = ["sz600519", "sh002594", "bj600519", "sh920001"];
-    writeWatchlist(file, [...symbols, "BRK.B", "BRK-B", "7203.T", "sh000300", "sz399006", "VOD.L", "sz002594", ...mismatched]);
+    writeWatchlist(file, [...symbols, "000700.HK", "BRK.B", "BRK-B", "7203.T", "sh000300", "sz399006", "VOD.L", "sz002594", ...mismatched]);
     let timedOut = false;
     const dashboard = createDashboardHandler({
       webDir, watchlistFile: file,
@@ -684,6 +683,9 @@ try {
       assert.equal(report.symbol, symbols[0], "subsequent requests must keep the watchlist spelling");
       assert.equal((await research(report.symbol, "dcf")).status, 200);
       const peers = (items: string[]) => research(report.symbol, "peers", { companies: items.map(symbol => ({ symbol })) });
+      const hk = await research("700.HK", "valuation");
+      assert.equal(hk.status, 200);
+      assert.equal((hk.value as {symbol: string}).symbol, "00700.HK");
       for (const spelling of ["BRK.B","BRK-B"]) {
         const result = await research(spelling, "quality");
         assert.equal(result.status, 200);

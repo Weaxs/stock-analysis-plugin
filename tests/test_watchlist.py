@@ -1,9 +1,23 @@
 import json
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from tools.watchlist import analyze_watchlist, get_watchlist
+
+
+def test_shared_watchlist_identity(tmp_path, monkeypatch):
+    examples = json.loads((Path(__file__).parent / "fixtures/instrument_identity.json").read_text(encoding="utf-8"))
+    path = tmp_path / "watchlist.json"
+    monkeypatch.setenv("STOCK_WATCHLIST_FILE", str(path))
+    for example in examples["valid"]:
+        path.write_text(json.dumps({"symbols": example["input"]}))
+        assert get_watchlist()["symbols"] == example["symbols"]
+    for symbol in examples["invalid"]:
+        path.write_text(json.dumps({"symbols": [symbol]}))
+        with pytest.raises(ValueError):
+            get_watchlist()
 
 
 class TestAnalyzeWatchlist:

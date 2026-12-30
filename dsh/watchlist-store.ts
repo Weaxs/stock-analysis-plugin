@@ -1,7 +1,7 @@
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { classShareKey, defaultCnSymbol } from "./web/types.js";
+import { listingKey, defaultCnSymbol } from "./web/types.js";
 import { HttpError } from "./dashboard-jobs.js";
 
 const MAX_WATCHLIST = 30;
@@ -156,9 +156,8 @@ export async function updateWatchlist(file: string, op: string, input: unknown, 
 }
 
 export function dashboardQuoteSymbol(symbol: string): string {
-  if (/^\d{1,5}\.HK$/.test(symbol)) return symbol.slice(0, -3).padStart(5, "0") + ".HK";
   // A bare 399xxx uses stock history, while sz399xxx explicitly requests index history.
-  if (!/^\d{6}$/.test(symbol) || INDEX_399.test(symbol)) return classShareKey(symbol);
+  if (!/^\d{6}$/.test(symbol) || INDEX_399.test(symbol)) return listingKey(symbol);
   return defaultCnSymbol(symbol);
 }
 
