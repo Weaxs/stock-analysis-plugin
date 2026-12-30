@@ -657,7 +657,7 @@ def test_invalid_explicit_shareholder_report_date_is_not_ignored(monkeypatch):
         "stock_zh_a_gdhs_detail_em",
         lambda **k: pd.DataFrame({"股东户数统计截止日": ["2026-06-30"], "股东户数-本次": [100]}),
     )
-    monkeypatch.setattr("stock_data.cmd_financials", lambda *a, **k: {})
+    monkeypatch.setattr("_stock_financials.cmd_financials", lambda *a, **k: {})
     with pytest.raises(ValueError, match="report_date"):
         value_data.shareholder_structure(Namespace(symbol="600519", report_date="2026-02-30"))
 

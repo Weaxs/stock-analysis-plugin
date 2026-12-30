@@ -223,7 +223,7 @@ def test_index_pair_cli_and_history_dispatch(tmp_path, monkeypatch):
 
     import gather
 
-    from tools import stock_data, watchlist
+    from tools import watchlist
 
     symbols = ["399006", "sz399006"]
     path = tmp_path / "watchlist.json"
@@ -248,7 +248,7 @@ def test_index_pair_cli_and_history_dispatch(tmp_path, monkeypatch):
     response = SimpleNamespace(json=lambda: {"code": 0, "data": {"sz399006": rows}})
     monkeypatch.setattr(gather, "_run", offline)
     monkeypatch.setattr("_stock_providers._disk_cache_get", lambda key: "tencent")
-    monkeypatch.setattr(stock_data, "http_get", lambda *a, **kw: response)
+    monkeypatch.setattr("_stock_klines.http_get", lambda *a, **kw: response)
     result = analyze_watchlist(json.loads(read.stdout)["symbols"])["results"]
     bare, index = (result[s]["kline"][0] for s in symbols)
     assert (bare["close"], bare["adjusted"]) == (12, "qfq")

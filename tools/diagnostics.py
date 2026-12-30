@@ -25,7 +25,7 @@ from capabilities import ALL_MARKETS  # noqa: E402
 PROVIDERS = {
     "akshare": ("akshare", [], ["A"], None),
     # tushare is consumed as a pure-HTTP API (requests.post to api.tushare.pro,
-    # see stock_data._kline_tushare) — the tushare package is not in requirements,
+    # see _stock_klines._kline_tushare) — the tushare package is not in requirements,
     # so availability is the token, not a package probe
     "tushare": ("requests", ["TUSHARE_TOKEN"], ["A"], "pure-HTTP API (api.tushare.pro); no tushare package needed"),
     "rqdata": ("rqdatac", ["RQDATAC_CONF"], ["A"], "optional annual consensus. Subscription permissions not probed"),

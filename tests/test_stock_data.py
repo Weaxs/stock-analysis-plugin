@@ -361,9 +361,9 @@ def test_provider_timestamp_can_reveal_stale_quote_during_live_session(monkeypat
     from tools import stock_data
 
     monkeypatch.setattr(
-        stock_data, "quote_a", lambda *args, **kwargs: {"price": 10, "data_as_of": "2000-01-01T15:00:00+08:00"}
+        "_stock_quotes.quote_a", lambda *args, **kwargs: {"price": 10, "data_as_of": "2000-01-01T15:00:00+08:00"}
     )
-    monkeypatch.setattr(stock_data, "_quote_stale_marker", lambda market: None)
+    monkeypatch.setattr("_stock_quotes._quote_stale_marker", lambda market: None)
     result = stock_data.cmd_quote(Namespace(symbol="600519"))
     assert result["stale"] is True
     assert result["as_of_basis"] == "provider"
@@ -385,7 +385,7 @@ def test_yahoo_quote_preserves_time_from_same_info_response(monkeypatch):
         )
 
     monkeypatch.setattr("yfinance.Ticker", ticker)
-    monkeypatch.setattr(stock_data, "_quote_stale_marker", lambda market: None)
+    monkeypatch.setattr("_stock_quotes._quote_stale_marker", lambda market: None)
     quote = stock_data.cmd_quote(Namespace(symbol="AAPL"))
     assert quote["data_as_of"] == "2024-01-02T14:30:00+00:00"
     assert quote["as_of_basis"] == "provider"
@@ -628,7 +628,7 @@ def test_quotes_batch_prefetches_a_shares_in_one_tencent_http_call(monkeypatch):
         return body.encode("gbk")
 
     monkeypatch.setattr("_stock_providers._tencent_raw", fake_raw)
-    monkeypatch.setattr(stock_data, "_quote_stale_marker", lambda market: None)
+    monkeypatch.setattr("_stock_quotes._quote_stale_marker", lambda market: None)
     monkeypatch.setattr(
         "trading_calendar.market_phase",
         lambda market: {"market": market, "date": "2026-09-18", "timezone": "Asia/Shanghai", "phase": "afternoon"},
@@ -852,8 +852,8 @@ def test_quotes_prefetch_shares_single_absolute_deadline_with_batch(monkeypatch)
 
     monkeypatch.setattr("_stock_providers._tencent_batch_fields", slow_prefetch)
     monkeypatch.setattr("_stock_providers._tencent_raw", fake_tencent_raw)
-    monkeypatch.setattr(stock_data, "quote_yf", fake_quote_yf)
-    monkeypatch.setattr(stock_data, "_quote_stale_marker", lambda market, *a, **kw: None)
+    monkeypatch.setattr("_stock_quotes.quote_yf", fake_quote_yf)
+    monkeypatch.setattr("_stock_quotes._quote_stale_marker", lambda market, *a, **kw: None)
     # 8 A-share symbols precede AAPL (matching the 8-worker semaphore) so holding slots while waiting
     # on prefetch would otherwise starve AAPL until QUOTES_PREFETCH_DEADLINE expires.
     eight_cn = ["600519", "600036", "601318", "600900", "000001", "000858", "300750", "002594"]
@@ -1108,7 +1108,7 @@ def test_quotes_in_worker_retires_only_on_timeout(monkeypatch):
         monkeypatch.setattr(sd, "QUOTES_PREFETCH_DEADLINE", 0.02)
         monkeypatch.setattr("_stock_providers._tencent_batch_fields", slow_prefetch)
         monkeypatch.setattr(sd, "cmd_quote", sd._DEFAULT_CMD_QUOTE)
-        monkeypatch.setattr(sd, "_quote_tencent", sd._DEFAULT_QUOTE_TENCENT)
+        monkeypatch.setattr("_stock_quotes._quote_tencent", sd._DEFAULT_QUOTE_TENCENT)
         monkeypatch.setattr(sd, "_batch", lambda *a, **kw: [{"symbol": "600519", "price": 10.0}])
         hanging = worker._execute("stock_data.py", ["quotes", "600519,000001"])
         assert hanging["returncode"] == 0

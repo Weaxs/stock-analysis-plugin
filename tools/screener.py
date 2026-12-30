@@ -361,7 +361,7 @@ def _fill_hk_valuations(rows: list[dict]) -> tuple[dict, list[str]]:
     missing = [row for row in rows if row.get("price") is not None and (row.get("pe") is None or row.get("pb") is None)]
     if not missing:
         return {}, []
-    from stock_data import hk_quote_factors
+    from _stock_quotes import hk_quote_factors
 
     quotes, batch_errors = hk_quote_factors([row["symbol"] for row in missing])
     for row in missing:
@@ -409,7 +409,7 @@ def _screen_dividend_yields(
                 "missing": missing,
             }
 
-    from stock_data import hk_quote_factors
+    from _stock_quotes import hk_quote_factors
 
     yields = pd.to_numeric(
         candidates.get("dividend_yield", pd.Series(index=candidates.index, dtype=float)), errors="coerce"

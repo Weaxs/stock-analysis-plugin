@@ -17,14 +17,10 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cache import DAY, cached
+from _fund_data import fund_pingzhong_js
 from _stock_codes import _A_INDEX_RE, _US_CLASS_SHARE_RE, _cn_code, detect_market, normalize_stock_code
+from _stock_providers import _cn_now, _em_datacenter, _yf_hk_symbol
 from _subproc import error_message, http_get, http_post, scrub_secrets, socket_timeout, utf8_stdio
-from stock_data import (
-    _cn_now,
-    _em_datacenter,
-    _yf_hk_symbol,
-    fund_pingzhong_js,
-)
 from trading_calendar import _MARKET_TZ, market_now
 
 YF_MARKETS = ("US", "JP", "KR", "TW")
@@ -794,7 +790,7 @@ def shareholder_structure(args):
         reverse=True,
     )
     if not stamp:
-        from stock_data import cmd_financials
+        from _stock_financials import cmd_financials
 
         financials = cmd_financials(argparse.Namespace(symbol=symbol, periods=1, annual=False))
         stamp = iso(financials.get("report_date"))

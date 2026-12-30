@@ -143,7 +143,7 @@ class TestSummaryFallback:
         rows = _frame(25).to_dict("records")
         with (
             patch("_stock_providers._akshare_retry", side_effect=Exception("eastmoney down")),
-            patch("tools.stock_data._capital_flow_efinance", return_value=rows),
+            patch("_stock_flows._capital_flow_efinance", return_value=rows),
         ):
             result = cmd_capital_flow(Namespace(symbol="600519", mode="summary"))
 
@@ -157,7 +157,7 @@ class TestSummaryFallback:
         rows = _frame(30).to_dict("records")
         with (
             patch("_stock_providers._akshare_retry", side_effect=Exception("eastmoney down")),
-            patch("tools.stock_data._capital_flow_efinance", return_value=rows),
+            patch("_stock_flows._capital_flow_efinance", return_value=rows),
         ):
             result = cmd_capital_flow(Namespace(symbol="600519", mode="detail"))
         assert len(result) == 10

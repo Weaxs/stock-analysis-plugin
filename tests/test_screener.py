@@ -682,7 +682,7 @@ def test_hk_snapshot_yield_is_opt_in_and_labels_its_source(monkeypatch):
     ranking = MagicMock(side_effect=ValueError("annual feed unavailable"))
     monkeypatch.setattr("value_data.dividend_ranking", ranking)
     quote = MagicMock(side_effect=AssertionError("the snapshot already has yields"))
-    monkeypatch.setattr("stock_data.hk_quote_factors", quote)
+    monkeypatch.setattr("_stock_quotes.hk_quote_factors", quote)
 
     candidate = screen("HK", 20, None)["candidates"][0]
     assert "dividend_yield" not in candidate and "dividend" not in candidate["scores"]
@@ -755,7 +755,7 @@ def test_hk_dividend_filter_switches_to_one_quote_source_with_better_coverage(mo
     monkeypatch.setattr(screener, "compute_sentiment", lambda *a: {"multiplier": 1})
     monkeypatch.setattr("value_data.dividend_ranking", MagicMock(side_effect=ValueError("annual feed unavailable")))
     quote = MagicMock(return_value=({"00700.HK": {"dividend_yield": 4}, "00005.HK": {"dividend_yield": 4.8}}, []))
-    monkeypatch.setattr("stock_data.hk_quote_factors", quote)
+    monkeypatch.setattr("_stock_quotes.hk_quote_factors", quote)
 
     result = screen("HK", 20, {"filters": {"dividend_yield_min": 3}})
 
@@ -784,7 +784,7 @@ def test_hk_dividend_filter_retains_snapshot_yields_when_tencent_cannot_preserve
         return_value=({symbol: {"dividend_yield": value} for symbol, value in (quote_yields or {}).items()}, []),
         side_effect=ValueError("Tencent unavailable") if quote_yields is None else None,
     )
-    monkeypatch.setattr("stock_data.hk_quote_factors", quote)
+    monkeypatch.setattr("_stock_quotes.hk_quote_factors", quote)
 
     result = screen("HK", 20, {"filters": {"dividend_yield_min": 3}})
 

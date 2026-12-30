@@ -9,7 +9,7 @@ from datetime import date
 from typing import Any
 
 from _cache import DAY, cached
-from _stock_codes import _A_INDEX_RE, _canonical_symbol, detect_market, normalize_stock_code
+from _stock_codes import _A_INDEX_RE, _canonical_symbol, _cn_code, detect_market, normalize_stock_code
 from _subproc import finite_float, first_finite, http_get, json_safe, socket_timeout
 
 _HEADERS = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"}
@@ -528,9 +528,7 @@ def _match_a_share_period_segments(
 
 
 def _em_code_for_a_share(symbol: str) -> str:
-    import stock_data as sd
-
-    return sd._cn_code(symbol).upper()
+    return _cn_code(symbol).upper()
 
 
 def _fetch_a_share_income_flow(symbol: str, *, freq: str, periods: int) -> dict[str, Any]:
@@ -890,19 +888,19 @@ def _fetch_us_annual_segments(
 
 
 def _fetch_yf_income_flow(symbol: str, *, freq: str, periods: int) -> dict[str, Any]:
-    import stock_data as sd
     import yfinance as yf
+    from _stock_financials import _quiet_yfinance, _yf_financial_symbol, _yf_info
 
     deadline = time.monotonic() + _US_TOTAL_BUDGET_S
-    yf_sym = sd._yf_financial_symbol(symbol)
+    yf_sym = _yf_financial_symbol(symbol)
     try:
-        with sd._quiet_yfinance(), socket_timeout(8):
+        with _quiet_yfinance(), socket_timeout(8):
             ticker = yf.Ticker(yf_sym)
             stmt = ticker.income_stmt if freq == "annual" else ticker.quarterly_income_stmt
             currency = None
             if stmt is not None and not stmt.empty:
                 try:
-                    info = sd._yf_info(symbol, ticker)
+                    info = _yf_info(symbol, ticker)
                     # Strictly use financialCurrency; never substitute trading currency (e.g. HKD/USD for CNY reporters).
                     currency = info.get("financialCurrency") or None
                 except Exception:

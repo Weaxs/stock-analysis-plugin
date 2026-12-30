@@ -1,5 +1,7 @@
 """Shared market data providers, retry policy and source selection."""
 
+import contextlib
+import contextvars
 import json
 import math
 import os
@@ -10,7 +12,7 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from _cache import CACHE_DIR, atomic_write
-from _stock_codes import _US_CLASS_SHARE_RE, _cn_code, detect_market, normalize_stock_code
+from _stock_codes import _A_PREFIXED_RE, _US_CLASS_SHARE_RE, _cn_code, detect_market, hk_code, normalize_stock_code
 from _subproc import http_get, http_post, scrub_secrets
 from trading_calendar import market_now
 
@@ -569,3 +571,101 @@ def _yf_hk_symbol(symbol: str) -> str:
     if not sep or not code.isdigit():
         return symbol
     return f"{code.lstrip('0').zfill(4)}{sep}{suffix}"
+
+
+def _gbk_var_payload(content: bytes) -> str:
+    """Extract the quoted payload from a GBK `v_sh600519="..."` / `var hq_str_...="..."` body."""
+    return content.decode("gbk", errors="replace").split('="', 1)[-1].rsplit('"', 1)[0]
+
+
+def _unix_quote_time(value) -> str | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        with contextlib.suppress(ValueError, OverflowError, OSError):
+            return datetime.fromtimestamp(value, timezone.utc).isoformat()
+    return None
+
+
+def _tencent_hk_code(symbol: str) -> str:
+    code = hk_code(symbol)
+    if not code:
+        raise ValueError(f"invalid HK symbol: {symbol}")
+    return f"hk{code}"
+
+
+def _tencent_us_code(symbol: str) -> str:
+    """Tencent spells class shares with a dot (BRK.B) where Yahoo uses a dash (BRK-B)."""
+    if not re.fullmatch(r"[A-Za-z]{1,6}(?:[.-][A-Za-z])?", symbol):
+        raise ValueError(f"invalid US symbol: {symbol}")
+    return "us" + symbol.upper().replace("-", ".")
+
+
+_TENCENT_PREFETCH: contextvars.ContextVar[tuple[frozenset[str], object] | None] = contextvars.ContextVar(
+    "tencent_prefetch", default=None
+)
+
+
+def _tencent_fields(code: str) -> list:
+    prefetch = _TENCENT_PREFETCH.get()
+    if prefetch is not None:
+        codes, resolve = prefetch
+        if code in codes:
+            prefetched = resolve()
+            if prefetched is not None and code in prefetched:
+                return list(prefetched[code])
+    body = _tencent_raw(code)
+    if _A_PREFIXED_RE.fullmatch(code) and body.strip() == b'v_pv_none_match="1";':
+        raise _QuoteMissing(f"tencent returned no quote for {code}")
+    return _gbk_var_payload(body).split("~")
+
+
+def _yf_failover(
+    symbol: str,
+    yfinance,
+    tencent,
+    finnhub,
+    longbridge,
+    alphavantage,
+    label: str,
+    evidence: bool = False,
+    *,
+    require_price: bool = False,
+):
+    """Shared HK/US/JP/KR/TW failover chain. HK: yfinance → tencent → finnhub → longbridge;
+    US: yfinance → finnhub → longbridge → tencent → alphavantage; JP/KR/TW: yfinance only.
+
+    Keyless Tencent backs up HK first (finnhub's free tier has no HK). For US, configured
+    keyed sources go first and Tencent precedes alphavantage to spare its 25 calls/day.
+    Each provider is a zero-arg callable; callers bind their own symbol/period/count.
+    """
+    market = detect_market(symbol)
+    sources = [("yfinance", yfinance)]
+    if market == "HK":
+        sources += [("tencent", tencent), ("finnhub", finnhub), ("longbridge", longbridge)]
+    elif market == "US":
+        sources += [
+            ("finnhub", finnhub),
+            ("longbridge", longbridge),
+            ("tencent", tencent),
+            ("alphavantage", alphavantage),
+        ]
+    return _failover(sources, label=label, evidence=evidence, require_price=require_price)
+
+
+def _yahoo_price(info: dict) -> float:
+    for field in ("regularMarketPrice", "currentPrice"):
+        price = _sanitize(info.get(field))
+        if _valid_quote_price(price):
+            return price
+    raise ValueError("No data for quote price")
+
+
+_EM_CODETABLE = "https://search-codetable.eastmoney.com/codetable/search/web"
+
+
+def _em_codetable(keyword: str, count: int) -> list:
+    """Eastmoney code-table search rows (stocks, funds, indices and BK boards) matching a keyword."""
+    params = {"keyword": keyword, "pageIndex": 1, "pageSize": count, "client": "web", "clientType": "webSuggest"}
+    body = _get_json(_EM_CODETABLE, {**params, "clientVersion": "lastest"})
+    if str(body.get("code")) != "0":
+        raise ValueError("eastmoney search unavailable")
+    return body.get("result") or []

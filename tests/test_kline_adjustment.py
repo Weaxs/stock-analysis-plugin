@@ -10,15 +10,18 @@ from tools.stock_data import _kline_tencent
 
 
 @pytest.fixture(autouse=True)
-def isolate_sources(monkeypatch, tmp_path):
+def klines(monkeypatch, tmp_path):
+    import _stock_klines
+
     monkeypatch.setattr("_stock_providers._DATA_CACHE_DIR", tmp_path)
     monkeypatch.setenv("TUSHARE_TOKEN", "test-token")
     for name in ("akshare", "efinance", "tencent", "sina", "baostock"):
         monkeypatch.setattr(
-            stock_data if name in ("tencent", "sina") else stock_data.providers,
+            _stock_klines if name in ("tencent", "sina") else stock_data.providers,
             f"_kline_{name}",
             MagicMock(side_effect=ValueError("offline")),
         )
+    return _stock_klines
 
 
 def response(fields, items):
@@ -170,7 +173,7 @@ def test_invalid_adjusted_prices_fail_over(monkeypatch, price):
     "factor_rows",
     [[], [["20260519", 1]], [["20260518", 0]], [["20260518", -1]], [["20260518", None]], [["20260518", float("inf")]]],
 )
-def test_missing_or_invalid_factors_fail_over_without_using_raw_prices(monkeypatch, factor_rows):
+def test_missing_or_invalid_factors_fail_over_without_using_raw_prices(monkeypatch, factor_rows, klines):
     def post(_url, *, json, timeout):
         if json["api_name"] == "adj_factor":
             return response(["trade_date", "adj_factor"], factor_rows)
@@ -182,11 +185,11 @@ def test_missing_or_invalid_factors_fail_over_without_using_raw_prices(monkeypat
     monkeypatch.setattr("requests.post", post)
     stock_data.providers._kline_baostock.return_value = [{"close": 11}]
     stock_data.providers._kline_baostock.side_effect = None
-    stock_data._kline_sina.side_effect = None
-    stock_data._kline_sina.return_value = [{"close": 22}]
+    klines._kline_sina.side_effect = None
+    klines._kline_sina.return_value = [{"close": 22}]
     rows = stock_data.cmd_kline(Namespace(symbol="600519", period="daily", count=1))
     assert [{k: row[k] for k in ("close", "adjusted")} for row in rows] == [{"close": 11, "adjusted": "qfq"}]
-    stock_data._kline_sina.assert_not_called()
+    klines._kline_sina.assert_not_called()
     # The winning adjusted source stays preferred on the next call (count 200 misses the 60-bar cache bucket).
     assert stock_data.cmd_kline(Namespace(symbol="600519", period="daily", count=200))[0]["close"] == rows[0]["close"]
     assert stock_data.providers._kline_baostock.call_count == 2
@@ -209,20 +212,20 @@ def test_raw_tencent_stock_series_is_rejected(monkeypatch, symbol):
 
 
 @pytest.mark.parametrize("symbol", ["sh000001", "sz399006", "SH000300"])
-def test_index_keeps_raw_points_and_reports_adjustment(monkeypatch, symbol):
-    stock_data._kline_tencent.side_effect = None
-    stock_data._kline_tencent.return_value = [{"close": 3000}]
+def test_index_keeps_raw_points_and_reports_adjustment(klines, symbol):
+    klines._kline_tencent.side_effect = None
+    klines._kline_tencent.return_value = [{"close": 3000}]
     rows = stock_data.cmd_kline(Namespace(symbol=symbol, period="daily", count=1))
     assert [{k: row[k] for k in ("close", "adjusted")} for row in rows] == [{"close": 3000, "adjusted": "none"}]
 
 
-def test_all_adjusted_sources_down_returns_json_error(monkeypatch):
+def test_all_adjusted_sources_down_returns_json_error(monkeypatch, klines):
     monkeypatch.delenv("TUSHARE_TOKEN")
-    stock_data._kline_sina.side_effect = None
-    stock_data._kline_sina.return_value = [{"close": 22}]
+    klines._kline_sina.side_effect = None
+    klines._kline_sina.return_value = [{"close": 22}]
     rows = stock_data.cmd_kline(Namespace(symbol="600519", period="daily", count=1))
     assert "error" in rows
-    stock_data._kline_sina.assert_not_called()
+    klines._kline_sina.assert_not_called()
 
 
 def test_prefixed_stock_uses_stock_adjustment_chain():
