@@ -1,3 +1,4 @@
+import { chartTools, inspectSeries, legendButton, table } from "./charts.js";
 import { el, svgEl } from "./dom.js";
 import { fixed } from "./format.js";
 import { api } from "./io.js";
@@ -35,27 +36,18 @@ function trendChart({ dates, series }: Comparison, symbols: string[]) {
       points: series[symbol].map((v, j) => `${x(j)},${y(v)}`).join(" "),
     });
     svg.append(line);
-    const key = el("span");
-    key.style.setProperty("--line-color", palette[i]);
+    const key = legendButton(symbol, palette[i], line, symbols.length);
     legend.append(key);
     return key;
   });
-  const cursor = svgEl("line", { y1: 8, y2: 150, stroke: "var(--muted)", opacity: .4 });
-  svg.append(cursor);
-  function inspect(index: number) {
+  inspectSeries(svg, dates.length, 52, 462, 8, 150, index => {
     day.textContent = dates[index];
-    cursor.setAttribute("x1", String(x(index)));
-    cursor.setAttribute("x2", String(x(index)));
     labels.forEach((key, i) => { key.textContent = `${symbols[i]} ${fixed(series[symbols[i]][index], 2)}`; });
-  }
-  inspect(last);
-  svg.addEventListener("pointermove", event => {
-    const box = svg.getBoundingClientRect();
-    const point = (event.clientX - box.left) / box.width * 472;
-    inspect(Math.min(last, Math.max(0, Math.round((point - x(0)) / (x(last) - x(0)) * last))));
   });
-  svg.addEventListener("pointerleave", () => inspect(last));
-  panel.append(el("strong", "", "归一化走势 · 首日 = 100"), svg, legend);
+  const header = el("div", "chart-legend");
+  header.append(el("strong", "", "归一化走势 · 首日 = 100"), chartTools(panel, "归一化走势", () =>
+    table(["日期", ...symbols], dates.map((date, i) => [date, ...symbols.map(s => fixed(series[s][i], 2))]))));
+  panel.append(header, svg, legend);
   return panel;
 }
 

@@ -62,7 +62,9 @@
 
 想边聊边看行情？在 dsh 对话右侧栏的「+」菜单选「自选股」，或在 [Pi Roam](pi/roam/README.md) 的 Coding 会话里点「+」→「股票分析」。点个股旁的折线图标生成研究问题，展开详情可移出自选。右上角的箭头打开完整仪表盘。侧栏与同一宿主的完整页面共用自选股。
 
-![dsh 股票仪表盘：六市场自选股行情、指数带、A 股涨跌分布与行业涨跌榜](https://raw.githubusercontent.com/Weaxs/stock-analysis-plugin/main/docs/images/dsh-dashboard-light.png)
+![dsh 股票仪表盘：六市场指数、自选涨跌分布和个股详情（浅色主题，示例数据）](https://raw.githubusercontent.com/Weaxs/stock-analysis-plugin/main/docs/images/dsh-dashboard-light.png)
+
+点击「上涨」「下跌」或「异动」筛选当前分组的自选股，切换到「阶段表现」查看今日和近 5、10、20 日涨跌幅。展开个股可放大走势、查看每日数据，或在「更多」中管理分组、设置提醒和移出自选。
 
 在完整仪表盘点「对比」，选 2 至 6 只标的查看同起点走势和收益率相关性。展开个股，点「财务与日历」查看财报分红日期、估值分位和年度财务趋势。估值分位支持 A 股、港股和美股，财报日历另支持日股。韩股和台股日历仅展示分红事件。
 

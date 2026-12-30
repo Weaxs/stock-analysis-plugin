@@ -1,3 +1,4 @@
+import { chartTools, inspectSeries, table, legendButton } from "./charts.js";
 import { el, svgEl } from "./dom.js";
 import { fixed } from "./format.js";
 import { api } from "./io.js";
@@ -72,23 +73,7 @@ async function request<T>(symbol: string, view: string, signal: AbortSignal, par
   }
 }
 
-function table(headers: string[], rows: string[][]) {
-  const wrap = el("div", "research-scroll");
-  const grid = el("table", "research-grid");
-  for (const [index, values] of [headers, ...rows].entries()) {
-    const tr = el("tr");
-    for (const [i, text] of values.entries()) {
-      const cell = el(index && i ? "td" : "th", "", text);
-      if (text === "—") cell.className = "missing";
-      tr.append(cell);
-    }
-    grid.append(tr);
-  }
-  wrap.append(grid);
-  return wrap;
-}
-
-function chart(dates: string[], series: [string, (string | Value)[]][]) {
+function chart(dates: string[], series: [string, (string | Value)[]][], unit = "") {
   const root = el("div", "research-chart");
   const values = series.flatMap((s) => s[1]).filter((v): v is number => typeof v === "number");
   if (!values.length || dates.length < 2) return note("缺少连续可比样本");
@@ -101,28 +86,30 @@ function chart(dates: string[], series: [string, (string | Value)[]][]) {
     "aria-label": series.map((s) => s[0]).join("、"),
   });
   const x = (i: number) => 74 + (i * 584) / (dates.length - 1);
-  const y = (v: number) => 112 - (98 * (v - lo)) / (hi - lo || 1);
+  const y = (v: number) => hi === lo ? 63 : 112 - (98 * (v - lo)) / (hi - lo);
   for (const v of new Set([hi, (hi + lo) / 2, lo])) {
     const text = svgEl("text", { x: 68, y: y(v) + 4, "text-anchor": "end" });
     text.textContent = fmt(v);
     svg.append(text, svgEl("line", { x1: 74, x2: 658, y1: y(v), y2: y(v), stroke: "var(--border)" }));
   }
+  const legend = el("div", "chart-legend");
+  root.append(legend);
   series.forEach(([label, data], j) => {
-    const key = el("span", "", "● " + label);
-    key.style.color = colors[j];
-    root.append(key);
+    const group = svgEl("g");
+    svg.append(group);
+    legend.append(legendButton(label, colors[j], group, series.length));
     data.forEach((v, i) => {
       if (typeof v !== "number") return;
       const prev = data[i - 1];
       if (typeof prev === "number")
-        svg.append(
+        group.append(
           svgEl("line", { x1: x(i - 1), y1: y(prev), x2: x(i), y2: y(v), stroke: colors[j], "stroke-width": 2 }),
         );
-      const dot = svgEl("circle", { cx: x(i), cy: y(v), r: data.length > 40 ? 1.6 : 4, fill: colors[j] });
+      const dot = svgEl("circle", { cx: x(i), cy: y(v), r: data.length > 18 ? 1.6 : 3.5, fill: colors[j] });
       const tip = svgEl("title", {});
       tip.textContent = dates[i] + " · " + label + " " + fmt(v);
       dot.append(tip);
-      svg.append(dot);
+      group.append(dot);
     });
   });
   for (const i of dates.keys()) {
@@ -131,7 +118,14 @@ function chart(dates: string[], series: [string, (string | Value)[]][]) {
     tick.textContent = dates[i];
     svg.append(tick);
   }
-  root.append(svg);
+  const readout = el("div", "chart-readout");
+  const describe = (i: number) => series.map(([name, values]) => name + " " + fmt(values[i], unit));
+  inspectSeries(svg, dates.length, 74, 658, 14, 112, i => {
+    readout.textContent = [dates[i], ...describe(i)].join("  ·  ");
+  });
+  root.append(svg, readout);
+  legend.append(chartTools(root, series.map(([label]) => label).join(" / "), () =>
+    table(["日期", ...series.map(([label]) => label + unit)], dates.map((date, i) => [date, ...series.map(([, values]) => fmt(values[i]))]))));
   return root;
 }
 
@@ -182,6 +176,7 @@ function quality(body: HTMLElement, report: Report) {
           ["经营现金流", "operating_cash_flow"],
           ["自由现金流", "fcf"],
         ].map(([label, key]) => [label, rows.map((r) => (typeof r[key] === "number" ? r[key] / 1e6 : null))]),
+        " 百万 " + latest.currency,
       ),
     );
   const amount = (key: string, label: string): Metric => [key, label, "", 1e-6];
@@ -419,6 +414,7 @@ function dcf(body: HTMLElement, report: Report, signal: AbortSignal) {
     results = el("div"),
     button = el("button", "research-primary", "计算估值与隐含增速");
   const amount = (k: string) => (typeof row[k] === "number" ? Number((row[k] / 1e6).toFixed(4)) : null);
+  form.append(el("h3", "", "财报与股价"));
   const revenue = field(form, "年营收（百万）", amount("revenue"));
   const cash = field(form, "现金（百万）", amount("cash"));
   const debt = field(form, "债务（百万）", amount("total_debt"));
@@ -430,6 +426,7 @@ function dcf(body: HTMLElement, report: Report, signal: AbortSignal) {
     "每股价格（" + currency + "）",
     currency === report.snapshot.currency ? report.snapshot.currentPrice : null,
   );
+  form.append(el("h3", "", "经营预测"));
   const years = field(form, "预测期（年）", 5);
   years.min = "1";
   years.max = "10";
@@ -443,6 +440,7 @@ function dcf(body: HTMLElement, report: Report, signal: AbortSignal) {
   const tax = field(form, "有效税率 %", typeof row.tax_rate === "number" ? (100 * row.tax_rate).toFixed(2) : null);
   const wacc = field(form, "折现率 WACC %", 10);
   const capital = field(form, "销售额 / 投入资本", 2);
+  form.append(el("h3", "", "终值假设"));
   const terminal = field(form, "永续增速 %", 2);
   const roic = field(form, "终值 ROIC %", 12);
   const terminalWacc = field(form, "终值 WACC %", 9);
@@ -637,12 +635,14 @@ function attribution(body: HTMLElement, symbol: string, signal: AbortSignal) {
           actual.append(bar);
         }
       actual.append(note("优先计算隐含 EPS 贡献，剩余价格变化计入估值贡献。不含分红，跨源股本口径差异可能影响结果。"));
+      const trends = el("div", "attribution-trends");
+      actual.append(trends);
       for (const [k, label] of [
         ["close", "收盘价"],
         ["pe", "PE-TTM"],
         ["eps", "隐含 EPS"],
       ] as const)
-        actual.append(chart(dates, [[label, v.series.map((r) => r[k])]]));
+        trends.append(chart(dates, [[label, v.series.map((r) => r[k])]]));
     })
     .catch((error: Error) => actual.replaceChildren(warn(error.message)));
   request<Expectations>(symbol, "expectations", signal)
@@ -728,7 +728,7 @@ function eventPanel(
   const session = field(form, "生效交易日（可选）", notice?.sessionDate, "date");
   session.required = false;
   const inputKey = () => date.value + "/" + session.value;
-  const lookup = el("button", "", "查询公告前预期");
+  const lookup = el("button", "lookup", "查询公告前预期");
   lookup.type = "button";
   form.append(lookup);
   const info = el("details"),
@@ -939,10 +939,12 @@ function eventPanel(
     events.set(inputKey(), entry);
     void calculate();
   };
-  const past = el("button", "research-primary", "回看历次财报与超额收益");
+  const past = el("button", "chart-action", "回看历次财报与超额收益");
   past.onclick = () => void calculate(true);
+  const header = el("div", "chart-legend");
+  header.append(el("strong", "", "选择公告与生效日期"), past);
   body.append(
-    past,
+    header,
     note(
       "可从公告 K 线选取，也可录入近两年事件。盘后公告请填下一交易日，留空按当日或其后首个交易日计算。同一生效日期再次提交将更新结果。",
     ),

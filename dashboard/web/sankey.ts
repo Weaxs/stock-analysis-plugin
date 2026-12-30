@@ -1,3 +1,5 @@
+import { chartTools, table } from "./charts.js";
+import { fmtPct, fixed } from "./format.js";
 import type { IncomeFlowData, IncomeFlowOpex, IncomeFlowPeriod, IncomeFlowSegment } from "../fundamentals.js";
 import { el, svgEl } from "./dom.js";
 import { api } from "./io.js";
@@ -35,16 +37,11 @@ export function fmtFlowAmount(value: number | null | undefined, currency: string
 
 function fmtYoy(yoy: number | null | undefined): string {
   if (yoy == null || !Number.isFinite(yoy)) return "";
-  const rounded = Math.round(yoy);
-  if (rounded === 0) return "0% Y/Y";
-  return `${rounded < 0 ? "-" : ""}${Math.abs(rounded)}% Y/Y`;
+  return "同比 " + fmtPct(yoy);
 }
 
-function fmtSub(pct: number | null | undefined, yoy: number | null | undefined): string {
-  const y = fmtYoy(yoy);
-  if (y) return y;
-  if (pct != null && Number.isFinite(pct)) return `${pct.toFixed(1)}%`;
-  return "";
+function fmtSub(pct: number | null | undefined, yoy: number | null | undefined, label = "占比"): string {
+  return pct != null && Number.isFinite(pct) ? label + " " + pct.toFixed(2) + "%" : fmtYoy(yoy);
 }
 
 function charWidth(ch: string): number {
@@ -152,6 +149,7 @@ export interface SankeyNodeSpec {
   label: string;
   amount: number;
   sub: string;
+  yoy?: number | null;
   color: string;
   x: number;
   y: number;
@@ -283,7 +281,7 @@ function layoutSegments(ctx: LayoutCtx): void {
       id,
       label: seg.name,
       amount: seg.amount,
-      sub: segSub,
+      sub: segSub, yoy: seg.yoy,
       color: PALETTE.revNode,
       x: nodeX,
       y: nodeY,
@@ -340,7 +338,7 @@ function layoutSegments(ctx: LayoutCtx): void {
           id: kidId,
           label: kid.name,
           amount: kid.amount,
-          sub: kidSub,
+          sub: kidSub, yoy: kid.yoy,
           color: PALETTE.revNode,
           x: xSub,
           y: kidY,
@@ -389,7 +387,7 @@ function layoutGrossStage(ctx: LayoutCtx): SpineSource {
     id: "gross",
     label: "毛利",
     amount: gp,
-    sub: fmtSub(period.gross_margin, period.gross_yoy),
+    sub: fmtSub(period.gross_margin, period.gross_yoy, "毛利率"), yoy: period.gross_yoy,
     color: PALETTE.profitNode,
     x: xGross,
     y: gpY,
@@ -443,7 +441,7 @@ function layoutOperatingAndNet(
     id: "operating",
     label: "营业利润",
     amount: opInc,
-    sub: fmtSub(period.operating_margin, period.operating_yoy),
+    sub: fmtSub(period.operating_margin, period.operating_yoy, "营业利润率"), yoy: period.operating_yoy,
     color: PALETTE.profitNode,
     x: xOp,
     y: opIncY,
@@ -471,13 +469,13 @@ function layoutOperatingAndNet(
   const netInc = period.net_income!;
   const netH = visH(netInc);
 
-  const finalOutflows: Array<{ id: string; label: string; amount: number; sub: string; color: string; linkColor: string }> = [];
+  const finalOutflows: Array<{ id: string; label: string; amount: number; sub: string; yoy?: number | null; color: string; linkColor: string }> = [];
   if (period.tax != null && period.tax > 0) {
     finalOutflows.push({
       id: "tax",
       label: "所得税",
       amount: period.tax,
-      sub: fmtSub(period.tax_pct, period.tax_yoy),
+      sub: fmtSub(period.tax_pct, period.tax_yoy), yoy: period.tax_yoy,
       color: PALETTE.costNode,
       linkColor: PALETTE.costLink,
     });
@@ -487,7 +485,7 @@ function layoutOperatingAndNet(
       id: "interest",
       label: "利息支出",
       amount: period.interest,
-      sub: fmtSub(period.interest_pct, period.interest_yoy),
+      sub: fmtSub(period.interest_pct, period.interest_yoy), yoy: period.interest_yoy,
       color: PALETTE.costNode,
       linkColor: PALETTE.costLink,
     });
@@ -510,7 +508,7 @@ function layoutOperatingAndNet(
   const otherInTargetH = otherIn > 0
     ? (hasOpToNet ? Math.min(netH * 0.92, Math.max(0.4, netH * (otherIn / Math.max(netInc, 1)))) : netH)
     : 0;
-  const opSub = fmtSub(period.operating_margin, period.operating_yoy);
+  const opSub = fmtSub(period.operating_margin, period.operating_yoy, "营业利润率");
   const opLabelTop = opIncY + opIncH / 2 - labelHalfHeight("营业利润", opSub, 112, true);
   let netY = opIncY - 38;
   if (otherIn > 0) {
@@ -525,12 +523,12 @@ function layoutOperatingAndNet(
     netY = Math.min(netY, Math.floor(maxOtherInY));
   }
 
-  const netSub = fmtSub(period.net_margin, period.net_income_yoy);
+  const netSub = fmtSub(period.net_margin, period.net_income_yoy, "净利率");
   nodes.push({
     id: "net",
     label: "净利润",
     amount: netInc,
-    sub: netSub,
+    sub: netSub, yoy: period.net_income_yoy,
     color: PALETTE.profitNode,
     x: xNet,
     y: netY,
@@ -548,7 +546,7 @@ function layoutOperatingAndNet(
       id: "other-in",
       label: "其他净收益",
       amount: otherIn,
-      sub: fmtSub(otherIn / rev * 100, period.other_net_yoy),
+      sub: fmtSub(otherIn / rev * 100, period.other_net_yoy), yoy: period.other_net_yoy,
       color: PALETTE.otherNode,
       x: otherInX,
       y: otherInY,
@@ -602,7 +600,7 @@ function layoutOperatingAndNet(
       id: out.id,
       label: out.label,
       amount: out.amount,
-      sub: out.sub,
+      sub: out.sub, yoy: out.yoy,
       color: out.color,
       x: xNet,
       y: rightY,
@@ -653,18 +651,18 @@ function layoutOpexBranch(
   const opexAggH = visH(opexSum);
   const aggId = "opex-total";
   const isSingleGenericOpex = opexList.length === 1 && opexList[0].key === "opex";
-  const opSub = fmtSub(period.operating_margin, period.operating_yoy);
+  const opSub = fmtSub(period.operating_margin, period.operating_yoy, "营业利润率");
   const opexSub = fmtSub(opexSum / rev * 100, period.operating_expense_yoy);
   const opBottom = nodeBottomExtent(opIncY, opIncH, labelHalfHeight("营业利润", opSub, 112, true));
   const opexOffset = isSingleGenericOpex ? 0 : -14;
-  const opexHalfH = labelHalfHeight("营业费用", opexSub, 112);
+  const opexHalfH = labelHalfHeight("营业费用", opexSub, 112, !isSingleGenericOpex);
   const opexAggY = Math.max(opIncY + opIncH + 44, minYForClearance(opBottom, opexAggH, opexHalfH, 8, opexOffset));
 
   nodes.push({
     id: aggId,
     label: "营业费用",
     amount: opexSum,
-    sub: opexSub,
+    sub: opexSub, yoy: period.operating_expense_yoy,
     color: PALETTE.costNode,
     x: xOp,
     y: opexAggY,
@@ -672,6 +670,7 @@ function layoutOpexBranch(
     h: opexAggH,
     side: "right",
     maxLabelPx: 112,
+    backdrop: !isSingleGenericOpex,
     labelYOffset: opexOffset,
   });
 
@@ -709,7 +708,7 @@ function layoutOpexBranch(
       id,
       label: item.label,
       amount: item.amount,
-      sub: itemSub,
+      sub: itemSub, yoy: item.yoy,
       color: PALETTE.costNode,
       x: xNet,
       y: itemY,
@@ -747,7 +746,7 @@ function layoutCostNode(ctx: LayoutCtx, src: SpineSource, rightBranchBottom: num
     id: "cost",
     label: "营业成本",
     amount: src.pendingCost.amount,
-    sub: fmtSub(period.cost_pct, period.cost_yoy),
+    sub: fmtSub(period.cost_pct, period.cost_yoy), yoy: period.cost_yoy,
     color: PALETTE.costNode,
     x: costX,
     y: costY,
@@ -843,7 +842,7 @@ export function layoutSankey(
         id: "revenue",
         label: "总营收",
         amount: rev,
-        sub: fmtSub(100, period.revenue_yoy),
+        sub: fmtYoy(period.revenue_yoy),
         color: PALETTE.revNode,
         x: xRev,
         y: revY,
@@ -885,12 +884,13 @@ function renderSankeySvg(
   symbol: string,
   period: IncomeFlowPeriod,
   currency: string | null,
+  readout: HTMLElement,
 ): SVGSVGElement {
   const layout = layoutSankey(period, currency);
   const svg = svgEl("svg", {
     viewBox: `0 0 ${layout.width} ${layout.height}`,
     class: "sankey-svg",
-    role: "img",
+    role: "group",
     "aria-label": `${symbol} ${period.label} 利润表`,
   });
 
@@ -917,7 +917,9 @@ function renderSankeySvg(
   svg.append(ribbonsGroup);
 
   const nodesGroup = svgEl("g", { class: "sankey-nodes" });
-  const highlight = (nodeId: string | null) => {
+  const hint = readout.textContent;
+  const highlight = (nodeId: string | null, text = hint) => {
+    readout.textContent = text;
     for (const item of ribbonEls) {
       const hit = nodeId != null && (item.from === nodeId || item.to === nodeId);
       item.el.classList.toggle("is-active", hit);
@@ -926,7 +928,7 @@ function renderSankeySvg(
   };
 
   for (const n of layout.nodes) {
-    const g = svgEl("g", { class: "sankey-node", "data-id": n.id });
+    const g = svgEl("g", { class: "sankey-node", "data-id": n.id, tabindex: 0 });
     const rect = svgEl("rect", {
       x: n.x,
       y: n.y,
@@ -936,7 +938,9 @@ function renderSankeySvg(
       fill: n.color,
     });
     const title = svgEl("title");
-    title.textContent = `${n.label}: ${fmtFlowAmount(n.amount, currency)}${n.sub ? ` (${n.sub})` : ""}`;
+    const detail = [n.label, fmtFlowAmount(n.amount, currency), n.sub, fmtYoy(n.yoy)].filter(Boolean);
+    title.textContent = [...new Set(detail)].join(" · ");
+    g.setAttribute("aria-label", title.textContent);
     g.append(title, rect);
 
     const nameLines = wrapLabel(n.label, n.maxLabelPx);
@@ -973,7 +977,9 @@ function renderSankeySvg(
       g.append(t);
     });
 
-    g.addEventListener("mouseenter", () => highlight(n.id));
+    g.addEventListener("focus", () => highlight(n.id, title.textContent));
+    g.addEventListener("blur", () => highlight(null));
+    g.addEventListener("mouseenter", () => highlight(n.id, title.textContent));
     g.addEventListener("mouseleave", () => highlight(null));
     nodesGroup.append(g);
   }
@@ -1010,6 +1016,24 @@ function renderFallbackBars(period: IncomeFlowPeriod, currency: string | null): 
     wrap.append(renderBarRow(row.label, (Math.abs(row.amount!) / maxAbs) * 100, row.tone, fmtFlowAmount(row.amount, currency)));
   }
   return wrap;
+}
+
+function incomeTable(p: IncomeFlowPeriod, currency: string | null) {
+  const rows: string[][] = [];
+  const add = (label: string, amount: number | null, yoy?: number | null) => {
+    if (amount != null) rows.push([label, fixed(amount, 2), fmtPct(yoy)]);
+  };
+  add("总营收", p.revenue, p.revenue_yoy);
+  add("营业成本", p.cost_of_revenue, p.cost_yoy);
+  add("毛利", p.gross_profit, p.gross_yoy);
+  add("营业费用", p.operating_expense, p.operating_expense_yoy);
+  for (const item of p.opex_items) add("↳ " + item.label, item.amount, item.yoy);
+  add("营业利润", p.operating_income, p.operating_yoy);
+  add("利息费用", p.interest, p.interest_yoy);
+  add("其他净额", p.other_net, p.other_net_yoy);
+  add("所得税", p.tax, p.tax_yoy);
+  add("净利润", p.net_income, p.net_income_yoy);
+  return table(["利润表项目", "金额（" + (currency ?? "币种未知") + "）", "同比"], rows);
 }
 
 function renderSegments(period: IncomeFlowPeriod, currency: string | null): HTMLElement | null {
@@ -1066,7 +1090,7 @@ export function renderSankeyPanel(
   const stage = el("div", "sankey-stage");
   const yearStrip = el("div", "sankey-years");
   const footBar = el("div", "sankey-foot-bar");
-  panel.replaceChildren(stage, yearStrip, footBar);
+  panel.replaceChildren(yearStrip, stage, footBar);
 
   function buildYearGroups(): Map<string, PeriodChoice[]> {
     const groups = new Map<string, PeriodChoice[]>();
@@ -1088,7 +1112,7 @@ export function renderSankeyPanel(
         return a.date.localeCompare(b.date);
       });
     }
-    return new Map([...groups.entries()].sort((a, b) => a[0].localeCompare(b[0])));
+    return new Map([...groups.entries()].sort((a, b) => b[0].localeCompare(a[0])));
   }
 
   function paintYearStrip() {
@@ -1151,18 +1175,37 @@ export function renderSankeyPanel(
     stage.replaceChildren();
     if (showSankey) {
       const canvas = el("div", "sankey-canvas");
-      canvas.append(renderSankeySvg(symbol, period, data.currency));
+      const controls = el("div", "chart-legend");
+      const readout = el("span", "chart-readout", "悬停节点查看同比 · 占比按总营收计算");
+      controls.append(readout, chartTools(canvas, "利润表", () => incomeTable(period, data.currency)));
+      canvas.append(controls, renderSankeySvg(symbol, period, data.currency, readout));
       stage.append(canvas);
     } else {
       const fallbackPeriod = period.non_sankey_reason
         ? period
         : { ...period, non_sankey_reason: "当期营业内或非经常性净收益结构无法按正向分流平衡，已切换为收支对照条形图" };
-      stage.append(renderFallbackBars(fallbackPeriod, data.currency));
+      const bars = renderFallbackBars(fallbackPeriod, data.currency);
+      const controls = el("div", "chart-legend");
+      controls.append(chartTools(bars, "收支对照", () => incomeTable(period, data.currency)));
+      bars.append(controls);
+      stage.append(bars);
     }
 
     const segsInSankey = showSankey && hasRenderableSegments(period);
     const segNode = segsInSankey ? null : renderSegments(period, data.currency);
     if (segNode) stage.append(segNode);
+    if (period.segments?.length) {
+      const detail = el("details", "income-detail");
+      const rows: string[][] = [];
+      for (const seg of period.segments) {
+        for (const item of [seg, ...(seg.children ?? [])]) {
+          rows.push([(item === seg ? "" : "↳ ") + item.name, fixed(item.amount, 2),
+            item.pct == null ? "—" : fixed(item.pct, 2) + "%", fmtPct(item.yoy)]);
+        }
+      }
+      detail.append(el("summary", "", "业务收入明细"), table(["收入项目", "金额（" + (data.currency ?? "币种未知") + "）", "占比", "同比"], rows));
+      stage.append(detail);
+    }
 
     paintYearStrip();
 
