@@ -15,7 +15,10 @@ export function hkListing(symbol: string): string | null {
 }
 
 /** Only strip an exchange prefix when the provider will infer the same listing. */
-export function fundamentalSymbol(symbol: string): string | null {
+export function fundamentalSymbol(symbol: string, quote?: Quote | null): string | null {
+  // Match tools/_stock_codes.py before the first exchange quote arrives.
+  if (/^(?:sh|sz)?(?:51|52|56|58|15|16|18)\d{4}$/.test(symbol) || symbol.startsWith("^")) return null;
+  if (quote?.is_etf || (quote?.name && quote.name !== symbol && /(?:^|[^a-z])(?:ETF|LOF|ETN)(?![a-z])/i.test(quote.name))) return null;
   if (/^(?:(?:sh000|sz399)\d{3}|TIAA\d{6})$/.test(symbol)) return null;
   if (!/^(?:sh|sz|bj)\d{6}$/.test(symbol)) return hkListing(symbol) ?? symbol;
   const code = symbol.slice(2);
@@ -40,6 +43,7 @@ export type Direction = "up" | "down" | "flat";
 export type SortKey = "order" | "price" | "change_pct" | "change" | "turnover" | "trend" | "d5" | "d10" | "d20";
 
 export interface Quote {
+  is_etf?: boolean;
   symbol?: string;
   name?: string;
   price?: Numeric;
@@ -90,8 +94,8 @@ export interface WatchItem {
 }
 
 // The server can check a bare code against the stock directory even if quotes are down.
-export function supportsFundamentals({ symbol, region }: Pick<WatchItem, "symbol" | "region">): boolean {
-  return region !== "fund" && region !== "advisor" && !!fundamentalSymbol(symbol);
+export function supportsFundamentals({ symbol, region, quote }: Pick<WatchItem, "symbol" | "region" | "quote">): boolean {
+  return region !== "fund" && region !== "advisor" && !!fundamentalSymbol(symbol, quote);
 }
 
 export function hasCurrentQuote(item: WatchItem): item is WatchItem & { quote: Quote } {
