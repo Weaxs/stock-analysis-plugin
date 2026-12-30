@@ -2372,7 +2372,11 @@ def test_event_study_checks_index_market_before_fetch(symbol, benchmark, allowed
 
     def provider_process(argv, **kwargs):
         fetched.append(argv[3])
-        bars = [{"date": "2026-01-05", "close": 10}, {"date": "2026-01-06", "close": 11}]
+        basis = "none" if argv[3] == benchmark else "total_return"
+        bars = [
+            {"date": "2026-01-05", "close": 10, "adjusted": basis},
+            {"date": "2026-01-06", "close": 11, "adjusted": basis},
+        ]
         return SimpleNamespace(returncode=0, stdout=json.dumps(bars), stderr="")
 
     payload = {
@@ -2392,6 +2396,8 @@ def test_event_study_checks_index_market_before_fetch(symbol, benchmark, allowed
     if allowed:
         assert exited.value.code == 0
         assert result["events"][0]["windows"][0]["excess_return_pct"] == 0
+        assert result["price_basis"] == "stock:total_return; benchmark:none"
+        assert any("0700.HK=total_return" in w and "^HSI=none" in w for w in result["warnings"])
     else:
         assert exited.value.code != 0 and "error" in result
 

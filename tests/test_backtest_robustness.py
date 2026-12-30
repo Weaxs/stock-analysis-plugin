@@ -83,6 +83,7 @@ def test_robustness_includes_cost_yearly_regime_benchmark_and_bias_checks():
     res = stateless_analysis.robustness(payload)
     assert res["selection_metric"] == "training total_return"
     assert res["data_quality"]["as_of"] == bars[-1]["date"]
+    assert any("AAPL=qfq" in w and "SPY=unspecified_provider_basis" in w for w in res["warnings"])
 
     ds = res["datasets"][0]
     assert len(ds["folds"]) >= 1

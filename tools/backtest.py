@@ -59,7 +59,8 @@ from _backtest_portfolio import (
     simulate_portfolio,
 )
 from _backtest_simulation import simulate, simulate_monthly_market  # noqa: F401
-from _price_data import _validate_adjustment_basis, fetch_kline
+from _data_quality import price_basis_warnings
+from _price_data import fetch_kline, series_basis
 from _stock_codes import _canonical_symbol
 from _subproc import error_message, json_safe, utf8_stdio
 
@@ -80,7 +81,7 @@ def _benchmark_comparison(
     """Buy-and-hold benchmark over the same window; degrades to an error note on fetch failure."""
     try:
         df = fetch_kline(symbol, start, end)
-        _validate_adjustment_basis(df)
+        basis = series_basis(df)
     except Exception as e:
         return {"symbol": symbol, "error": error_message(e)}
     if len(df) < 2:
@@ -101,9 +102,24 @@ def _benchmark_comparison(
     total_return = (last - first) / first
     return {
         "symbol": symbol,
+        "price_basis": basis,
         "total_return": round(total_return, 4),
         "excess_return": round(strategy_return - total_return, 4),
     }
+
+
+def _with_benchmark(result: dict, sim: dict, benchmark, start: str, end: str) -> dict:
+    bases = sim["price_basis_by_symbol"]
+    result["price_basis_by_symbol"] = bases
+    if benchmark:
+        symbol = str(benchmark)
+        first = sim["equity_curve"][0]["date"] if sim["equity_curve"] else start
+        performance = sim["time_weighted_return"] if sim.get("contributions") else result["metrics"]["total_return"]
+        comparison = _benchmark_comparison(symbol, first, end, performance, sim["execution"]["model"])
+        result["benchmark"] = comparison
+        if "price_basis" in comparison:
+            result["warnings"].extend(price_basis_warnings({**bases, f"benchmark {symbol}": comparison["price_basis"]}))
+    return result
 
 
 def run_backtest(strategy_path: str, symbol: str, start: str | None, end: str | None, capital: float) -> dict:
@@ -165,7 +181,6 @@ def run_backtest(strategy_path: str, symbol: str, start: str | None, end: str | 
                 warnings.append(
                     f"{sym} coverage is {item['start']} to {item['end']}; portfolio is {actual_start} to {actual_end}"
                 )
-        execution = (strategy.get("simulation") or {}).get("execution", "next_open")
         sim = simulate_portfolio(datasets, strategy, capital, start=actual_start)
         warnings.extend(sim["warnings"])
         session_dates = [row["date"] for row in sim["equity_curve"]]
@@ -221,14 +236,7 @@ def run_backtest(strategy_path: str, symbol: str, start: str | None, end: str | 
         }
         if sim.get("contributions"):
             result["contributions"] = sim["contributions"]
-        benchmark_symbol = strategy.get("benchmark")
-        if benchmark_symbol:
-            benchmark_start = sim["equity_curve"][0]["date"] if sim["equity_curve"] else actual_start
-            comp_ret = sim["time_weighted_return"] if sim.get("contributions") else metrics["total_return"]
-            result["benchmark"] = _benchmark_comparison(
-                str(benchmark_symbol), benchmark_start, actual_end, comp_ret, execution
-            )
-        return result
+        return _with_benchmark(result, sim, strategy.get("benchmark"), actual_start, actual_end)
 
     df = fetch_kline(symbol, start, end, True, _strategy_warmup_bars(strategy))
     evaluation = df[(df["date"] >= start) & (df["date"] <= end)]
@@ -266,13 +274,7 @@ def run_backtest(strategy_path: str, symbol: str, start: str | None, end: str | 
         "diagnosis": diagnose(metrics, sim["trades"]),
         "diagnostics": diagnose_advanced(metrics, sim["trades"], sim["equity_curve"], strategy),
     }
-    benchmark_symbol = strategy.get("benchmark")
-    if benchmark_symbol:
-        benchmark_start = sim["equity_curve"][0]["date"] if sim["equity_curve"] else start
-        result["benchmark"] = _benchmark_comparison(
-            str(benchmark_symbol), benchmark_start, end, metrics["total_return"], execution
-        )
-    return result
+    return _with_benchmark(result, sim, strategy.get("benchmark"), start, end)
 
 
 # --------------- Signal Evaluation ---------------

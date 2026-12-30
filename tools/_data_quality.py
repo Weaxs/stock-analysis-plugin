@@ -14,6 +14,24 @@ from typing import Any
 _DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})")
 
 
+UNSPECIFIED_BASIS = "unspecified_provider_basis"
+
+
+def price_basis_warnings(bases: dict[str, str]) -> list[str]:
+    """Disclose differences across series without treating an index as an adjusted stock."""
+    values = set(bases.values())
+    if len(bases) < 2:
+        return []
+    if values & {UNSPECIFIED_BASIS, "unknown"}:
+        reason = "Price basis cannot be verified"
+    elif len(values) > 1:
+        reason = "Price bases differ"
+    else:
+        return []
+    details = ", ".join(f"{symbol}={basis}" for symbol, basis in bases.items())
+    return [f"{reason} ({details}). Returns may reflect different dividend or split adjustments."]
+
+
 def _clean_text(value: Any) -> str | None:
     if isinstance(value, str):
         stripped = value.strip()

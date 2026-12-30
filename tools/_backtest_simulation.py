@@ -6,7 +6,7 @@ from datetime import datetime
 import numpy as np
 import pandas as pd
 from _backtest_conditions import _condition_series, _condition_value, _evaluate_compiled
-from _price_data import _validate_adjustment_basis
+from _price_data import series_basis
 from _stock_codes import detect_market
 from technical import monthly_market_entry_series
 
@@ -22,7 +22,7 @@ def simulate(
 ) -> dict:
     if not math.isfinite(capital) or capital <= 0:
         raise ValueError("capital must be finite and positive")
-    _validate_adjustment_basis(df)
+    basis = series_basis(df)
     if not np.isfinite(df["close"]).all() or (df["close"] <= 0).any():
         raise ValueError("backtest prices must be finite and positive")
     dates = pd.to_datetime(df["date"], errors="coerce")
@@ -243,6 +243,7 @@ def simulate(
         equity_curve[-1]["equity"] = round(equity, 2)
 
     return {
+        "price_basis_by_symbol": {symbol: basis},
         "trades": trades,
         "equity_curve": equity_curve,
         "final_equity": equity_curve[-1]["equity"] if equity_curve else capital,

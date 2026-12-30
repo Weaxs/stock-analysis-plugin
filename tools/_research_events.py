@@ -3,12 +3,14 @@
 import math
 from copy import deepcopy
 
+from _data_quality import UNSPECIFIED_BASIS, price_basis_warnings
 from _research_inputs import fetch_dataset, integer, number, positive, prices, rows, text
 from _stock_codes import research_market
 
 
 def event_study(p):
     coverage = None
+    bases = {}
     if "symbol" in p or "benchmark" in p:
         if "prices" in p or "benchmark_prices" in p:
             raise ValueError("choose symbols or explicit prices, not both")
@@ -17,6 +19,7 @@ def event_study(p):
         loaded = fetch_dataset(p["symbol"], p)
         benchmark = fetch_dataset(p["benchmark"], p)
         coverage = {"stock": loaded["coverage"], "benchmark": benchmark["coverage"]}
+        bases = {loaded["symbol"]: loaded["price_basis"], f"benchmark {benchmark['symbol']}": benchmark["price_basis"]}
         p = {
             **p,
             "prices": loaded["bars"],
@@ -108,7 +111,8 @@ def event_study(p):
         "events": events,
         "summary": summary,
         "warnings": [
-            "Event day is the first supplied stock trading date on/after the date (after_close shifts to the next trading session). Baseline is its prior close; negative horizons measure pre-event drift ending on the prior close. Verify complete, consistently adjusted same-market series; missing rows are not detected as holidays. Excess return is stock minus benchmark buy-and-hold return, not causal attribution. Overlapping events are not independent samples."
+            *price_basis_warnings(bases),
+            "Event day is the first supplied stock trading date on/after the date (after_close shifts to the next trading session). Baseline is its prior close; negative horizons measure pre-event drift ending on the prior close. Verify complete, consistently adjusted same-market series; missing rows are not detected as holidays. Excess return is stock minus benchmark buy-and-hold return, not causal attribution. Overlapping events are not independent samples.",
         ],
     }
     if has_details or any(h < 0 for h in horizons):
@@ -145,7 +149,7 @@ def robustness(p):
 
     benchmark_symbol = None
     benchmark_bars = None
-    benchmark_price_basis = None
+    benchmark_price_basis = UNSPECIFIED_BASIS
     if "benchmark" in p and p["benchmark"] is not None:
         if "benchmark_bars" in p and p["benchmark_bars"] is not None:
             raise ValueError("choose benchmark or benchmark_bars, not both")
@@ -154,7 +158,7 @@ def robustness(p):
             raise ValueError("benchmark symbol requires symbols/start_date/end_date mode; use benchmark_bars offline")
         bench_ds = fetch_dataset(benchmark_symbol, p)
         benchmark_bars = bench_ds["bars"]
-        benchmark_price_basis = bench_ds.get("price_basis")
+        benchmark_price_basis = bench_ds["price_basis"]
     elif "benchmark_bars" in p and p["benchmark_bars"] is not None:
         benchmark_bars = rows(p["benchmark_bars"], "benchmark_bars", 2, 2000)
         prices(benchmark_bars)
@@ -327,12 +331,18 @@ def robustness(p):
             }
         )
     dataset_qualities = []
+    basis_warnings = []
     for ds_res, ds_in in zip(results, datasets):
         last_date = ds_in["bars"][-1]["date"] if ds_in.get("bars") else None
         warn_details = [c["detail"] for c in ds_res["bias_checks"] if c["status"] == "warn"]
         missing = ["benchmark"] if not benchmark_bars else []
         comp = [f"{ds_res['symbol']} price_basis={ds_res['price_basis']}"]
-        if benchmark_symbol and benchmark_price_basis:
+        if benchmark_symbol:
+            basis_warnings.extend(
+                price_basis_warnings(
+                    {ds_res["symbol"]: ds_res["price_basis"], f"benchmark {benchmark_symbol}": benchmark_price_basis}
+                )
+            )
             comp.append(f"{benchmark_symbol} price_basis={benchmark_price_basis}")
         dataset_qualities.append(
             build_data_quality(
@@ -348,6 +358,7 @@ def robustness(p):
         "datasets": results,
         "data_quality": summarize_data_quality(dataset_qualities),
         "warnings": [
-            "Each fold starts in cash with independently initialized indicators; windows are not a continuous portfolio. Training selects only supplied candidates; full-window sensitivity is in-sample, not validation. Per-symbol selection is independent; no automatic universe selection. Supplied adjusted OHLC, costs, corporate actions and historical price-limit limitations of run_backtest still apply. Missing trading dates and survivorship bias cannot be verified from input alone."
+            *basis_warnings,
+            "Each fold starts in cash with independently initialized indicators; windows are not a continuous portfolio. Training selects only supplied candidates; full-window sensitivity is in-sample, not validation. Per-symbol selection is independent; no automatic universe selection. Supplied adjusted OHLC, costs, corporate actions and historical price-limit limitations of run_backtest still apply. Missing trading dates and survivorship bias cannot be verified from input alone.",
         ],
     }

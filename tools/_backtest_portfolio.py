@@ -8,7 +8,8 @@ from datetime import date, datetime
 import numpy as np
 import pandas as pd
 from _backtest_conditions import _condition_series, _condition_value, _entry_warmup_warnings, evaluate_conditions
-from _price_data import _validate_adjustment_basis
+from _data_quality import price_basis_warnings
+from _price_data import series_basis
 from _stock_codes import _canonical_symbol, detect_market
 
 _BIWEEKLY_ANCHOR = date(1970, 1, 5)  # Monday epoch for continuous 14-day buckets across year boundaries
@@ -216,10 +217,11 @@ def simulate_portfolio(
 
     # Validate each dataset and build date maps + indicator caches
     per_sym: dict[str, dict] = {}
+    bases = {}
     all_dates: set[pd.Timestamp] = set()
     for sym, raw_df in datasets.items():
         df = raw_df.copy().reset_index(drop=True)
-        _validate_adjustment_basis(df)
+        bases[sym] = series_basis(df)
         if not np.isfinite(df["close"]).all() or (df["close"] <= 0).any():
             raise ValueError(f"backtest prices for {sym} must be finite and positive")
         if execution == "next_open" and (
@@ -264,7 +266,7 @@ def simulate_portfolio(
     last_rebal_bucket = None
     target_symbols = [sym for sym in symbols if cfg["weights"].get(sym, 0.0) > 0]
     custom = cfg["weighting"] == "custom"
-    warnings = []
+    warnings = price_basis_warnings(bases)
     if signal_mode:
         for sym in target_symbols:
             info = per_sym[sym]
@@ -691,6 +693,7 @@ def simulate_portfolio(
 
     out = {
         "warnings": warnings,
+        "price_basis_by_symbol": bases,
         "mode": "portfolio_signal" if signal_mode else "portfolio_allocation",
         "symbols": symbols,
         "market": market,

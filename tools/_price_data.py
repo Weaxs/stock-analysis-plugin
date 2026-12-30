@@ -3,6 +3,7 @@
 from datetime import datetime
 
 import pandas as pd
+from _data_quality import UNSPECIFIED_BASIS
 from _inproc import run_tool_fast as run_tool
 
 
@@ -38,11 +39,15 @@ def fetch_kline(
     return df.reset_index(drop=True)
 
 
-def _validate_adjustment_basis(df: pd.DataFrame) -> None:
+def series_basis(df: pd.DataFrame, *, allow_unknown: bool = False) -> str:
+    """A missing column is legacy input. Simulation also rejects an explicitly unknown basis."""
     if "adjusted" not in df:
-        return
+        return UNSPECIFIED_BASIS
     bases = set(df["adjusted"].fillna("unknown").astype(str))
+    if allow_unknown and bases == {"unknown"}:
+        return "unknown"
     if not bases or not bases <= {"qfq", "total_return", "none"}:
         raise ValueError("adjusted contains unknown adjustment basis; expected qfq, total_return or none")
     if len(bases) != 1:
         raise ValueError("adjusted must use a single adjustment basis: qfq, total_return or none")
+    return bases.pop()

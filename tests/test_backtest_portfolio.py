@@ -49,6 +49,29 @@ def test_monthly_rebalance_sells_winner_and_buys_laggard():
     assert 0.4 <= weights["510300"] <= 0.6
 
 
+@pytest.mark.parametrize("other", ["qfq", "total_return", None])
+def test_portfolio_reports_price_bases_without_changing_returns(other, tmp_path, monkeypatch, capsys):
+    dates = pd.bdate_range("2026-08-03", periods=40)
+    frame = _make_df(dates, np.full(40, 10.0))
+    second = frame.assign(adjusted=other) if other else frame.drop(columns="adjusted")
+    frames = {"AAPL": frame, "MSFT": second}
+    monkeypatch.setattr("_price_data.run_tool", lambda _, argv, **kw: frames[argv[1]].to_dict("records"))
+    path = tmp_path / "equal.yaml"
+    path.write_text("portfolio: {weighting: equal}\nsimulation: {slippage: 0, commission: 0}\n")
+    monkeypatch.setattr(
+        sys, "argv", ["backtest.py", "run", str(path), "AAPL,MSFT", "--start", "2026-08-03", "--end", "2026-09-25"]
+    )
+    backtest.main()
+    result = json.loads(capsys.readouterr().out)
+    expected = other or "unspecified_provider_basis"
+    assert result["price_basis_by_symbol"] == {"AAPL": "qfq", "MSFT": expected}
+    assert result["metrics"]["total_return"] == 0
+    if other == "qfq":
+        assert not result["warnings"]
+    else:
+        assert any("AAPL=qfq" in w and f"MSFT={expected}" in w for w in result["warnings"])
+
+
 def test_run_portfolio_discloses_truncated_data_and_stale_final_mark(tmp_path, monkeypatch, capsys):
     dates = pd.bdate_range("2026-08-03", periods=60)
     # Pre-start bars may be fetched for warmup and must not inflate coverage.

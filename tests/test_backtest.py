@@ -1245,6 +1245,22 @@ class TestStampTax:
 
 
 class TestBenchmark:
+    @pytest.mark.parametrize("symbols", ["600000", "600000,600519"])
+    def test_index_benchmark_discloses_different_basis(self, symbols, monkeypatch, make_kline_data):
+        prices = pd.DataFrame(make_kline_data(40))
+
+        def fetch(symbol, start, end, *args):
+            frame = prices[(prices.date >= start) & (prices.date <= end)]
+            return frame.assign(adjusted="none" if symbol == "sh000300" else "qfq")
+
+        monkeypatch.setattr(backtest, "fetch_kline", fetch)
+        monkeypatch.setattr(backtest, "load_strategy", lambda *_: {"benchmark": "sh000300"})
+        result = backtest.run_backtest("unused", symbols, "2024-01-01", "2024-02-23", 1000000)
+        assert result["price_basis_by_symbol"] == dict.fromkeys(symbols.split(","), "qfq")
+        assert result["benchmark"]["price_basis"] == "none"
+        assert "excess_return" in result["benchmark"]
+        assert any("600000=qfq" in w and "sh000300=none" in w for w in result["warnings"])
+
     def test_benchmark_block_added(self, monkeypatch, make_kline_data):
         main_df = pd.DataFrame(make_kline_data(120, "volatile"))
         bm_df = pd.DataFrame(make_kline_data(120, "up", base=4000.0))
@@ -1537,6 +1553,9 @@ def test_simulation_outputs_match_preoptimization_baseline(make_kline_data):
             frame.loc[::7, "low"] = frame.loc[::7, "high"]
             frame.loc[::9, "volume"] = 0
             results.append(backtest.simulate(frame, strategy, 100000, "600519", entry_gate=gate, start="2024-03-01"))
+    # Check the added disclosure separately and keep the original full-result digest.
+    for result in results:
+        assert result.pop("price_basis_by_symbol") == {"600519": "unspecified_provider_basis"}
     serialized = json.dumps(results, sort_keys=True, ensure_ascii=False, allow_nan=False)
     assert (
         hashlib.sha256(serialized.encode()).hexdigest()

@@ -91,7 +91,7 @@ A/港/美股可先调用 `get_financials(symbol, annual=true, periods=5, include
 
 ## 事件研究：analyze_event_study
 
-通常直接传 `symbol,benchmark,start_date,end_date,event_dates`，由共享 Python 核心取数，避免模型复述整段K线。股票与基准应属于同一市场；代码模式输出实际覆盖区间和提供方复权标记，没有标记时明确未指定，不用调用方猜测覆盖。开始日期须覆盖事件前一交易日、结束日期须覆盖最长事件窗口。也可使用下面的显式价格模式，两种模式互斥。
+通常直接传 `symbol,benchmark,start_date,end_date,event_dates`，由共享 Python 核心取数，避免模型复述整段K线。股票与基准应属于同一市场（例如 `0700.HK` 与 `^HSI`），仅使用已识别的指数。核对 `warnings` 中的口径差异。代码模式输出实际覆盖区间和提供方复权标记，没有标记时明确未指定，不用调用方猜测覆盖。开始日期须覆盖事件前一交易日、结束日期须覆盖最长事件窗口。也可使用下面的显式价格模式，两种模式互斥。
 
 传 `prices,benchmark_prices`（各2..20000条 `{date:"YYYY-MM-DD",close}`）、`event_dates`（1..100个唯一日期，或传结构化 `event_details`）、`price_basis`（明确股票与基准各自复权口径）。可选 `horizons`（1..20个 `-250..250` 整数，默认0/1/5/10/20；负数衡量截至事件前一日收盘的抢跑漂移）。`event_details` 支持 `release_session`（`after_close` 自动顺延至下一交易日）与 `surprise_bucket`（`beat/miss/inline/unknown`），汇总输出分位数及 `pead_summary`。复用 get_kline，先核实数据覆盖事件前一交易日至最大窗口结束。
 
