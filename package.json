@@ -67,7 +67,7 @@
     "prepack": "node pi/roam/build.mjs",
     "postinstall": "node scripts/setup-python.mjs",
     "build:openclaw": "esbuild openclaw/index.ts --bundle --format=esm --platform=node --external:openclaw/* --outfile=openclaw/dist/index.js",
-    "build:dsh": "esbuild dsh/index.ts dsh/research-role.ts --bundle --format=esm --platform=node --external:@deepseek-ai/* --outdir=dsh/dist && esbuild dsh/client.ts dsh/web/app.ts dsh/web/index.html dsh/web/style.css --bundle --format=iife --platform=browser --target=es2020 --outbase=dsh --outdir=dsh/dist --loader:.html=copy --loader:.css=copy"
+    "build:dsh": "esbuild dsh/index.ts dsh/research-role.ts --bundle --format=esm --platform=node --external:@deepseek-ai/* --outdir=dsh/dist && esbuild client=dsh/client.ts web/app=dashboard/web/app.ts web/index=dashboard/web/index.html web/style=dashboard/web/style.css --bundle --format=iife --platform=browser --target=es2020 --outdir=dsh/dist --loader:.html=copy --loader:.css=copy"
   },
   "keywords": [
     "pi-agent",

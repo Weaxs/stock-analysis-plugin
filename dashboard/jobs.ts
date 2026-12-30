@@ -1,5 +1,7 @@
 import { MAX_PARALLEL_RESEARCH } from "./web/types.js";
 
+export type RunPy = (script: string, args: string[], timeoutMs?: number, signal?: AbortSignal) => Promise<string>;
+
 export const MAX_BODY = 16 * 1024;
 const MAX_MARKET_JOBS = 4;
 export const INTERACTIVE = -1;

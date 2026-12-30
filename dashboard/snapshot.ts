@@ -1,5 +1,4 @@
-import type { DashboardOptions } from "./dashboard.js";
-import { HttpError, parseJson, type DashboardJobs } from "./dashboard-jobs.js";
+import { HttpError, parseJson, type DashboardJobs, type RunPy } from "./jobs.js";
 import { readDigest } from "./watchlist-store.js";
 import type { Quote } from "./web/types.js";
 
@@ -91,8 +90,15 @@ function trendRows(value: unknown): Array<{ date: string; close: number }> {
     .filter(row => Number.isFinite(row.close) && row.close > 0);
 }
 
+export interface SnapshotOptions {
+  digestFile?: string;
+  runPy: RunPy;
+  /** Start the resident background warmer (production). Tests drive `tick()` directly. */
+  warm?: boolean;
+  plugin?: PluginVersion;
+}
 
-export function createSnapshot(options: DashboardOptions, cachedWatchlist: () => string[], jobsQueue: DashboardJobs, signal: AbortSignal) {
+export function createSnapshot(options: SnapshotOptions, cachedWatchlist: () => string[], jobsQueue: DashboardJobs, signal: AbortSignal) {
   const { limiter, pendingJobs } = jobsQueue;
   const { runPy, plugin } = options;
   const slots = new Map<string, Slot>();

@@ -2,15 +2,16 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDashboardHandler, writeWatchlist } from "../dsh/dashboard.js";
+import { createDashboard } from "../dashboard/handler.js";
+import { writeWatchlist } from "../dashboard/watchlist-store.js";
 
 const home = mkdtempSync(join(tmpdir(), "dashboard-fundamentals-"));
 const watchlistFile = join(home, "watchlist.json");
 writeWatchlist(watchlistFile, ["AAPL", "sh600519", "sz600519", "sh000001", "005930.KS"]);
 let klineOverride: string | undefined;
 let mixedCurrencies = false;
-const handler = createDashboardHandler({
-  watchlistFile, webDir: "dsh/web",
+const handler = createDashboard({
+  watchlistFile,
   async runPy(script, args) {
     if (args[0] === "kline") return klineOverride ?? JSON.stringify(["2026-03-20","2026-03-23"].map(date =>
       ({date,open:10,high:11,low:9,close:10,adjusted:"none",source:"fixture"})));
@@ -139,7 +140,7 @@ try {
   if (process.argv.includes("--browser")) {
     const { chromium } = await import("playwright-core");
     const { build } = await import("esbuild");
-    const bundle = await build({ entryPoints: ["dsh/web/fundamentals.ts"], bundle: true, write: false, globalName: "dashboard" });
+    const bundle = await build({ entryPoints: ["dashboard/web/fundamentals.ts"], bundle: true, write: false, globalName: "dashboard" });
     const browser = await chromium.launch({ channel: "chrome" });
     try {
       const page = await browser.newPage({ viewport: { width: 320, height: 560 } });
@@ -151,7 +152,7 @@ try {
         await route.fulfill({ status: result.status, json: result.value });
       });
       await page.goto("http://dashboard.local/");
-      await page.addStyleTag({ path: "dsh/web/style.css" });
+      await page.addStyleTag({ path: "dashboard/web/style.css" });
       await page.addScriptTag({ content: bundle.outputFiles[0].text + '\ndashboard.showFundamentals("AAPL");' });
       const subpage = page.getByRole("region", { name: "AAPL 财务与日历" });
       await subpage.getByText("除权除息", { exact: true }).waitFor();
@@ -186,7 +187,7 @@ try {
       await page.evaluate(() => (window as unknown as { dashboard: { showFundamentals: (s: string) => void } }).dashboard.showFundamentals("AAPL"));
       await subpage.waitFor({ state: "visible" });
       await page.reload();
-      await page.addStyleTag({ path: "dsh/web/style.css" });
+      await page.addStyleTag({ path: "dashboard/web/style.css" });
       await page.addScriptTag({ content: bundle.outputFiles[0].text + '\ndashboard.showFundamentals("AAPL");' });
       await subpage.waitFor({ state: "visible" });
       await page.goBack();

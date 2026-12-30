@@ -25,7 +25,7 @@ import {
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "..");
-const sourceWeb = join(repoRoot, "dsh", "web");
+const sourceWeb = join(repoRoot, "dashboard", "web");
 const temp = mkdtempSync(join(tmpdir(), "stock-dashboard-test-"));
 // The handler serves built assets; tests stay build-free with a stand-in for the compiled app.js.
 const webDir = join(temp, "web");

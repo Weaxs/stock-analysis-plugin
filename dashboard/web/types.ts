@@ -3,7 +3,7 @@ export type WatchRegion = Region | "fund" | "advisor";
 export const MAX_COMPARISON = 6;
 export const MAX_PARALLEL_RESEARCH = 2;
 
-/** Match stock_data._cn_code when a provider receives a bare A-share code. */
+/** Match _stock_codes._cn_code when a provider receives a bare A-share code. */
 export function defaultCnSymbol(code: string): string {
   if (/^(?:43|81|82|83|87|88|92)/.test(code)) return `bj${code}`;
   return `${/^[569]/.test(code) ? "sh" : "sz"}${code}`;

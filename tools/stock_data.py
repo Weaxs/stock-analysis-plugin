@@ -131,7 +131,7 @@ from _subproc import (  # noqa: E402
     utf8_stdio,
 )
 
-QUOTES_DEADLINE = 30  # dsh/dashboard.ts allows the whole process 40 s
+QUOTES_DEADLINE = 30  # dashboard/snapshot.ts allows the whole process 40 s
 QUOTES_PREFETCH_DEADLINE = 8  # Bound prefetch inside the same total deadline so slow downloads stay isolated
 QUOTES_MAX = 40
 _BATCH_TIMED_OUT = False

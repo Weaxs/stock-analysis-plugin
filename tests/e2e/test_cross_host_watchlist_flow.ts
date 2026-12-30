@@ -15,12 +15,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createDashboard } from "../../dashboard/handler.js";
 import { createDashboardHandler } from "../../dsh/dashboard.js";
 import { venvPythonPath } from "../../scripts/venv-python.mjs";
 import { loadLLMHost } from "./llm-host.js";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const webDir = join(repoRoot, "dsh", "web");
+const webDir = join(repoRoot, "dashboard", "web");
 const python = venvPythonPath(repoRoot);
 
 const home = mkdtempSync(join(tmpdir(), "q4-cross-host-"));
@@ -103,10 +104,9 @@ async function run() {
       watchlistFile: dshWatchlistFile,
       webDir,
     });
-    const piDashboard = createDashboardHandler({
+    const piDashboard = createDashboard({
       runPy: async () => "{}",
       watchlistFile: piWatchlistFile,
-      webDir,
     });
 
     // 1. Add via default dashboard paths (including duplicate alias sh600519)
@@ -123,7 +123,7 @@ async function run() {
       "/api/watchlist",
       "POST",
       new URLSearchParams(),
-      async () => JSON.stringify({ op: "add", symbols: ["00700.HK", "AAPL"] }),
+      async () => JSON.stringify({ op: "add", symbols: ["00700.HK", "000700.hk", "AAPL"] }),
     );
     assert.equal(addPi.status, 200);
     assert.deepEqual((addPi.value as { symbols: string[] }).symbols, ["00700.HK", "AAPL"]);
@@ -265,7 +265,7 @@ print(json.dumps({"calls": calls, "batch": batch, "ctx": ctx}, ensure_ascii=Fals
       "/api/watchlist",
       "POST",
       new URLSearchParams(),
-      async () => JSON.stringify({ op: "remove", symbols: ["00700.HK"] }),
+      async () => JSON.stringify({ op: "remove", symbols: ["700.HK"] }),
     );
     assert.equal(rmPi.status, 200);
     assert.deepEqual((rmPi.value as { symbols: string[] }).symbols, ["AAPL"]);

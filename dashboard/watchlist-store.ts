@@ -2,7 +2,7 @@ import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { listingKey, defaultCnSymbol } from "./web/types.js";
-import { HttpError } from "./dashboard-jobs.js";
+import { HttpError } from "./jobs.js";
 
 const MAX_WATCHLIST = 30;
 

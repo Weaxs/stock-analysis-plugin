@@ -6,7 +6,7 @@ Stock analysis, screening, and backtesting live in the shared Python CLIs under 
 | --- | --- |
 | [Pi](pi/index.ts), [OpenClaw](openclaw/index.ts), [dsh](dsh/index.ts) | Tool registration, CLI argument mapping via [scripts/tool-calls.mjs](scripts/tool-calls.mjs), skill discovery in Pi and dsh, and schema adaptation in OpenClaw and dsh |
 | [Hermes](hermes/__init__.py), [MCP](mcp_host/server.py) | Hermes plugin registration and MCP stdio JSON-RPC via [hermes/tools.py](hermes/tools.py) |
-| [dsh dashboard](dsh/dashboard.ts), [client](dsh/client.ts), [web UI](dsh/web/app.ts) | Snapshot cache, watchlist HTTP API, and web and desktop UI backed by Python tools |
+| [Dashboard](dashboard/handler.ts), [web UI](dashboard/web/app.ts) | Shared snapshot cache, watchlist, and research APIs for [Pi Roam](pi/roam/server.ts) and [dsh](dsh/dashboard.ts) with its [client](dsh/client.ts). Each host owns access control, lifecycle, and paths. |
 
 ## Feature boundaries
 
@@ -90,8 +90,8 @@ npx tsx tests/test_process_tree.ts
 
 ## dsh dashboard and discovery
 
-- **Cache and watchlist API.** Verify snapshot caching, persistence, and HTTP routes in [dsh/dashboard.ts](dsh/dashboard.ts) with [tests/test_dsh_dashboard.ts](tests/test_dsh_dashboard.ts).
-- **Web UI and polling.** Verify browser polling and rendering in [dsh/web/app.ts](dsh/web/app.ts) with [tests/test_dsh_web_poll.ts](tests/test_dsh_web_poll.ts). For a watchlist race, control the arrival order of the write and snapshot responses and assert that the affected symbol appears or disappears in the rendered rows. Counting requests only proves that a fetch ran. [tests/test_dsh_web_poll.ts](tests/test_dsh_web_poll.ts) uses a simulated DOM. When an installed dsh web or desktop profile is available, rebuild with `npm run build:dsh`, reinstall the built bundle into that profile, and restart the profile per [dsh/README.md](dsh/README.md) before verifying host-only UI issues there.
+- **Cache and watchlist API.** Verify [shared APIs](dashboard/handler.ts) and the [dsh HTTP adapter](dsh/dashboard.ts) with [tests/test_dsh_dashboard.ts](tests/test_dsh_dashboard.ts). Exercise the Pi Roam bundle with `node tests/test_roam.mjs`.
+- **Web UI and polling.** Verify browser polling and rendering in [dashboard/web/app.ts](dashboard/web/app.ts) with [tests/test_dsh_web_poll.ts](tests/test_dsh_web_poll.ts). For a watchlist race, control the arrival order of the write and snapshot responses and assert that the affected symbol appears or disappears in the rendered rows. Counting requests only proves that a fetch ran. [tests/test_dsh_web_poll.ts](tests/test_dsh_web_poll.ts) uses a simulated DOM. When an installed dsh web or desktop profile is available, rebuild with `npm run build:dsh`, reinstall the built bundle into that profile, and restart the profile per [dsh/README.md](dsh/README.md) before verifying host-only UI issues there.
 - **Registration, SDK schemas, discovery, and research presets.** Verify [dsh/index.ts](dsh/index.ts) and [dsh/discovery.ts](dsh/discovery.ts) with [tests/test_dsh_integration.ts](tests/test_dsh_integration.ts) and [tests/test_dsh_sdk_compat.ts](tests/test_dsh_sdk_compat.ts). When only discovery changes, run [tests/test_dsh_discovery.ts](tests/test_dsh_discovery.ts) alone because [tests/test_dsh_sdk_compat.ts](tests/test_dsh_sdk_compat.ts) already invokes it. [tsconfig.json](tsconfig.json) omits [dsh/research-role.ts](dsh/research-role.ts). After changing research presets or roles, run `npm run build:dsh`, then run `node tests/e2e/test_dsh_research.mjs <installed-dsh-pkg-dir>` with the installed `@deepseek-ai/dsh` package directory, such as `"$(npm root -g)/@deepseek-ai/dsh"` for a global npm install.
 
 ```bash
