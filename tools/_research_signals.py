@@ -14,7 +14,7 @@ from _research_inputs import (
     research_symbol,
     text,
 )
-from _stock_codes import detect_market
+from _stock_codes import research_market
 
 
 def capacity(p):
@@ -60,17 +60,6 @@ def research_prices(bars, basis):
     if any("adjusted" in bar and bar["adjusted"] != basis for bar in bars):
         raise ValueError("inconsistent adjustment")
     return history
-
-
-def research_market(symbol):
-    if symbol.startswith("^"):
-        from stock_data import _REGION_INDEX_SYMBOLS
-
-        for region, indices in _REGION_INDEX_SYMBOLS.items():
-            if symbol in indices:
-                return region.upper()
-        raise ValueError("unknown index market")
-    return detect_market(symbol)
 
 
 def similarity(p):

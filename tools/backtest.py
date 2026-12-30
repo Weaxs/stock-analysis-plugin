@@ -37,8 +37,8 @@ from _backtest_portfolio import (
     _schedule_bucket as _schedule_bucket,
 )
 from _inproc import run_tool_fast as run_tool
+from _stock_codes import detect_market
 from _subproc import error_message, json_safe, utf8_stdio
-from stock_data import detect_market
 from technical import (
     bollinger_series,
     ema_series,

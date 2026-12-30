@@ -11,8 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _stock_codes import detect_market
 from _subproc import utf8_stdio
-from stock_data import detect_market
 
 ALL_MARKETS = ["A", "HK", "US", "JP", "KR", "TW"]
 

@@ -14,10 +14,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _data_quality import build_data_quality, extract_block_meta, summarize_data_quality
 from _inproc import run_tool_fast as _run_json  # noqa: E402
+from _stock_codes import detect_market  # noqa: E402
 from _subproc import scrub_secrets, utf8_stdio
 from gather import Collection
 from market_review import review_market
-from stock_data import detect_market  # noqa: E402
 from watchlist import analyze_watchlist, has_analysis_data, unique_symbols
 
 

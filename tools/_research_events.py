@@ -4,7 +4,7 @@ import math
 from copy import deepcopy
 
 from _research_inputs import fetch_dataset, integer, number, positive, prices, rows, text
-from _stock_codes import detect_market
+from _stock_codes import research_market
 
 
 def event_study(p):
@@ -12,7 +12,7 @@ def event_study(p):
     if "symbol" in p or "benchmark" in p:
         if "prices" in p or "benchmark_prices" in p:
             raise ValueError("choose symbols or explicit prices, not both")
-        if detect_market(p["symbol"]) != detect_market(p["benchmark"]):
+        if research_market(p["symbol"]) != research_market(p["benchmark"]):
             raise ValueError("stock and benchmark must belong to the same market")
         loaded = fetch_dataset(p["symbol"], p)
         benchmark = fetch_dataset(p["benchmark"], p)

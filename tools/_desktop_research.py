@@ -3,6 +3,7 @@
 from datetime import date, timedelta
 
 from _research_valuation_quality import INDUSTRY_APPLICABILITY, compute_extended_quality_metrics
+from _stock_codes import _US_CLASS_SHARE_RE, detect_market
 
 
 def ratio(a, b, scale=1):
@@ -146,7 +147,6 @@ def china_income(symbol, periods):
 
 
 def statements(symbol):
-    from _stock_codes import _US_CLASS_SHARE_RE
     from stock_data import DAY, _yf_dcf_inputs, cached
 
     # Cache a single dated snapshot. A partial info read must not poison subsequent attempts.
@@ -209,13 +209,13 @@ def history(symbol, metadata=None):
     import math
 
     import yfinance as yf
-    from stock_data import _yf_financial_symbol, detect_market
+    from stock_data import _yf_financial_symbol
     from value_data import completed_closes
 
     ticker = yf.Ticker(_yf_financial_symbol(symbol))
     # Close excludes dividends, consistent with the price indices used for event windows.
     table = ticker.history(period="2y", auto_adjust=False)
-    market = "HK" if symbol == "^HSI" else detect_market(symbol)
+    market = detect_market(symbol)
     market = "CN" if market == "A" else market
     closes = completed_closes(table["Close"], market)
     if metadata is not None:
@@ -283,7 +283,7 @@ def _nearby_close(prices, target):
 def expectations(symbol, cutoff=None):
     from _research_attribution import revisions
     from _research_inputs import iso_day
-    from stock_data import _analyst_consensus, detect_market
+    from stock_data import _analyst_consensus
     from trading_calendar import market_now
     from value_data import market_date
 
@@ -409,7 +409,6 @@ def _manual_events(symbol, rows, dates):
 
 def events(p):
     from _research_events import event_study
-    from _stock_codes import detect_market
 
     symbol = p["symbol"]
     index = {"A": "sh000300", "HK": "^HSI", "US": "^GSPC"}[detect_market(symbol)]
@@ -463,7 +462,7 @@ def events(p):
 
 def earnings_details(symbol, reports, dates):
     """Provider's retrospective series has no dated consensus archive."""
-    from stock_data import _parse_float, _sanitize, _yf_financial_symbol, detect_market
+    from stock_data import _parse_float, _sanitize, _yf_financial_symbol
     from value_data import _with_sessions, market_date
 
     if reports is None:

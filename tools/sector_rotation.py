@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _inproc import run_tool_fast as run_tool
+from _stock_codes import detect_market
 from _subproc import utf8_stdio
 
 CALENDARS = {"A": "XSHG", "HK": "XHKG", "US": "XNYS", "JP": "XTKS", "KR": "XKRX", "TW": "XTAI"}
@@ -124,7 +125,6 @@ def number(value, minimum, maximum):
 
 
 def symbol_code(value):
-    from stock_data import detect_market
     from trend_strategy import request_symbol
 
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,19}", value):
@@ -144,8 +144,6 @@ def symbol_code(value):
 
 
 def fetch_dataset(symbol, count):
-    from stock_data import detect_market
-
     bars = run_tool("stock_data.py", ["kline", symbol, "--period", "daily", "--count", str(count)], timeout=30)
     if not isinstance(bars, list) or not bars or len(bars) > count:
         raise ValueError("History unavailable")
@@ -166,7 +164,6 @@ def fetch_dataset(symbol, count):
 def backtest(payload):
     import exchange_calendars as xcals
     import pandas as pd
-    from stock_data import detect_market
 
     fields = {
         "datasets",

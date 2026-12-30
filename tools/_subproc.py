@@ -1,7 +1,7 @@
 """Shared subprocess helper for tools that call sibling CLIs (stock_data.py etc.).
 
 Imported flat (`from _subproc import ...`): each importer puts its own directory
-on sys.path first (the `from stock_data import ...` precedent in anomaly_detect.py),
+on sys.path first (the `from _stock_codes import ...` precedent in anomaly_detect.py),
 so this resolves both when a tool runs as a script (sys.path[0] = tools/) and when
 pytest imports it as tools.*.
 """

@@ -15,9 +15,22 @@ _US_CLASS_SHARE_RE = re.compile(r"[A-Z][A-Z0-9-]*[.-][ABC]", re.IGNORECASE)
 _TENCENT_HK_INDEX = {"^HSTECH": "hkHSTECH"}
 
 
+# region -> {index symbol -> display name}; CN is handled separately via akshare.
+_REGION_INDEX_SYMBOLS = {
+    "hk": {"^HSI": "恒生指数", "^HSCE": "恒生国企指数", "^HSTECH": "恒生科技指数"},
+    "us": {"^DJI": "道琼斯", "^IXIC": "纳斯达克", "^GSPC": "标普500", "^RUT": "罗素2000"},
+    "jp": {"^N225": "日经225", "^TOPX": "东证指数"},
+    "kr": {"^KS11": "韩国KOSPI", "^KQ11": "韩国KOSDAQ"},
+    "tw": {"^TWII": "台湾加权指数"},
+}
+_INDEX_MARKETS = {symbol: region.upper() for region, symbols in _REGION_INDEX_SYMBOLS.items() for symbol in symbols}
+
+
 def detect_market(symbol: str) -> str:
-    s = symbol.upper()
-    if _A_PREFIXED_RE.fullmatch(symbol):
+    s = symbol.strip().upper()
+    if s in _INDEX_MARKETS:
+        return _INDEX_MARKETS[s]
+    if _A_PREFIXED_RE.fullmatch(s):
         return "A"
     if s.endswith(".HK"):
         return "HK"
@@ -27,9 +40,17 @@ def detect_market(symbol: str) -> str:
         return "KR"
     if s.endswith((".TW", ".TWO")):
         return "TW"
-    if re.match(r"^\d{6}$", symbol):
+    if re.fullmatch(r"\d{6}", s):
         return "A"
     return "US"
+
+
+def research_market(symbol: str) -> str:
+    """Comparisons require a known market even when a provider accepts an arbitrary index ticker."""
+    symbol = symbol.strip()
+    if symbol.startswith("^") and symbol.upper() not in _INDEX_MARKETS:
+        raise ValueError("unknown index market")
+    return detect_market(symbol)
 
 
 def normalize_stock_code(symbol: str) -> dict:

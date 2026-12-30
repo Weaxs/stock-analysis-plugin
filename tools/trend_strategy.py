@@ -16,8 +16,8 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _inproc import run_tool_fast as run_tool
+from _stock_codes import detect_market
 from _subproc import utf8_stdio
-from stock_data import detect_market
 from technical import _trend_prices, ma_series
 
 MODEL = "sma200_risk_budget"

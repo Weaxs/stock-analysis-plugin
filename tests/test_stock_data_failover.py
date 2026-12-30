@@ -2252,6 +2252,11 @@ class TestKlineYfFailoverExtended:
 class TestNewMarketKlineChain:
     """JP/KR/TW kline/quote should use yfinance only — finnhub/longbridge/alphavantage don't cover them."""
 
+    @patch("tools.stock_data._kline_yfinance", return_value=[{"close": 100}])
+    def test_hsi_still_uses_yahoo_index_ticker(self, mock_yf):
+        assert kline_yf("^HSI", "daily", 10) == [{"close": 100}]
+        mock_yf.assert_called_once_with("^HSI", "daily", 10)
+
     @patch("tools.stock_data._kline_finnhub")
     @patch("tools.stock_data._kline_yfinance")
     def test_jp_kline_yfinance_only(self, mock_yf, mock_fh):

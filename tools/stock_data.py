@@ -30,6 +30,7 @@ from _cache import DAY, WEEK, cached, cached_values  # noqa: E402
 from _stock_codes import (  # noqa: E402
     _A_INDEX_RE,
     _A_PREFIXED_RE,
+    _REGION_INDEX_SYMBOLS,
     _TENCENT_HK_INDEX,
     _cn_code,
     detect_market,
@@ -994,11 +995,7 @@ def cmd_quote(args):
     watchlist = getattr(args, "watchlist", False)
     if re.fullmatch(r"TIAA\d{6}", args.symbol, re.IGNORECASE):
         return _quote_tiaa(args.symbol.upper(), include_disclosures=not watchlist)
-    # detect_market reads every ^index as US; known region indices keep their own calendar for freshness.
-    market = next(
-        (region.upper() for region, symbols in _REGION_INDEX_SYMBOLS.items() if args.symbol.upper() in symbols),
-        None,
-    ) or detect_market(args.symbol)
+    market = detect_market(args.symbol)
     # Preserve explicit exchange prefixes for stocks and indices sharing a fund code.
     fund_fallback = watchlist and re.fullmatch(r"[0-9]{6}", args.symbol)
     symbol = _cn_code(args.symbol) if fund_fallback else args.symbol
@@ -1941,15 +1938,6 @@ def cmd_market_snapshot(args):
 
 
 # --------------- market_indices ---------------
-
-# region -> {index symbol -> display name}; CN is handled separately via akshare.
-_REGION_INDEX_SYMBOLS = {
-    "hk": {"^HSI": "恒生指数", "^HSCE": "恒生国企指数", "^HSTECH": "恒生科技指数"},
-    "us": {"^DJI": "道琼斯", "^IXIC": "纳斯达克", "^GSPC": "标普500", "^RUT": "罗素2000"},
-    "jp": {"^N225": "日经225", "^TOPX": "东证指数"},
-    "kr": {"^KS11": "韩国KOSPI", "^KQ11": "韩国KOSDAQ"},
-    "tw": {"^TWII": "台湾加权指数"},
-}
 
 
 def _quote_tencent_hk_index(symbol: str) -> dict:
