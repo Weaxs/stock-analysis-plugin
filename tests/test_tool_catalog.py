@@ -1,0 +1,88 @@
+"""Check the shared dispatch against real CLI parsers without executing any analysis."""
+
+import argparse
+import runpy
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from hermes.schemas import TOOL_SCHEMAS
+from hermes.tools import _TOOL_DISPATCH, _expand_tokens
+
+ROOT = Path(__file__).resolve().parents[1]
+SYNC = runpy.run_path(str(ROOT / "scripts/sync-tool-catalog.py"))
+
+
+@pytest.mark.parametrize(
+    "spec, message",
+    [
+        ({"args": ["quote"]}, "not forwarded"),
+        ({"args": ["quote", {"pos": "typo"}]}, "unknown"),
+        ({"args": ["quote", {"if_truthy": "symbol", "then": [], "else": []}]}, "not forwarded"),
+        ({"args": ["quote"], "input": "self"}, "input_path"),
+        ({"args": ["quote", {"flag": "--input", "input_path": True}]}, "input_path"),
+        ({"args": ["quote", {"param": "symbol"}]}, "not forwarded"),
+        ({"args": ["quote", {"pos": "symbol", "default": "typo"}]}, "default"),
+    ],
+)
+def test_catalog_rejects_drift(spec, message):
+    schema = {"name": "get_quote", "parameters": {"properties": {"symbol": {"type": "string", "enum": ["AAPL"]}}}}
+    with pytest.raises(ValueError, match=message):
+        SYNC["validate_dispatch"](schema, spec)
+
+
+class ParserReady(BaseException):
+    """Escape even CLIs that translate application exceptions into error JSON."""
+
+
+def _capture(parser, *args, **kwargs):
+    raise ParserReady(parser)
+
+
+def _cli_parser(script):
+    with (
+        patch.object(sys, "path", sys.path.copy()),
+        patch.object(argparse.ArgumentParser, "parse_args", _capture),
+        pytest.raises(ParserReady) as ready,
+    ):
+        runpy.run_path(str(ROOT / "tools" / script))["main"]()
+    return ready.value.args[0]
+
+
+def _parse(parser, tokens, args):
+    argv = []
+    assert _expand_tokens(tokens, args, "input.json", argv) is None
+    return parser.parse_args(list(map(str, argv)))
+
+
+def test_shared_dispatch_matches_real_commands_and_defaults():
+    parsers = {}
+    for schema in TOOL_SCHEMAS:
+        name, params = schema["name"], schema["parameters"]
+        spec = _TOOL_DISPATCH[name]
+        script, tokens = spec["script"], spec["args"]
+        if script not in parsers:
+            parsers[script] = _cli_parser(script)
+        parser = parsers[script]
+        # Compare argparse's actual converted defaults to an omitted-parameter host call.
+        sample = {
+            key: prop["enum"][0]
+            if "enum" in prop
+            else {"boolean": True, "number": 2, "integer": 2}.get(prop.get("type"), "x")
+            for key, prop in params["properties"].items()
+        }
+        required = {k: sample[k] for k in params.get("required", [])}
+        cli_defaults = [tokens[0]] + [t for t in tokens[1:] if not isinstance(t, dict) or "default" not in t]
+        parsed = _parse(parser, tokens, required)
+        assert parsed == _parse(parser, cli_defaults, required), name
+        if "input" in spec:
+            assert str(parsed.input) == "input.json", name
+        # Exercise optional flags, both conditional routes, and every dynamic subcommand.
+        if isinstance(tokens[0], dict):
+            key = tokens[0]["pos"]
+            for command in params["properties"][key]["enum"]:
+                _parse(parser, tokens, {**sample, key: command})
+        else:
+            _parse(parser, tokens, sample)
