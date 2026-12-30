@@ -1495,7 +1495,7 @@ def cmd_fundamental_context(args):
                             "net_margin": providers._sanitize(r0.get("销售净利率(%)")),
                             "report_date": providers._sanitize(r0.get("日期")),
                         }
-                    if "growth" in sections and len(df) >= 2:
+                    if "growth" in sections:
                         growth = {}
                         for field, key in [
                             ("主营业务收入增长率(%)", "revenue_yoy"),

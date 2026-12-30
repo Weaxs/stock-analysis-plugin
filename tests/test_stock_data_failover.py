@@ -438,6 +438,19 @@ class TestFundamentalContext:
             assert exc.value.code == 1
             assert "error" in json.loads(capsys.readouterr().out)
 
+    def test_cli_uses_reported_growth_from_a_single_period(self, monkeypatch, capsys):
+        import pandas as pd
+
+        from tools import stock_data
+
+        frame = pd.DataFrame({"日期": ["2026-03-31"], "主营业务收入增长率(%)": [0], "净利润增长率(%)": [12]})
+        monkeypatch.setattr(stock_data, "_financials_a_frame", lambda symbol: frame)
+        monkeypatch.setattr(sys, "argv", ["stock_data.py", "fundamental_context", "600519", "--sections", "growth"])
+        stock_data.main()
+        result = json.loads(capsys.readouterr().out)
+        assert result["growth"] == {"revenue_yoy": 0, "net_income_yoy": 12}
+        assert "warnings" not in result
+
     @pytest.mark.parametrize("pe", [None, 0])
     def test_cli_requires_data_beyond_metadata_and_empty_rows(self, pe, monkeypatch, capsys):
         import pandas as pd
