@@ -410,6 +410,36 @@ class TestKlineFinnhub:
 
 
 class TestFundamentalContext:
+    @pytest.mark.parametrize("available", [True, False])
+    def test_cli_normalizes_symbol_and_reports_missing_sections(self, available, monkeypatch, capsys):
+        import pandas as pd
+
+        from tools import stock_data
+
+        def fetch(symbol):
+            assert symbol == "600519"
+            if not available:
+                raise ValueError("unavailable")
+            return pd.DataFrame({"净资产收益率(%)": [12]})
+
+        monkeypatch.setattr(stock_data, "_financials_a_frame", fetch)
+        monkeypatch.setattr(
+            sys, "argv", ["stock_data.py", "fundamental_context", " 600519 ", "--sections", "profitability"]
+        )
+        if available:
+            stock_data.main()
+            assert json.loads(capsys.readouterr().out)["profitability"]["roe"] == 12
+        else:
+            with pytest.raises(SystemExit) as exc:
+                stock_data.main()
+            assert exc.value.code == 1
+            assert "error" in json.loads(capsys.readouterr().out)
+
+    def test_metadata_is_not_a_fundamental_section(self):
+        from tools import stock_data
+
+        assert "error" in stock_data.cmd_fundamental_context(Namespace(symbol="600519", sections="symbol"))
+
     def test_preserves_quote_pe_basis(self, monkeypatch):
         from tools import stock_data
 
@@ -422,6 +452,8 @@ class TestFundamentalContext:
         with patch.dict(sys.modules, {"akshare": mock_ak}):
             result = stock_data.cmd_fundamental_context(Namespace(symbol="600519"))
         assert result["valuation"]["pe_basis"] == "dynamic"
+        assert "error" not in result
+        assert all(section in result["warnings"][0] for section in ("dividends", "growth", "profitability"))
 
 
 class TestQuoteYfinance:
@@ -605,7 +637,18 @@ class TestCapitalFlowEfinance:
             _capital_flow_efinance("600519")
 
 
-@pytest.mark.parametrize("command", ["margin_trading", "capital_flow", "financials"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "margin_trading",
+        "capital_flow",
+        "financials",
+        "fundamental_context",
+        "chip_distribution",
+        "stock_info",
+        "resolve_stock_sectors",
+    ],
+)
 def test_stock_only_commands_reject_explicit_indices_before_provider_lookup(command, monkeypatch, capsys):
     from tools import stock_data
 
@@ -615,6 +658,9 @@ def test_stock_only_commands_reject_explicit_indices_before_provider_lookup(comm
     monkeypatch.setattr("_stock_providers._em_datacenter", unexpected)
     monkeypatch.setattr("_stock_providers._akshare_retry", unexpected)
     monkeypatch.setattr("_stock_financials._financials_without_dcf", unexpected)
+    monkeypatch.setattr(stock_data, "_financials_a_frame", unexpected)
+    monkeypatch.setattr(stock_data, "quote_a", unexpected)
+    monkeypatch.setattr(stock_data, "_resolve_stock_sectors", unexpected)
     monkeypatch.setattr(sys, "argv", ["stock_data.py", command, " sh000001 "])
     with pytest.raises(SystemExit) as exc:
         stock_data.main()

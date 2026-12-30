@@ -51,6 +51,11 @@ def is_index_symbol(symbol: str) -> bool:
     return symbol.startswith("^") or _A_INDEX_RE.fullmatch(symbol) is not None
 
 
+def is_a_share_listing(symbol: str) -> bool:
+    """The mainland stock and ETF feeds do not accept explicit indices."""
+    return detect_market(symbol) == "A" and not is_index_symbol(symbol)
+
+
 def research_market(symbol: str) -> str:
     """Comparisons require a known market even when a provider accepts an arbitrary index ticker."""
     symbol = symbol.strip()

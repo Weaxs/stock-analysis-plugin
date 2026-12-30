@@ -64,6 +64,14 @@ def _parse(parser, tokens, args):
     return parser.parse_args(list(map(str, argv)))
 
 
+def test_capabilities_dispatch_prefers_a_symbol_over_an_explicit_market():
+    spec = _TOOL_DISPATCH["get_market_capabilities"]
+    parser = _cli_parser(spec["script"])
+    assert _parse(parser, spec["args"], {"symbol": "^HSI"}).symbol == "^HSI"
+    assert _parse(parser, spec["args"], {"market": "HK"}).market == "HK"
+    assert _parse(parser, spec["args"], {"symbol": "^HSI", "market": "US"}).symbol == "^HSI"
+
+
 def test_shared_dispatch_matches_real_commands_and_defaults():
     # These choices are mandatory in the CLI, so only the host can supply their defaults.
     host_defaults = {
@@ -79,6 +87,8 @@ def test_shared_dispatch_matches_real_commands_and_defaults():
         if script not in parsers:
             parsers[script] = _cli_parser(script)
         parser = parsers[script]
+        if script in ("stock_data.py", "value_data.py"):
+            assert tokens[0] == name.removeprefix("get_"), name
         # Compare argparse's actual converted defaults to an omitted-parameter host call.
         sample = {
             key: prop["enum"][0]

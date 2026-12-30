@@ -32,6 +32,8 @@ from _stock_codes import (  # noqa: E402
     _A_PREFIXED_RE,
     _cn_code,
     detect_market,
+    is_a_share_listing,
+    is_index_symbol,
     normalize_stock_code,
 )
 from _stock_codes import calc_limit_price as calc_limit_price  # noqa: E402
@@ -1223,6 +1225,8 @@ def _resolve_leg_down(name: str) -> bool:
 
 
 def resolve_stock_sectors(symbol: str, info_map=None) -> dict:
+    if is_index_symbol(symbol):
+        return {"symbol": symbol, "error": "Sector membership requires a stock symbol"}
     # info_map only saves the em leg's fetch on a miss; the result is the same, so share the cache.
     return cached(f"stock-sectors:{symbol}", WEEK, lambda: _resolve_stock_sectors(symbol, info_map))
 
@@ -1313,6 +1317,8 @@ def _resolve_stock_sectors(symbol: str, info_map=None) -> dict:
 
 
 def cmd_stock_info(args):
+    if is_index_symbol(args.symbol):
+        return {"error": "Stock information requires a stock symbol"}
     market = detect_market(args.symbol)
     try:
         if market == "A":
@@ -1408,7 +1414,7 @@ def cmd_stock_info(args):
 
 
 def cmd_chip_distribution(args):
-    if detect_market(args.symbol) != "A":
+    if not is_a_share_listing(args.symbol):
         return {"error": "chip_distribution only available for A-shares"}
     try:
         import akshare as ak
@@ -1451,17 +1457,16 @@ def cmd_chip_distribution(args):
 
 
 def cmd_fundamental_context(args):
-    if detect_market(args.symbol) != "A":
+    if not is_a_share_listing(args.symbol):
         return {"error": "fundamental_context only available for A-shares"}
     try:
         from concurrent.futures import ThreadPoolExecutor
 
         raw_sections = getattr(args, "sections", None)
-        sections = (
-            {s.strip() for s in raw_sections.split(",") if s.strip()}
-            if raw_sections
-            else {"valuation", "profitability", "growth", "dividends"}
-        )
+        supported = {"valuation", "profitability", "growth", "dividends"}
+        sections = {s.strip() for s in raw_sections.split(",") if s.strip()} if raw_sections else supported
+        if not sections or not sections <= supported:
+            return {"error": "Expected valuation, profitability, growth or dividends"}
         result = {"symbol": args.symbol}
 
         def fetch_valuation():
@@ -1550,6 +1555,11 @@ def cmd_fundamental_context(args):
         if collected.get("dividends") is not None:
             result["dividends"] = collected["dividends"]
 
+        missing = sorted(section for section in sections if not result.get(section))
+        if len(missing) == len(sections):
+            result["error"] = "No requested fundamental data available"
+        elif missing:
+            result["warnings"] = [f"Unavailable fundamental data: {', '.join(missing)}"]
         return result
     except Exception as e:
         return {"error": error_message(e)}
@@ -1696,6 +1706,9 @@ def cmd_income_flow(args):
 
 
 def execute(args: argparse.Namespace):
+    # CLI and in-process callers must route the exact symbol passed to each data source.
+    if getattr(args, "symbol", None):
+        args.symbol = args.symbol.strip()
     dispatch = {
         "kline": cmd_kline,
         "quote": cmd_quote,

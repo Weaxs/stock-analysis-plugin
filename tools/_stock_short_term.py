@@ -4,7 +4,7 @@ import re
 from datetime import datetime, timedelta
 
 import _stock_providers as providers
-from _stock_codes import _cn_code, detect_market, is_index_symbol
+from _stock_codes import _cn_code, is_a_share_listing
 from _subproc import error_message, socket_timeout
 
 
@@ -299,7 +299,7 @@ def cmd_margin_trading(args):
 
     One server-filtered eastmoney query returns exactly this stock's rows (两融明细 T 日晚间才发布 —
     a morning run ends at the previous day)."""
-    if detect_market(args.symbol) != "A" or is_index_symbol(args.symbol):
+    if not is_a_share_listing(args.symbol):
         return {"error": "margin_trading only available for A-shares"}
     days = getattr(args, "days", 10)
     if days < 1:
