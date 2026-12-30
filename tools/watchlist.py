@@ -17,6 +17,11 @@ from _subproc import error_message, utf8_stdio
 from gather import Collection, gather_analysis
 
 MAX_WATCHLIST = 30
+# Match String.trim() in dashboard/watchlist-store.ts, including a pasted BOM, excluding U+0085 and C0 separators.
+_WATCHLIST_WHITESPACE = (
+    "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007"
+    "\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
 
 
 def has_analysis_data(data) -> bool:
@@ -100,7 +105,7 @@ def get_watchlist() -> dict:
     for value in values:
         if not isinstance(value, str):
             raise ValueError("Watchlist symbols must be strings")
-        upper = value.strip().upper()
+        upper = value.strip(_WATCHLIST_WHITESPACE).upper()
         if not re.fullmatch(r"[A-Z0-9][A-Z0-9.-]{0,31}", upper):
             raise ValueError("Watchlist contains an invalid symbol")
         symbol = upper.lower() if re.fullmatch(r"(?:SH|SZ|BJ)[0-9]{6}", upper) else upper

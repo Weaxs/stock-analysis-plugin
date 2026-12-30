@@ -225,7 +225,7 @@ def fraction_to_json_number(value, rounding=None):
 
 
 def fetch_dataset(symbol, p):
-    from backtest import fetch_kline
+    from _price_data import fetch_kline, series_basis
 
     symbol = text(symbol, "symbol")
     start = date.fromisoformat(p["start_date"]).isoformat()
@@ -237,11 +237,10 @@ def fetch_dataset(symbol, p):
         raise ValueError("No price data in requested range")
     frame["date"] = frame["date"].dt.strftime("%Y-%m-%d")
     bars = frame.to_dict("records")
-    basis = sorted({bar["adjusted"] for bar in bars if isinstance(bar.get("adjusted"), str) and bar["adjusted"]})
     return {
         "symbol": symbol,
         "bars": bars,
-        "price_basis": ",".join(basis) if basis else "unspecified_provider_basis",
+        "price_basis": series_basis(frame, allow_unknown=True),
         "coverage": {
             "requested_start": start,
             "requested_end": end,

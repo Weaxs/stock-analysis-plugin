@@ -2363,6 +2363,76 @@ def test_undefined_backtest_ratio_remains_null_without_rejecting_valid_run():
     assert candidate["metrics"]["profit_loss_ratio"] is None
 
 
+@pytest.mark.parametrize("stock,benchmark", [("0700.HK", "^HSI"), ("AAPL", "^GSPC")])
+def test_event_study_compares_yahoo_stock_returns_to_raw_index_points(stock, benchmark, tmp_path, monkeypatch):
+    (tmp_path / "yfinance.py").write_text(
+        """import pandas as pd
+
+def download(symbol, *, auto_adjust, **kwargs):
+    return pd.DataFrame({
+        "Date": pd.to_datetime(["2026-01-05", "2026-01-06"]),
+        "Close": [100, 110 if auto_adjust else 101],
+    })
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("STOCK_CACHE_DIR", str(tmp_path / "cache"))
+    code, result = invoke(
+        "event_study",
+        {
+            "symbol": stock,
+            "benchmark": benchmark,
+            "start_date": "2026-01-05",
+            "end_date": "2026-01-06",
+            "event_dates": ["2026-01-06"],
+        },
+    )
+    assert code == 0, result
+    assert result["price_basis"] == "stock:total_return; benchmark:none"
+    assert result["events"][0]["windows"][0]["excess_return_pct"] == pytest.approx(9)
+    assert any(f"{stock}=total_return" in w and f"{benchmark}=none" in w for w in result["warnings"])
+
+
+@pytest.mark.parametrize(
+    "symbol,benchmark,allowed",
+    [("0700.HK", "^HSI", True), ("AAPL", "^HSI", False), ("AAPL", "^NOT_AN_INDEX", False)],
+)
+def test_event_study_checks_index_market_before_fetch(symbol, benchmark, allowed, monkeypatch, capsys):
+    fetched = []
+
+    def provider_process(argv, **kwargs):
+        fetched.append(argv[3])
+        basis = "none" if argv[3] == benchmark else "total_return"
+        bars = [
+            {"date": "2026-01-05", "close": 10, "adjusted": basis},
+            {"date": "2026-01-06", "close": 11, "adjusted": basis},
+        ]
+        return SimpleNamespace(returncode=0, stdout=json.dumps(bars), stderr="")
+
+    payload = {
+        "symbol": symbol,
+        "benchmark": benchmark,
+        "start_date": "2026-01-05",
+        "end_date": "2026-01-06",
+        "event_dates": ["2026-01-06"],
+    }
+    monkeypatch.setattr(subprocess, "run", provider_process)
+    monkeypatch.setattr(sys, "argv", [str(SCRIPT), "event_study"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    with pytest.raises(SystemExit) as exited:
+        runpy.run_path(str(SCRIPT), run_name="__main__")
+    result = json.loads(capsys.readouterr().out)
+    assert fetched == ([symbol, benchmark] if allowed else [])
+    if allowed:
+        assert exited.value.code == 0
+        assert result["events"][0]["windows"][0]["excess_return_pct"] == 0
+        assert result["price_basis"] == "stock:total_return; benchmark:none"
+        assert any("0700.HK=total_return" in w and "^HSI=none" in w for w in result["warnings"])
+    else:
+        assert exited.value.code != 0 and "error" in result
+
+
 @pytest.mark.parametrize("command", ["event_study", "robustness", "factor", "similarity"])
 def test_symbol_based_cli_reuses_python_data_collection(command, make_kline_data, monkeypatch, capsys):
     bars = make_kline_data(60)

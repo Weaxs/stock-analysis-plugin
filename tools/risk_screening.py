@@ -26,8 +26,8 @@ from _risk_form4 import (
     _f4_tx_date_iso,
     _safe_float,
 )
+from _stock_codes import detect_market
 from _subproc import utf8_stdio
-from stock_data import detect_market
 from trading_calendar import market_now
 
 # --------------- Check 1: Valuation ---------------

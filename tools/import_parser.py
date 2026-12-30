@@ -12,9 +12,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _stock_codes import detect_market  # noqa: E402
 from _subproc import utf8_stdio  # noqa: E402
 from name_resolver import resolve  # noqa: E402
-from stock_data import detect_market  # noqa: E402
 
 # regex patterns
 RE_A_CODE = re.compile(r"(?<!\d)(\d{6})(?!\d)")

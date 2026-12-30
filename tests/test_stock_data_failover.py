@@ -263,12 +263,13 @@ def test_hk_indices_read_hang_seng_tech_from_tencent(mock_yfinance):
     assert tech["data_as_of"] == "2026-11-13T13:26:58+08:00"
 
 
-def test_hang_seng_tech_quote_uses_tencent(mock_yfinance):
+@pytest.mark.parametrize("symbol", ["^HSTECH", " ^HSTECH "])
+def test_hang_seng_tech_quote_uses_tencent(mock_yfinance, symbol):
     with (
         patch("requests.get", return_value=_hstech_tencent_quote()) as get,
-        patch("tools.stock_data._quote_stale_marker", return_value=None) as marker,
+        patch("_stock_quotes._quote_stale_marker", return_value=None) as marker,
     ):
-        result = cmd_quote(Namespace(symbol="^HSTECH"))
+        result = cmd_quote(Namespace(symbol=symbol))
 
     mock_yfinance.Ticker.assert_not_called()
     marker.assert_called_once_with("HK")
@@ -281,14 +282,15 @@ def test_hang_seng_tech_quote_uses_tencent(mock_yfinance):
     )
 
 
-def test_hang_seng_tech_kline_uses_tencent_raw_points(mock_yfinance):
+@pytest.mark.parametrize("symbol", ["^HSTECH", " ^HSTECH "])
+def test_hang_seng_tech_kline_uses_tencent_raw_points(mock_yfinance, symbol):
     rows = [
         ["2026-11-12", "3950", "3931.93", "3960", "3900", "100"],
         ["2026-11-13", "3918.21", "3838.33", "3938.39", "3838.03", "90"],
     ]
     body = {"code": 0, "data": {"hkHSTECH": {"day": rows}}}
     with patch("requests.get", return_value=MagicMock(json=lambda: body)) as get:
-        result = cmd_kline(Namespace(symbol="^HSTECH", period="daily", count=2))
+        result = cmd_kline(Namespace(symbol=symbol, period="daily", count=2))
 
     mock_yfinance.Ticker.assert_not_called()
     assert get.call_args.kwargs["params"]["param"].startswith("hkHSTECH,day,")
@@ -324,6 +326,9 @@ class TestKlineYfinance:
         mock_yfinance.download.return_value = pd.DataFrame()
         with pytest.raises(ValueError, match="empty data"):
             _kline_yfinance("AAPL", "daily", 10)
+
+
+FINNHUB_HK_TICKERS = [("0700.HK", "0700"), ("000700.hk", "0700"), ("10700.HK", "10700")]
 
 
 class TestKlineFinnhub:
@@ -366,8 +371,8 @@ class TestKlineFinnhub:
             "v": [1000],
             "t": [timestamp],
         }
-        monkeypatch.setattr(stock_data, "_kline_yfinance", MagicMock(side_effect=ValueError("offline")))
-        monkeypatch.setattr(stock_data, "_kline_tencent", MagicMock(side_effect=ValueError("offline")))
+        monkeypatch.setattr("_stock_klines._kline_yfinance", MagicMock(side_effect=ValueError("offline")))
+        monkeypatch.setattr("_stock_klines._kline_tencent", MagicMock(side_effect=ValueError("offline")))
         try:
             with patch.dict(os.environ, {"FINNHUB_API_KEY": "test_key", "TZ": tz}):
                 time.tzset()
@@ -390,7 +395,8 @@ class TestKlineFinnhub:
             _kline_finnhub("AAPL", "daily", 10)
 
     @patch.dict("os.environ", {"FINNHUB_API_KEY": "test_key"})
-    def test_hk_suffix_removed(self, mock_finnhub):
+    @pytest.mark.parametrize(("symbol", "expected"), FINNHUB_HK_TICKERS)
+    def test_hk_suffix_removed(self, mock_finnhub, symbol, expected):
         mock_client = MagicMock()
         mock_finnhub.Client.return_value = mock_client
         mock_client.stock_candles.return_value = {
@@ -402,12 +408,106 @@ class TestKlineFinnhub:
             "v": [1000],
             "t": [1716000000],
         }
-        _kline_finnhub("0700.HK", "daily", 5)
+        _kline_finnhub(symbol, "daily", 5)
         call_args = mock_client.stock_candles.call_args
-        assert call_args[0][0] == "0700"
+        assert call_args[0][0] == expected
 
 
 class TestFundamentalContext:
+    @pytest.mark.parametrize("available", [True, False])
+    def test_cli_normalizes_symbol_and_reports_missing_sections(self, available, monkeypatch, capsys):
+        import pandas as pd
+
+        from tools import stock_data
+
+        def fetch(symbol):
+            assert symbol == "600519"
+            if not available:
+                raise ValueError("unavailable")
+            return pd.DataFrame({"净资产收益率(%)": [12]})
+
+        monkeypatch.setattr(stock_data, "_financials_a_frame", fetch)
+        monkeypatch.setattr(
+            sys, "argv", ["stock_data.py", "fundamental_context", " 600519 ", "--sections", "profitability"]
+        )
+        if available:
+            stock_data.main()
+            assert json.loads(capsys.readouterr().out)["profitability"]["roe"] == 12
+        else:
+            with pytest.raises(SystemExit) as exc:
+                stock_data.main()
+            assert exc.value.code == 1
+            assert "error" in json.loads(capsys.readouterr().out)
+
+    def test_cli_uses_reported_growth_from_a_single_period(self, monkeypatch, capsys):
+        import pandas as pd
+
+        from tools import stock_data
+
+        frame = pd.DataFrame({"日期": ["2026-03-31"], "主营业务收入增长率(%)": [0], "净利润增长率(%)": [12]})
+        monkeypatch.setattr(stock_data, "_financials_a_frame", lambda symbol: frame)
+        monkeypatch.setattr(sys, "argv", ["stock_data.py", "fundamental_context", "600519", "--sections", "growth"])
+        stock_data.main()
+        result = json.loads(capsys.readouterr().out)
+        assert result["growth"] == {"revenue_yoy": 0, "net_income_yoy": 12}
+        assert "warnings" not in result
+
+    @pytest.mark.parametrize("pe", [None, 0])
+    def test_cli_requires_data_beyond_metadata_and_empty_rows(self, pe, monkeypatch, capsys):
+        import pandas as pd
+
+        from tools import stock_data
+
+        monkeypatch.setattr(stock_data, "quote_a", lambda symbol: {"price": 10, "pe": pe, "pe_basis": "dynamic"})
+        financials = pd.DataFrame({"日期": ["2026-06-30", "2026-03-31"], "净利润增长率(%)": [float("nan"), 5]})
+        monkeypatch.setattr(stock_data, "_financials_a_frame", lambda symbol: financials)
+        monkeypatch.setattr("akshare.stock_history_dividend_detail", lambda **kw: pd.DataFrame({"报告期": [2025]}))
+        monkeypatch.setattr(sys, "argv", ["stock_data.py", "fundamental_context", "600519"])
+        if pe is None:
+            with pytest.raises(SystemExit) as exc:
+                stock_data.main()
+            assert exc.value.code == 1
+            assert "error" in json.loads(capsys.readouterr().out)
+        else:
+            stock_data.main()
+            result = json.loads(capsys.readouterr().out)
+            assert result["valuation"]["pe"] == 0
+            assert all(section in result["warnings"][0] for section in ("dividends", "growth", "profitability"))
+
+    @pytest.mark.parametrize(
+        ("row", "expected"),
+        [
+            (
+                {"公告日期": "2026-03-20", "送股": 0, "转增": 0, "派息": 5, "进度": "董事会预案", "股权登记日": None},
+                {"year": None, "plan": "每10股送0股、转增0股、派5元（税前），董事会预案", "record_date": None},
+            ),
+            (
+                {"报告期": "2024", "分红方案": "原始方案", "股权登记日": "2025-06-01"},
+                {"year": "2024", "plan": "原始方案", "record_date": "2025-06-01"},
+            ),
+        ],
+    )
+    def test_cli_keeps_dividend_plans_with_or_without_a_record_date(self, row, expected, monkeypatch, capsys):
+        import pandas as pd
+
+        from tools import stock_data
+
+        dividends = MagicMock(return_value=pd.DataFrame([row]))
+        monkeypatch.setattr("akshare.stock_history_dividend_detail", dividends)
+        monkeypatch.setattr(
+            sys, "argv", ["stock_data.py", "fundamental_context", "sh600519", "--sections", "dividends"]
+        )
+        stock_data.main()
+        result = json.loads(capsys.readouterr().out)
+        assert result["dividends"] == [expected]
+        assert result["symbol"] == "sh600519"
+        dividends.assert_called_once_with(symbol="600519", indicator="分红")
+
+    def test_metadata_is_not_a_fundamental_section(self):
+        from tools import stock_data
+
+        assert "error" in stock_data.cmd_fundamental_context(Namespace(symbol="600519", sections="symbol"))
+
     def test_preserves_quote_pe_basis(self, monkeypatch):
         from tools import stock_data
 
@@ -420,6 +520,8 @@ class TestFundamentalContext:
         with patch.dict(sys.modules, {"akshare": mock_ak}):
             result = stock_data.cmd_fundamental_context(Namespace(symbol="600519"))
         assert result["valuation"]["pe_basis"] == "dynamic"
+        assert "error" not in result
+        assert all(section in result["warnings"][0] for section in ("dividends", "growth", "profitability"))
 
 
 class TestQuoteYfinance:
@@ -485,7 +587,8 @@ class TestQuoteFinnhub:
             _quote_finnhub("INVALID")
 
     @patch.dict("os.environ", {"FINNHUB_API_KEY": "test_key"})
-    def test_hk_suffix_removed(self, mock_finnhub):
+    @pytest.mark.parametrize(("symbol", "expected"), FINNHUB_HK_TICKERS)
+    def test_hk_suffix_removed(self, mock_finnhub, symbol, expected):
         mock_client = MagicMock()
         mock_finnhub.Client.return_value = mock_client
         mock_client.quote.return_value = {
@@ -497,32 +600,32 @@ class TestQuoteFinnhub:
             "o": 348.0,
             "pc": 345.0,
         }
-        _quote_finnhub("0700.HK")
-        mock_client.quote.assert_called_with("0700")
+        assert _quote_finnhub(symbol)["symbol"] == symbol
+        mock_client.quote.assert_called_with(expected)
 
 
 class TestKlineYfFailover:
-    @patch("tools.stock_data._kline_finnhub")
-    @patch("tools.stock_data._kline_yfinance")
+    @patch("_stock_klines._kline_finnhub")
+    @patch("_stock_klines._kline_yfinance")
     def test_yfinance_success_no_finnhub(self, mock_yf, mock_fh):
         mock_yf.return_value = [{"close": 100}]
         result = kline_yf("AAPL", "daily", 10)
         assert result == [{"close": 100}]
         mock_fh.assert_not_called()
 
-    @patch("tools.stock_data._kline_finnhub")
-    @patch("tools.stock_data._kline_yfinance")
+    @patch("_stock_klines._kline_finnhub")
+    @patch("_stock_klines._kline_yfinance")
     def test_yfinance_fails_finnhub_used(self, mock_yf, mock_fh):
         mock_yf.side_effect = ValueError("yfinance down")
         mock_fh.return_value = [{"close": 200}]
         result = kline_yf("AAPL", "daily", 10)
         assert result == [{"close": 200}]
 
-    @patch("tools.stock_data._kline_tencent", MagicMock(side_effect=ValueError("tencent down")))
-    @patch("tools.stock_data._kline_alphavantage")
-    @patch("tools.stock_data._kline_longbridge")
-    @patch("tools.stock_data._kline_finnhub")
-    @patch("tools.stock_data._kline_yfinance")
+    @patch("_stock_klines._kline_tencent", MagicMock(side_effect=ValueError("tencent down")))
+    @patch("_stock_klines._kline_alphavantage")
+    @patch("_stock_klines._kline_longbridge")
+    @patch("_stock_klines._kline_finnhub")
+    @patch("_stock_klines._kline_yfinance")
     def test_both_fail_raises(self, mock_yf, mock_fh, mock_lb, mock_av):
         mock_yf.side_effect = ValueError("yf down")
         mock_fh.side_effect = ValueError("fh down")
@@ -536,7 +639,7 @@ class TestQuoteYfFailover:
     @pytest.mark.parametrize("price", [None, 0, -1, float("nan"), float("inf"), True, "bad"])
     def test_invalid_yahoo_price_uses_hk_backup(self, mock_yfinance, price):
         mock_yfinance.Ticker.return_value.info = {"regularMarketPrice": price}
-        with patch("tools.stock_data._quote_tencent", return_value={"price": 345}):
+        with patch("_stock_quotes._quote_tencent", return_value={"price": 345}):
             quote = quote_yf("00700.HK", evidence=True)
         assert (quote["price"], quote["source"]) == (345, "tencent")
 
@@ -544,27 +647,27 @@ class TestQuoteYfFailover:
         mock_yfinance.Ticker.return_value.info = {"regularMarketPrice": None, "currentPrice": 345}
         assert _quote_yfinance("00700.HK")["price"] == 345
 
-    @patch("tools.stock_data._quote_finnhub")
-    @patch("tools.stock_data._quote_yfinance")
+    @patch("_stock_quotes._quote_finnhub")
+    @patch("_stock_quotes._quote_yfinance")
     def test_yfinance_success_no_finnhub(self, mock_yf, mock_fh):
         mock_yf.return_value = {"price": 150}
         result = quote_yf("AAPL")
         assert result == {"price": 150}
         mock_fh.assert_not_called()
 
-    @patch("tools.stock_data._quote_finnhub")
-    @patch("tools.stock_data._quote_yfinance")
+    @patch("_stock_quotes._quote_finnhub")
+    @patch("_stock_quotes._quote_yfinance")
     def test_yfinance_fails_finnhub_used(self, mock_yf, mock_fh):
         mock_yf.side_effect = ValueError("yfinance down")
         mock_fh.return_value = {"price": 150}
         result = quote_yf("AAPL")
         assert result == {"price": 150}
 
-    @patch("tools.stock_data._quote_tencent", MagicMock(side_effect=ValueError("tencent down")))
-    @patch("tools.stock_data._quote_alphavantage")
-    @patch("tools.stock_data._quote_longbridge")
-    @patch("tools.stock_data._quote_finnhub")
-    @patch("tools.stock_data._quote_yfinance")
+    @patch("_stock_quotes._quote_tencent", MagicMock(side_effect=ValueError("tencent down")))
+    @patch("_stock_quotes._quote_alphavantage")
+    @patch("_stock_quotes._quote_longbridge")
+    @patch("_stock_quotes._quote_finnhub")
+    @patch("_stock_quotes._quote_yfinance")
     def test_both_fail_raises(self, mock_yf, mock_fh, mock_lb, mock_av):
         mock_yf.side_effect = ValueError("yf down")
         mock_fh.side_effect = RuntimeError("fh down")
@@ -603,8 +706,39 @@ class TestCapitalFlowEfinance:
             _capital_flow_efinance("600519")
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "margin_trading",
+        "capital_flow",
+        "financials",
+        "fundamental_context",
+        "chip_distribution",
+        "stock_info",
+        "resolve_stock_sectors",
+    ],
+)
+def test_stock_only_commands_reject_explicit_indices_before_provider_lookup(command, monkeypatch, capsys):
+    from tools import stock_data
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("index routed to a stock provider")
+
+    monkeypatch.setattr("_stock_providers._em_datacenter", unexpected)
+    monkeypatch.setattr("_stock_providers._akshare_retry", unexpected)
+    monkeypatch.setattr("_stock_financials._financials_without_dcf", unexpected)
+    monkeypatch.setattr(stock_data, "_financials_a_frame", unexpected)
+    monkeypatch.setattr(stock_data, "quote_a", unexpected)
+    monkeypatch.setattr(stock_data, "_resolve_stock_sectors", unexpected)
+    monkeypatch.setattr(sys, "argv", ["stock_data.py", command, " sh000001 "])
+    with pytest.raises(SystemExit) as exc:
+        stock_data.main()
+    assert exc.value.code == 1
+    assert "error" in json.loads(capsys.readouterr().out)
+
+
 class TestCmdCapitalFlowFailover:
-    @patch("tools.stock_data._capital_flow_efinance")
+    @patch("_stock_flows._capital_flow_efinance")
     @patch("_stock_providers._akshare_retry")
     def test_akshare_fails_efinance_used(self, mock_ak, mock_ef):
         mock_ak.side_effect = Exception("akshare down")
@@ -613,7 +747,7 @@ class TestCmdCapitalFlowFailover:
         result = cmd_capital_flow(args)
         assert result == [{"main_net_inflow": 500}]
 
-    @patch("tools.stock_data._capital_flow_efinance")
+    @patch("_stock_flows._capital_flow_efinance")
     @patch("_stock_providers._akshare_retry")
     def test_both_fail_returns_error(self, mock_ak, mock_ef):
         mock_ak.side_effect = Exception("akshare down")
@@ -1077,8 +1211,9 @@ class TestKlineAlphavantage:
     @patch("requests.get")
     def test_rate_limit_raises(self, mock_get):
         mock_get.return_value = MagicMock(json=lambda: {"Note": "API rate limit reached"})
-        with pytest.raises(ValueError, match="alphavantage returned no data"):
+        with pytest.raises(ValueError, match="alphavantage returned no data") as error:
             _kline_alphavantage("AAPL", "daily", 10)
+        assert "API rate limit reached" not in str(error.value)
 
 
 class TestQuoteAlphavantage:
@@ -1113,10 +1248,10 @@ class TestKlineAFailover:
     def test_explicit_index_uses_index_capable_sources_only(self):
         with (
             patch("_stock_providers._kline_akshare") as mock_ak,
-            patch("tools.stock_data._kline_tushare") as mock_ts,
+            patch("_stock_klines._kline_tushare") as mock_ts,
             patch("_stock_providers._kline_efinance") as mock_ef,
-            patch("tools.stock_data._kline_tencent", return_value=[{"close": 1}]),
-            patch("tools.stock_data._kline_sina"),
+            patch("_stock_klines._kline_tencent", return_value=[{"close": 1}]),
+            patch("_stock_klines._kline_sina"),
             patch("_stock_providers._kline_baostock"),
         ):
             assert kline_a("sh000001", "daily", 10) == [{"close": 1}]
@@ -1125,10 +1260,10 @@ class TestKlineAFailover:
         mock_ef.assert_not_called()
 
     @patch("_stock_providers._kline_baostock")
-    @patch("tools.stock_data._kline_sina")
-    @patch("tools.stock_data._kline_tencent")
+    @patch("_stock_klines._kline_sina")
+    @patch("_stock_klines._kline_tencent")
     @patch("_stock_providers._kline_efinance")
-    @patch("tools.stock_data._kline_tushare")
+    @patch("_stock_klines._kline_tushare")
     @patch("_stock_providers._kline_akshare")
     def test_akshare_success_others_not_called(self, mock_ak, mock_ts, mock_ef, mock_tx, mock_sina, mock_bs):
         mock_ak.return_value = [{"close": 100}]
@@ -1140,10 +1275,10 @@ class TestKlineAFailover:
         mock_sina.assert_not_called()
 
     @patch("_stock_providers._kline_baostock")
-    @patch("tools.stock_data._kline_sina")
-    @patch("tools.stock_data._kline_tencent")
+    @patch("_stock_klines._kline_sina")
+    @patch("_stock_klines._kline_tencent")
     @patch("_stock_providers._kline_efinance")
-    @patch("tools.stock_data._kline_tushare")
+    @patch("_stock_klines._kline_tushare")
     @patch("_stock_providers._kline_akshare")
     def test_falls_through_to_tencent(self, mock_ak, mock_ts, mock_ef, mock_tx, mock_sina, mock_bs):
         """The issue #25 scenario: all eastmoney-flavored sources down, tencent saves the day."""
@@ -1156,10 +1291,10 @@ class TestKlineAFailover:
         mock_sina.assert_not_called()
 
     @patch("_stock_providers._kline_baostock")
-    @patch("tools.stock_data._kline_sina")
-    @patch("tools.stock_data._kline_tencent")
+    @patch("_stock_klines._kline_sina")
+    @patch("_stock_klines._kline_tencent")
     @patch("_stock_providers._kline_efinance")
-    @patch("tools.stock_data._kline_tushare")
+    @patch("_stock_klines._kline_tushare")
     @patch("_stock_providers._kline_akshare")
     def test_falls_through_to_baostock_skipping_raw_sources(
         self, mock_ak, mock_ts, mock_ef, mock_tx, mock_sina, mock_bs
@@ -1175,10 +1310,10 @@ class TestKlineAFailover:
         mock_sina.assert_not_called()
 
     @patch("_stock_providers._kline_baostock")
-    @patch("tools.stock_data._kline_sina")
-    @patch("tools.stock_data._kline_tencent")
+    @patch("_stock_klines._kline_sina")
+    @patch("_stock_klines._kline_tencent")
     @patch("_stock_providers._kline_efinance")
-    @patch("tools.stock_data._kline_tushare")
+    @patch("_stock_klines._kline_tushare")
     @patch("_stock_providers._kline_akshare")
     def test_all_fail_raises_aggregated(self, mock_ak, mock_ts, mock_ef, mock_tx, mock_sina, mock_bs):
         mock_ak.side_effect = ValueError("ak down")
@@ -1203,7 +1338,7 @@ class TestQuoteAFailover:
         for name in ("tencent", "eastmoney", "tushare", "sina"):
             value = results.get(name, ValueError(f"{name} down"))
             kwargs = {"side_effect": value} if isinstance(value, Exception) else {"return_value": value}
-            mocks[name] = patch(f"tools.stock_data._quote_{name}", **kwargs).start()
+            mocks[name] = patch(f"_stock_quotes._quote_{name}", **kwargs).start()
         return mocks
 
     def teardown_method(self):
@@ -2144,10 +2279,10 @@ class TestMarketStats:
 
 class TestCnIndices:
     def test_complete_index_batch_needs_no_backup(self, monkeypatch):
-        from tools import stock_data
+        from _stock_indices import _CN_INDICES
 
-        quotes = {code: {"name": name, "price": 100} for code, name in stock_data._CN_INDICES}
-        monkeypatch.setattr(stock_data, "_cn_indices_eastmoney", lambda: quotes)
+        quotes = {code: {"name": name, "price": 100} for code, name in _CN_INDICES}
+        monkeypatch.setattr("_stock_indices._cn_indices_eastmoney", lambda: quotes)
         backup = MagicMock()
         monkeypatch.setattr("_stock_providers._tencent_batch_fields", backup)
         assert len(cmd_market_indices(Namespace(region="cn"))) == len(quotes)
@@ -2160,11 +2295,10 @@ class TestCnIndices:
 
     @pytest.mark.parametrize("invalid", [0, True])
     def test_partial_index_batch_only_retries_invalid_prices(self, monkeypatch, invalid):
-        from tools import stock_data
+        from _stock_indices import _CN_INDICES
 
         rows = [
-            {"f12": code[2:], "f13": int(code.startswith("sh")), "f14": name, "f2": 100}
-            for code, name in stock_data._CN_INDICES
+            {"f12": code[2:], "f13": int(code.startswith("sh")), "f14": name, "f2": 100} for code, name in _CN_INDICES
         ]
         rows[0]["f2"], rows[2]["f2"] = invalid, "nan"
         monkeypatch.setattr("_stock_providers._em_ulist", lambda *_: rows)
@@ -2183,6 +2317,7 @@ class TestCnIndices:
         monkeypatch.setattr("_stock_providers._get_json", fake)
         rows = cmd_market_indices(Namespace(region="cn"))
         assert "f124" in fake.calls[0][1]["fields"].split(",")
+        assert fake.calls[0][1]["secids"] == "1.000001,0.399001,0.399006,1.000688,1.000300,1.000016"
         assert rows[0] == {
             "code": "sh000001",
             "data_as_of": "2026-12-11T06:59:00+00:00",
@@ -2193,9 +2328,8 @@ class TestCnIndices:
         assert rows[1] == {"code": "sz399001", "name": "深证成指", "note": "data unavailable"}
 
     def test_falls_back_to_one_tencent_batch(self, monkeypatch):
-        from tools import stock_data
 
-        monkeypatch.setattr(stock_data, "_cn_indices_eastmoney", MagicMock(side_effect=ConnectionError("blocked")))
+        monkeypatch.setattr("_stock_indices._cn_indices_eastmoney", MagicMock(side_effect=ConnectionError("blocked")))
         fields = [""] * 50
         fields[1], fields[3], fields[32], fields[37] = "上证指数", "3584.58", "-0.50", "69051464"
         fields[30] = "20261211145900"
@@ -2210,10 +2344,10 @@ class TestCnIndices:
 
 
 class TestKlineYfFailoverExtended:
-    @patch("tools.stock_data._kline_alphavantage")
-    @patch("tools.stock_data._kline_longbridge")
-    @patch("tools.stock_data._kline_finnhub")
-    @patch("tools.stock_data._kline_yfinance")
+    @patch("_stock_klines._kline_alphavantage")
+    @patch("_stock_klines._kline_longbridge")
+    @patch("_stock_klines._kline_finnhub")
+    @patch("_stock_klines._kline_yfinance")
     def test_falls_through_to_longbridge(self, mock_yf, mock_fh, mock_lb, mock_av):
         mock_yf.side_effect = ValueError("down")
         mock_fh.side_effect = ValueError("down")
@@ -2222,11 +2356,11 @@ class TestKlineYfFailoverExtended:
         assert result == [{"close": 300}]
         mock_av.assert_not_called()
 
-    @patch("tools.stock_data._kline_tencent", MagicMock(side_effect=ValueError("tencent down")))
-    @patch("tools.stock_data._kline_alphavantage")
-    @patch("tools.stock_data._kline_longbridge")
-    @patch("tools.stock_data._kline_finnhub")
-    @patch("tools.stock_data._kline_yfinance")
+    @patch("_stock_klines._kline_tencent", MagicMock(side_effect=ValueError("tencent down")))
+    @patch("_stock_klines._kline_alphavantage")
+    @patch("_stock_klines._kline_longbridge")
+    @patch("_stock_klines._kline_finnhub")
+    @patch("_stock_klines._kline_yfinance")
     def test_us_stock_includes_alphavantage(self, mock_yf, mock_fh, mock_lb, mock_av):
         mock_yf.side_effect = ValueError("down")
         mock_fh.side_effect = ValueError("down")
@@ -2235,11 +2369,11 @@ class TestKlineYfFailoverExtended:
         result = kline_yf("AAPL", "daily", 10)
         assert result == [{"close": 400}]
 
-    @patch("tools.stock_data._kline_tencent", MagicMock(side_effect=ValueError("tencent down")))
-    @patch("tools.stock_data._kline_alphavantage")
-    @patch("tools.stock_data._kline_longbridge")
-    @patch("tools.stock_data._kline_finnhub")
-    @patch("tools.stock_data._kline_yfinance")
+    @patch("_stock_klines._kline_tencent", MagicMock(side_effect=ValueError("tencent down")))
+    @patch("_stock_klines._kline_alphavantage")
+    @patch("_stock_klines._kline_longbridge")
+    @patch("_stock_klines._kline_finnhub")
+    @patch("_stock_klines._kline_yfinance")
     def test_hk_stock_no_alphavantage(self, mock_yf, mock_fh, mock_lb, mock_av):
         mock_yf.side_effect = ValueError("down")
         mock_fh.side_effect = ValueError("down")
@@ -2252,16 +2386,21 @@ class TestKlineYfFailoverExtended:
 class TestNewMarketKlineChain:
     """JP/KR/TW kline/quote should use yfinance only — finnhub/longbridge/alphavantage don't cover them."""
 
-    @patch("tools.stock_data._kline_finnhub")
-    @patch("tools.stock_data._kline_yfinance")
+    @patch("_stock_klines._kline_yfinance", return_value=[{"close": 100}])
+    def test_hsi_still_uses_yahoo_index_ticker(self, mock_yf):
+        assert kline_yf("^HSI", "daily", 10) == [{"close": 100}]
+        mock_yf.assert_called_once_with("^HSI", "daily", 10)
+
+    @patch("_stock_klines._kline_finnhub")
+    @patch("_stock_klines._kline_yfinance")
     def test_jp_kline_yfinance_only(self, mock_yf, mock_fh):
         mock_yf.return_value = [{"close": 100}]
         result = kline_yf("7203.T", "daily", 10)
         assert result == [{"close": 100}]
         mock_fh.assert_not_called()
 
-    @patch("tools.stock_data._kline_finnhub")
-    @patch("tools.stock_data._kline_yfinance")
+    @patch("_stock_klines._kline_finnhub")
+    @patch("_stock_klines._kline_yfinance")
     def test_kr_kline_no_finnhub_fallback(self, mock_yf, mock_fh):
         mock_yf.side_effect = ValueError("yf down")
         mock_fh.return_value = [{"close": 200}]
@@ -2269,8 +2408,8 @@ class TestNewMarketKlineChain:
             kline_yf("005930.KS", "daily", 10)
         mock_fh.assert_not_called()
 
-    @patch("tools.stock_data._quote_finnhub")
-    @patch("tools.stock_data._quote_yfinance")
+    @patch("_stock_quotes._quote_finnhub")
+    @patch("_stock_quotes._quote_yfinance")
     def test_tw_quote_no_finnhub_fallback(self, mock_yf, mock_fh):
         mock_yf.side_effect = ValueError("yf down")
         mock_fh.return_value = {"price": 1000}
@@ -2278,9 +2417,9 @@ class TestNewMarketKlineChain:
             quote_yf("2330.TW")
         mock_fh.assert_not_called()
 
-    @patch("tools.stock_data._quote_finnhub")
-    @patch("tools.stock_data._quote_yfinance")
-    @patch("tools.stock_data._quote_tencent", side_effect=ValueError("tencent down"))
+    @patch("_stock_quotes._quote_finnhub")
+    @patch("_stock_quotes._quote_yfinance")
+    @patch("_stock_quotes._quote_tencent", side_effect=ValueError("tencent down"))
     def test_hk_quote_still_has_finnhub_fallback(self, mock_tx, mock_yf, mock_fh):
         mock_yf.side_effect = ValueError("yf down")
         mock_fh.return_value = {"price": 500}
@@ -2667,52 +2806,40 @@ class TestCmdSectorConstituents:
 
 class TestStockBoardsEm:
     def test_returns_industry(self):
-        import pandas as pd
-
-        mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.return_value = pd.DataFrame(
-            {"item": ["股票简称", "行业"], "value": ["贵州茅台", "酿酒行业"]}
-        )
-        with patch.dict(sys.modules, {"akshare": mock_ak}):
+        body = {"data": {"f57": "600519", "f58": "贵州茅台", "f127": "酿酒行业"}}
+        with patch("_stock_providers._get_json", return_value=body):
             result = _stock_boards_em("600519")
         assert result == [{"name": "酿酒行业", "source": "eastmoney", "board_type": "industry"}]
 
-    def test_empty_raises(self):
-        import pandas as pd
-
-        mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.return_value = pd.DataFrame()
+    @pytest.mark.parametrize(
+        "body", [{"data": None}, {"rc": 100, "data": None}, {"data": {"f57": "000001", "f127": "银行"}}]
+    )
+    def test_empty_or_wrong_listing_is_a_data_miss(self, body):
         with (
-            patch.dict(sys.modules, {"akshare": mock_ak}),
-            pytest.raises(ValueError, match="unavailable"),
+            patch("_stock_providers._get_json", return_value=body),
+            pytest.raises(_DataMiss, match="unavailable"),
         ):
             _stock_boards_em("600519")
 
     def test_info_map_skips_network(self):
-        """An already-fetched info_map is reused as-is — no akshare call at all."""
-        mock_ak = MagicMock()
-        with patch.dict(sys.modules, {"akshare": mock_ak}):
+        with patch("_stock_providers._get_json") as fetch:
             result = _stock_boards_em("600519", info_map={"行业": "酿酒行业"})
         assert result == [{"name": "酿酒行业", "source": "eastmoney", "board_type": "industry"}]
-        mock_ak.stock_individual_info_em.assert_not_called()
+        fetch.assert_not_called()
 
     def test_nan_industry_raises(self):
-        """pandas NaN is truthy — a missing 行业 field must not become a "nan" board."""
-        import pandas as pd
-
-        mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.return_value = pd.DataFrame(
-            {"item": ["股票简称", "行业"], "value": ["贵州茅台", float("nan")]}
-        )
+        """A missing industry field must not become a "nan" board."""
+        body = {"data": {"f57": "600519", "f58": "贵州茅台", "f127": float("nan")}}
         with (
-            patch.dict(sys.modules, {"akshare": mock_ak}),
-            pytest.raises(ValueError, match="no industry"),
+            patch("_stock_providers._get_json", return_value=body),
+            pytest.raises(_DataMiss, match="no industry"),
         ):
             _stock_boards_em("600519")
 
-    def test_nan_industry_in_reused_info_map_raises(self):
+    @pytest.mark.parametrize("industry", [float("nan"), " ", "--"])
+    def test_missing_industry_in_reused_info_map_raises(self, industry):
         with pytest.raises(ValueError, match="no industry"):
-            _stock_boards_em("600519", info_map={"行业": float("nan")})
+            _stock_boards_em("600519", info_map={"行业": industry})
 
 
 class TestStockBoardsEfinance:
@@ -2739,9 +2866,7 @@ class TestStockBoardsEfinance:
         pollute the dedup with a bogus "nan" board, so they are filtered out."""
         import pandas as pd
 
-        mock_board.return_value = pd.DataFrame(
-            {"板块代码": ["BK0477", "BK0896"], "板块名称": ["酿酒行业", float("nan")]}
-        )
+        mock_board.return_value = pd.DataFrame({"板块名称": ["酿酒行业", float("nan"), " ", "--"]})
         result = _stock_boards_efinance("600519")
         assert result == [{"name": "酿酒行业", "source": "efinance", "board_type": "concept"}]
 
@@ -3091,11 +3216,12 @@ class TestResolveStockSectors:
     def test_info_map_call_uses_sector_cache(self, mock_em, mock_ef, _mock_xq, _mock_cn, _mock_cache):
         """stock_info always passes info_map; the slow efinance leg must still be cached."""
         mock_em.return_value = [{"name": "酿酒行业", "source": "eastmoney", "board_type": "industry"}]
-        first = resolve_stock_sectors("600519", info_map={"行业": "酿酒行业"})
+        first = resolve_stock_sectors("sh600519", info_map={"行业": "酿酒行业"})
         second = resolve_stock_sectors("600519", info_map={"行业": "酿酒行业"})
-        assert first == second
-        assert mock_em.call_count == 1
-        assert mock_ef.call_count == 1
+        assert first["symbol"] == "sh600519" and second["symbol"] == "600519"
+        assert first["sectors"] == second["sectors"]
+        mock_em.assert_called_once_with("600519", {"行业": "酿酒行业"})
+        mock_ef.assert_called_once_with("600519")
 
     @patch("tools.stock_data._stock_boards_from_cache", return_value=[])
     @patch("tools.stock_data._stock_boards_cninfo", return_value=[])
@@ -3307,17 +3433,63 @@ class TestCmdStockInfoBoards:
     """Regression: boards was dead code — stock_board_industry_cons_em was called with a
     stock code instead of a board name and the exception was swallowed forever."""
 
-    def _info_df(self):
-        import pandas as pd
+    @pytest.mark.parametrize(
+        "symbol,secid",
+        [
+            ("sh510300", "1.510300"),
+            ("510300", "1.510300"),
+            ("sz159915", "0.159915"),
+            ("sh600519", "1.600519"),
+            ("sz000001", "0.000001"),
+            ("bj920001", "0.920001"),
+        ],
+    )
+    def test_basic_and_sector_requests_use_the_listing_exchange(self, symbol, secid, monkeypatch, capsys):
+        from tools import stock_data
 
-        return pd.DataFrame({"item": ["股票简称", "行业", "上市时间"], "value": ["贵州茅台", "酿酒行业", "2001-08-27"]})
+        response = MagicMock()
+        response.json.return_value = {
+            "rc": 0,
+            "rt": 0,
+            "svr": 0,
+            "lt": 0,
+            "full": 1,
+            "data": {
+                "f57": secid[2:],
+                "f58": "示例",
+                "f127": "示例行业",
+                "f189": 20251231,
+                "f84": 100,
+                "f85": 80,
+                "f116": 300,
+                "f117": 240,
+            },
+        }
+        monkeypatch.setattr(sys, "argv", ["stock_data.py", "stock_info", symbol])
+        with (
+            patch("requests.sessions.Session.request", return_value=response) as request,
+            patch("tools.stock_data._etf_nav_a", return_value={}),
+            patch("tools.stock_data._stock_boards_efinance", return_value=[]),
+            patch("tools.stock_data._stock_boards_xueqiu", return_value=[]),
+            patch("tools.stock_data._stock_boards_from_cache", return_value=[]),
+            patch("tools.stock_data._stock_boards_cninfo", return_value=[]),
+        ):
+            sectors = resolve_stock_sectors(symbol)
+            assert sectors["sectors"][0]["name"] == "示例行业"
+            stock_data.main()
+        assert request.call_count == 2
+        for call in request.call_args_list:
+            assert (call.kwargs.get("url") or call.args[1]).endswith("/stock/get")
+            assert call.kwargs["params"]["secid"] == secid
+        result = json.loads(capsys.readouterr().out)
+        assert result["symbol"] == symbol and result["name"] == "示例"
+        assert result["listing_date"] == "20251231" and result["industry"] == "示例行业"
+        assert (result["total_shares"], result["float_shares"]) == (100, 80)
+        assert (result["total_market_cap"], result["float_market_cap"]) == (300, 240)
+
+    INFO = {"data": {"f57": "600519", "f58": "贵州茅台", "f127": "酿酒行业", "f189": 20010827}}
 
     def test_boards_filled_from_resolve(self):
-        mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.return_value = self._info_df()
-        mock_ak.stock_board_industry_cons_em.side_effect = AssertionError(
-            "stock_board_industry_cons_em must not be called with a stock code"
-        )
         resolved = {
             "symbol": "600519",
             "market": "A",
@@ -3327,7 +3499,7 @@ class TestCmdStockInfoBoards:
             ],
         }
         with (
-            patch.dict(sys.modules, {"akshare": mock_ak}),
+            patch("_stock_providers._get_json", return_value=self.INFO),
             patch("tools.stock_data.resolve_stock_sectors", return_value=resolved),
         ):
             result = cmd_stock_info(Namespace(symbol="600519"))
@@ -3335,23 +3507,31 @@ class TestCmdStockInfoBoards:
         assert result["industry"] == "酿酒行业"
 
     def test_boards_absent_when_resolve_fails(self):
-        mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.return_value = self._info_df()
         with (
-            patch.dict(sys.modules, {"akshare": mock_ak}),
+            patch("_stock_providers._get_json", return_value=self.INFO),
             patch("tools.stock_data.resolve_stock_sectors", side_effect=Exception("all sources down")),
         ):
             result = cmd_stock_info(Namespace(symbol="600519"))
         assert "boards" not in result
+        assert "error" not in result and result["warnings"]
         assert result["industry"] == "酿酒行业"
+
+    def test_zero_shares_are_data_even_with_nullable_labels(self):
+        body = {"data": {"f57": "600519", "f58": None, "f189": None, "f85": 0}}
+        with (
+            patch("_stock_providers._get_json", return_value=body),
+            patch("tools.stock_data.resolve_stock_sectors", return_value={"error": "down"}),
+        ):
+            result = cmd_stock_info(Namespace(symbol="sh600519"))
+        assert "error" not in result
+        assert result["float_shares"] == 0
+        assert result["name"] is None and result["listing_date"] == ""
 
     def test_boards_reuse_info_map_single_fetch(self):
         """cmd_stock_info hands its already-parsed info_map down to the boards
         reverse map — eastmoney individual info must be fetched exactly once."""
-        mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.return_value = self._info_df()
         with (
-            patch.dict(sys.modules, {"akshare": mock_ak}),
+            patch("_stock_providers._get_json", return_value=self.INFO) as fetch,
             patch(
                 "tools.stock_data._stock_boards_efinance",
                 return_value=[{"name": "白酒", "source": "efinance", "board_type": "concept"}],
@@ -3360,30 +3540,27 @@ class TestCmdStockInfoBoards:
             patch("tools.stock_data._stock_boards_from_cache", return_value=[]),
         ):
             result = cmd_stock_info(Namespace(symbol="600519"))
-        assert mock_ak.stock_individual_info_em.call_count == 1
+        assert fetch.call_count == 1
         assert result["industry"] == "酿酒行业"
         assert result["boards"] == ["酿酒行业", "白酒"]
 
     def test_boards_refetch_when_info_fetch_failed(self):
         """First fetch failed → info_map is None → resolve_stock_sectors fetches
         the individual info itself (standalone behavior unchanged)."""
-        mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.side_effect = [ConnectionError("blocked"), self._info_df()]
         with (
-            patch.dict(sys.modules, {"akshare": mock_ak}),
-            patch("_stock_providers._akshare_retry", side_effect=lambda fn, **kw: fn(**kw)),
+            patch("_stock_providers._get_json", side_effect=[ValueError("blocked"), self.INFO]) as fetch,
             patch("tools.stock_data._stock_boards_efinance", return_value=[]),
             patch("tools.stock_data._stock_boards_xueqiu", return_value=[]),
             patch("tools.stock_data._stock_boards_from_cache", return_value=[]),
         ):
             result = cmd_stock_info(Namespace(symbol="600519"))
-        assert mock_ak.stock_individual_info_em.call_count == 2
+        assert fetch.call_count == 2
+        assert "error" not in result and result["warnings"]
         assert result["boards"] == ["酿酒行业"]
 
 
 class TestCmdStockInfoETF:
-    """A-share ETF stock_info: is_etf flag plus latest fund NAV fields; the nav leg is
-    best-effort (fund_exchange_nav_hist_em, narrow date window) and degrades silently."""
+    """A missing NAV warns and leaves any usable stock information intact."""
 
     def _fund_info_df(self):
         import pandas as pd
@@ -3399,17 +3576,14 @@ class TestCmdStockInfoETF:
             }
         )
 
-    def _etf_info_df(self):
-        import pandas as pd
-
-        return pd.DataFrame({"item": ["股票简称", "上市时间"], "value": ["沪深300ETF", "2012-05-28"]})
+    ETF_INFO = {"data": {"f57": "510300", "f58": "沪深300ETF", "f189": 20120528}}
 
     def test_etf_stock_info_has_nav_fields(self):
         mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.return_value = self._etf_info_df()
         mock_ak.fund_exchange_nav_hist_em.return_value = self._fund_info_df()
         with (
             patch.dict(sys.modules, {"akshare": mock_ak}),
+            patch("_stock_providers._get_json", return_value=self.ETF_INFO),
             patch("tools.stock_data.resolve_stock_sectors", return_value={"symbol": "510300", "market": "A"}),
         ):
             result = cmd_stock_info(Namespace(symbol="510300"))
@@ -3421,34 +3595,84 @@ class TestCmdStockInfoETF:
         mock_ak.fund_exchange_nav_hist_em.assert_called_once()
         assert mock_ak.fund_exchange_nav_hist_em.call_args.kwargs["fund"] == "510300"
 
+    def test_etf_nav_alone_is_usable_for_prefixed_symbol(self):
+        import pandas as pd
+
+        mock_ak = MagicMock()
+        mock_ak.fund_exchange_nav_hist_em.return_value = pd.DataFrame({"单位净值": [pd.NA], "累计净值": [4.15]})
+        with (
+            patch.dict(sys.modules, {"akshare": mock_ak}),
+            patch("_stock_providers._get_json", return_value={"data": None}) as fetch,
+            patch("tools.stock_data.resolve_stock_sectors", return_value={"error": "down"}),
+        ):
+            result = cmd_stock_info(Namespace(symbol="sh510300"))
+        assert "error" not in result and result["warnings"]
+        assert result["symbol"] == "sh510300" and result["nav"] is None
+        assert result["accumulated_nav"] == 4.15
+        assert fetch.call_args.args[1]["secid"] == "1.510300"
+        assert mock_ak.fund_exchange_nav_hist_em.call_args.kwargs["fund"] == "510300"
+
+    @pytest.mark.parametrize("name", ["   ", "沪深300ETF"])
+    def test_etf_nav_date_without_values_reports_missing_nav(self, name, monkeypatch, capsys):
+        import pandas as pd
+
+        from tools import stock_data
+
+        info = {"data": {"f57": "510300", "f189": None, "f58": name}}
+        nav = pd.DataFrame({"净值日期": ["2026-09-21"], "单位净值": [float("nan")]})
+        monkeypatch.setattr(sys, "argv", ["stock_data.py", "stock_info", "sh510300"])
+        mock_ak = MagicMock()
+        mock_ak.fund_exchange_nav_hist_em.side_effect = [nav, self._fund_info_df()]
+        with (
+            patch.dict(sys.modules, {"akshare": mock_ak}),
+            patch("_stock_providers._get_json", side_effect=[info, self.ETF_INFO]) as fetch,
+            patch("tools.stock_data.resolve_stock_sectors", return_value={"sectors": [{"name": " "}]}),
+        ):
+            if name.strip():
+                stock_data.main()
+            else:
+                with pytest.raises(SystemExit) as exc:
+                    stock_data.main()
+                assert exc.value.code == 1
+            recovered = cmd_stock_info(Namespace(symbol="510300"))
+            repeated = cmd_stock_info(Namespace(symbol="sh510300"))
+        result = json.loads(capsys.readouterr().out)
+        assert "ETF NAV unavailable" in result["warnings"]
+        assert "boards" not in result
+        if name.strip():
+            assert "error" not in result and result["name"] == name
+        else:
+            assert result["error"] and "basic information unavailable" in result["warnings"]
+        assert recovered["name"] == "沪深300ETF"
+        assert recovered["nav"] == repeated["nav"] == 4.05
+        assert fetch.call_count == (1 if name.strip() else 2)
+        assert mock_ak.fund_exchange_nav_hist_em.call_count == 2
+
     def test_etf_stock_info_nav_failure_degrades(self):
         """A failed nav fetch must not lose the rest of the info payload."""
         mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.return_value = self._etf_info_df()
         mock_ak.fund_exchange_nav_hist_em.side_effect = ConnectionError("blocked")
         with (
             patch.dict(sys.modules, {"akshare": mock_ak}),
+            patch("_stock_providers._get_json", return_value=self.ETF_INFO),
             # skip the retry sleeps — the failure path is what is under test
-            patch("_stock_providers._akshare_retry", side_effect=lambda fn, **kw: fn(**kw)),
+            patch("_stock_providers._akshare_retry", side_effect=lambda fn, *args, **kw: fn(*args, **kw)),
             patch("tools.stock_data.resolve_stock_sectors", return_value={"symbol": "510300", "market": "A"}),
         ):
             result = cmd_stock_info(Namespace(symbol="510300"))
         assert result["is_etf"] is True
         assert result["name"] == "沪深300ETF"
+        assert "error" not in result and result["warnings"]
         assert "nav" not in result
         assert "nav_date" not in result
 
     def test_stock_stock_info_has_no_etf_fields(self):
         """Plain A-share stock_info is unchanged: no fund nav call, no ETF-only keys."""
-        import pandas as pd
-
         mock_ak = MagicMock()
-        mock_ak.stock_individual_info_em.return_value = pd.DataFrame(
-            {"item": ["股票简称", "行业"], "value": ["贵州茅台", "酿酒行业"]}
-        )
         mock_ak.fund_exchange_nav_hist_em.side_effect = AssertionError("fund api must not be called for stock")
         with (
             patch.dict(sys.modules, {"akshare": mock_ak}),
+            patch("_stock_providers._get_json", return_value={"data": {"f57": "600519", "f58": "贵州茅台"}}),
             patch("tools.stock_data.resolve_stock_sectors", return_value={"symbol": "600519", "market": "A"}),
         ):
             result = cmd_stock_info(Namespace(symbol="600519"))
@@ -3553,7 +3777,7 @@ class TestQuoteTencent:
             _quote_tencent("999999")
 
 
-@pytest.mark.parametrize("symbol", ["00700.HK", "0700.HK", "700.hk"])
+@pytest.mark.parametrize("symbol", ["00700.HK", "0700.HK", "700.hk", "000700.HK"])
 def test_hk_quote_tencent_fallback_without_keys(monkeypatch, symbol):
     """Captured HK quote: shares and HKD, unlike A-share lots and ten-thousand CNY."""
     payload = (
@@ -3566,10 +3790,10 @@ def test_hk_quote_tencent_fallback_without_keys(monkeypatch, symbol):
     monkeypatch.delenv("FINNHUB_API_KEY", raising=False)
     monkeypatch.delenv("LONGBRIDGE_APP_KEY", raising=False)
     with (
-        patch("tools.stock_data._quote_yfinance", side_effect=ValueError("Too Many Requests")),
+        patch("_stock_quotes._quote_yfinance", side_effect=ValueError("Too Many Requests")),
         patch("requests.get", return_value=MagicMock(content=payload)) as get,
-        patch("tools.stock_data._quote_finnhub", side_effect=AssertionError("should not need a key")) as fh,
-        patch("tools.stock_data._quote_longbridge", side_effect=AssertionError("should not need a key")) as lb,
+        patch("_stock_quotes._quote_finnhub", side_effect=AssertionError("should not need a key")) as fh,
+        patch("_stock_quotes._quote_longbridge", side_effect=AssertionError("should not need a key")) as lb,
     ):
         result = quote_yf(symbol)
     get.assert_called_once_with("https://qt.gtimg.cn/q=r_hk00700", timeout=10)
@@ -3601,7 +3825,7 @@ def test_hk_quote_tencent_fallback_without_keys(monkeypatch, symbol):
 @pytest.mark.parametrize("symbol", ["00700.HK", "AAPL", "7203.T", "005930.KS", "2330.TW"])
 def test_quote_yfinance_success_does_not_call_tencent(symbol):
     with (
-        patch("tools.stock_data._quote_yfinance", return_value={"price": 420.2}),
+        patch("_stock_quotes._quote_yfinance", return_value={"price": 420.2}),
         patch("requests.get") as get,
     ):
         assert quote_yf(symbol) == {"price": 420.2}
@@ -3611,10 +3835,10 @@ def test_quote_yfinance_success_does_not_call_tencent(symbol):
 @pytest.mark.parametrize("symbol", ["7203.T", "005930.KS", "2330.TW"])
 def test_non_hk_quote_failure_does_not_call_tencent(symbol):
     with (
-        patch("tools.stock_data._quote_yfinance", side_effect=ValueError("yf down")),
-        patch("tools.stock_data._quote_finnhub", side_effect=ValueError("fh down")),
-        patch("tools.stock_data._quote_longbridge", side_effect=ValueError("lb down")),
-        patch("tools.stock_data._quote_alphavantage", side_effect=ValueError("av down")),
+        patch("_stock_quotes._quote_yfinance", side_effect=ValueError("yf down")),
+        patch("_stock_quotes._quote_finnhub", side_effect=ValueError("fh down")),
+        patch("_stock_quotes._quote_longbridge", side_effect=ValueError("lb down")),
+        patch("_stock_quotes._quote_alphavantage", side_effect=ValueError("av down")),
         patch("requests.get") as get,
         pytest.raises(RuntimeError, match="yf down"),
     ):
@@ -3632,10 +3856,10 @@ def test_hk_unusable_tencent_quote_continues_to_longbridge(failure):
 
         response.raise_for_status.side_effect = requests.HTTPError("503 Service Unavailable")
     with (
-        patch("tools.stock_data._quote_yfinance", side_effect=ValueError("yf down")),
+        patch("_stock_quotes._quote_yfinance", side_effect=ValueError("yf down")),
         patch("requests.get", return_value=response),
-        patch("tools.stock_data._quote_finnhub", side_effect=ValueError("fh down")),
-        patch("tools.stock_data._quote_longbridge", return_value={"price": 420.2}) as lb,
+        patch("_stock_quotes._quote_finnhub", side_effect=ValueError("fh down")),
+        patch("_stock_quotes._quote_longbridge", return_value={"price": 420.2}) as lb,
     ):
         assert quote_yf("00700.HK") == {"price": 420.2}
     lb.assert_called_once_with("00700.HK")
@@ -3729,9 +3953,9 @@ def test_tencent_us_kline_uses_exchange_code_from_quote():
 
 def test_hk_kline_falls_back_to_tencent_before_keyed_sources():
     with (
-        patch("tools.stock_data._kline_yfinance", side_effect=ValueError("yf down")),
-        patch("tools.stock_data._kline_tencent", return_value=[{"close": 386.6, "adjusted": "qfq"}]) as tx,
-        patch("tools.stock_data._kline_finnhub") as fh,
+        patch("_stock_klines._kline_yfinance", side_effect=ValueError("yf down")),
+        patch("_stock_klines._kline_tencent", return_value=[{"close": 386.6, "adjusted": "qfq"}]) as tx,
+        patch("_stock_klines._kline_finnhub") as fh,
     ):
         result = cmd_kline(Namespace(symbol="00700.HK", period="daily", count=1))
     tx.assert_called_once_with("00700.HK", "daily", 60)
@@ -3741,11 +3965,11 @@ def test_hk_kline_falls_back_to_tencent_before_keyed_sources():
 
 def test_us_chain_tries_tencent_after_keyed_sources_and_before_alphavantage():
     with (
-        patch("tools.stock_data._quote_yfinance", side_effect=ValueError("yf down")),
-        patch("tools.stock_data._quote_finnhub", side_effect=ValueError("fh down")) as fh,
-        patch("tools.stock_data._quote_longbridge", side_effect=ValueError("lb down")) as lb,
-        patch("tools.stock_data._quote_tencent", return_value={"price": 354.88}) as tx,
-        patch("tools.stock_data._quote_alphavantage") as av,
+        patch("_stock_quotes._quote_yfinance", side_effect=ValueError("yf down")),
+        patch("_stock_quotes._quote_finnhub", side_effect=ValueError("fh down")) as fh,
+        patch("_stock_quotes._quote_longbridge", side_effect=ValueError("lb down")) as lb,
+        patch("_stock_quotes._quote_tencent", return_value={"price": 354.88}) as tx,
+        patch("_stock_quotes._quote_alphavantage") as av,
     ):
         assert quote_yf("AAPL") == {"price": 354.88}
     fh.assert_called_once()
@@ -4044,7 +4268,7 @@ class TestCmdQuoteStaleMarker:
         )
 
     def test_closed_market_annotates_as_of(self, monkeypatch):
-        monkeypatch.setattr("tools.stock_data.quote_a", lambda symbol, **_kw: {"symbol": symbol, "price": 1257.12})
+        monkeypatch.setattr("_stock_quotes.quote_a", lambda symbol, **_kw: {"symbol": symbol, "price": 1257.12})
         self._patch_calendar(monkeypatch, "closed")
         result = cmd_quote(Namespace(symbol="600519"))
         assert result["stale"] is True
@@ -4054,28 +4278,28 @@ class TestCmdQuoteStaleMarker:
 
     @pytest.mark.parametrize("phase", ["morning", "lunch_break", "afternoon", "intraday", "post_market"])
     def test_live_or_same_day_phases_have_no_marker(self, monkeypatch, phase):
-        monkeypatch.setattr("tools.stock_data.quote_a", lambda symbol, **_kw: {"symbol": symbol, "price": 1257.12})
+        monkeypatch.setattr("_stock_quotes.quote_a", lambda symbol, **_kw: {"symbol": symbol, "price": 1257.12})
         self._patch_calendar(monkeypatch, phase, date="2026-09-18")
         result = cmd_quote(Namespace(symbol="600519"))
         assert "stale" not in result
         assert "as_of" not in result
 
     def test_pre_market_annotates_previous_trading_day(self, monkeypatch):
-        monkeypatch.setattr("tools.stock_data.quote_yf", lambda symbol, **_kw: {"symbol": symbol, "price": 336.13})
+        monkeypatch.setattr("_stock_quotes.quote_yf", lambda symbol, **_kw: {"symbol": symbol, "price": 336.13})
         self._patch_calendar(monkeypatch, "pre_market", date="2026-09-21", prev="2026-09-18")
         result = cmd_quote(Namespace(symbol="AAPL"))
         assert result["stale"] is True
         assert result["as_of"] == "2026-09-18"
 
     def test_no_previous_trading_day_no_marker(self, monkeypatch):
-        monkeypatch.setattr("tools.stock_data.quote_a", lambda symbol, **_kw: {"symbol": symbol, "price": 1257.12})
+        monkeypatch.setattr("_stock_quotes.quote_a", lambda symbol, **_kw: {"symbol": symbol, "price": 1257.12})
         self._patch_calendar(monkeypatch, "closed", prev=None)
         result = cmd_quote(Namespace(symbol="600519"))
         assert "stale" not in result
         assert "as_of" not in result
 
     def test_calendar_unavailable_keeps_quote_clean(self, monkeypatch):
-        monkeypatch.setattr("tools.stock_data.quote_a", lambda symbol, **_kw: {"symbol": symbol, "price": 1257.12})
+        monkeypatch.setattr("_stock_quotes.quote_a", lambda symbol, **_kw: {"symbol": symbol, "price": 1257.12})
         monkeypatch.setattr("trading_calendar.market_phase", lambda market: {"market": market, "error": "no calendar"})
         result = cmd_quote(Namespace(symbol="600519"))
         assert "stale" not in result
@@ -4083,7 +4307,7 @@ class TestCmdQuoteStaleMarker:
 
     def test_a_share_maps_to_cn_calendar(self, monkeypatch):
         seen = {}
-        monkeypatch.setattr("tools.stock_data.quote_a", lambda symbol, **_kw: {"symbol": symbol, "price": 1.0})
+        monkeypatch.setattr("_stock_quotes.quote_a", lambda symbol, **_kw: {"symbol": symbol, "price": 1.0})
 
         def fake_phase(market):
             seen["market"] = market
@@ -4094,7 +4318,7 @@ class TestCmdQuoteStaleMarker:
         assert seen["market"] == "CN"
 
     def test_error_result_not_annotated(self, monkeypatch):
-        monkeypatch.setattr("tools.stock_data.quote_a", lambda symbol, **_kw: {"error": "all sources down"})
+        monkeypatch.setattr("_stock_quotes.quote_a", lambda symbol, **_kw: {"error": "all sources down"})
         self._patch_calendar(monkeypatch, "closed")
         result = cmd_quote(Namespace(symbol="600519"))
         assert result == {"error": "all sources down"}

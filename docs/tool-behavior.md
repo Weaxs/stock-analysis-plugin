@@ -4,6 +4,13 @@
 
 ## 回测诊断与自选股
 
+`run_backtest` 在 `price_basis_by_symbol` 逐项返回复权口径，基准比较成功时另列 `benchmark.price_basis`。同一序列出现混合或无效的复权标记会报错，缺整列时保留旧输入并标记 `unspecified_provider_basis`。组合内或与基准的口径不同、无法核实时，`warnings` 列明涉及的标的与口径。收益计算沿用输入价格，不自动换算股息和拆股。
+
+事件研究和因子研究按指数目录识别市场，取数前会拒绝目录外的 `^` 指数。Yahoo 返回目录内价格指数的原始点位（`adjusted=none`），股票则采用总回报口径（`total_return`）。
+
+- 事件研究可将 `0700.HK` 与同市场的 `^HSI` 比较，不能将 `AAPL` 与 `^HSI` 比较。代码模式保留股票与基准各自的 `price_basis`，口径不同时给出警告。稳健性验证也会提示基准口径差异或缺失。
+- 因子研究要求所有标的市场相同、价格口径一致。Yahoo 的 `0700.HK` 与 `^HSI` 口径不同，不能放入同一组。
+
 回测按卖出记录统计平仓样本。少于 5 笔时保留原始指标和止损比例，暂停策略优劣评价、失败归因和调参建议。无有效亏损样本时盈亏比不可估计。止损以实际退出原因为准，仅在旧记录缺少原因且策略明确设置止损时才用收益率推断。纯配置组合不根据再平衡胜率推断入场信号质量。
 
 `backtest.py evaluate` 刷新基础诊断。若原报告含高级诊断，少于 5 笔卖出时刷新并标注 `diagnostics_source=recomputed`，卖出记录或退出原因不完整时止损比例为 `null`。其余情况标注 `diagnostics_source=saved`，因为原报告可能缺少策略参数和完整净值曲线。
@@ -15,6 +22,14 @@ Pi 的 `get_watchlist` 与 Roam 共用 `~/.pi/stock-analysis/watchlist.json`。�
 ## 信号结算
 
 `evaluate_signals` 遇到高低价倒置、开盘价或收盘价超出高低区间时返回 `skipped_no_data`，信号保持未结算。新结算的信号到期价等于入场价时记为 `timeout_flat`，在 `get_signal_summary.summary.timeout_flat` 中单列。胜率仍为获胜数除以全部已结算数，持平只计入分母。旧记录保留原分类。
+
+## A 股个股查询
+
+`get_stock_info` 保留请求中的代码。A 股基本资料、板块和适用的 ETF 净值全都不可用时返回 `error`，部分查询失败时保留查到的数据和 `warnings`。同一标的的不同代码写法共用缓存。空白资料、只有日期没有净值的记录不写入缓存，下次查询会重试。
+
+`get_dragon_tiger` 省略 `symbol` 时按 `top` 返回全榜中的前几项。传入空白或显式指数（如 `sh000001`）会报错，`000001` 和 `sz000001` 都按平安银行过滤。
+
+`get_fundamental_context` 在全部请求项都缺失时返回 `error`，部分缺失时保留可用数据并在 `warnings` 中列明缺失项。估值、盈利能力和增速至少需要一个有限数值，零值有效。分红需要分红方案或股权登记日。若数据源分列提供方案，`plan` 按[新浪分红表](https://vip.stock.finance.sina.com.cn/corp/go.php/vISSUE_ShareBonus/stockid/600519.phtml)的每 10 股口径列出送股、转增、税前派息和可用的进度。公告日期不作为报告期。
 
 ## 一致预期
 

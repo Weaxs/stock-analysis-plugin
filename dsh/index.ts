@@ -1,6 +1,6 @@
 import { callTool, TOOL_SCHEMAS } from "../scripts/tool-calls.mjs";
 import { withoutNulls } from "../scripts/cli-json.mjs";
-import { executePython } from "./executor.js";
+import { executePython } from "../scripts/python-executor.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";

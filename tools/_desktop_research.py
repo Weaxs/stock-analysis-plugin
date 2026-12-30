@@ -3,6 +3,7 @@
 from datetime import date, timedelta
 
 from _research_valuation_quality import INDUSTRY_APPLICABILITY, compute_extended_quality_metrics
+from _stock_codes import _US_CLASS_SHARE_RE, detect_market
 
 
 def ratio(a, b, scale=1):
@@ -125,7 +126,8 @@ def quality(periods, *, financial=False):
 
 def china_income(symbol, periods):
     import akshare as ak
-    from stock_data import _cached_frame, _parse_float, _sanitize
+    from _stock_financials import _cached_frame
+    from _stock_providers import _parse_float, _sanitize
 
     frame = _cached_frame("desktop-income:" + symbol, lambda: ak.stock_financial_abstract(symbol=symbol))
     frame = frame.drop_duplicates("指标").set_index("指标")
@@ -146,8 +148,8 @@ def china_income(symbol, periods):
 
 
 def statements(symbol):
-    from _stock_codes import _US_CLASS_SHARE_RE
-    from stock_data import DAY, _yf_dcf_inputs, cached
+    from _cache import DAY, cached
+    from _stock_financials import _yf_dcf_inputs
 
     # Cache a single dated snapshot. A partial info read must not poison subsequent attempts.
     raw = cached("desktop-annual-v2:" + symbol, DAY, lambda: _yf_dcf_inputs(symbol, 5, desktop=True))
@@ -185,7 +187,7 @@ def statements(symbol):
 
 
 def desktop(p):
-    from stock_data import _quiet_yfinance
+    from _stock_financials import _quiet_yfinance
 
     with _quiet_yfinance():
         return _analyze(p)
@@ -209,13 +211,13 @@ def history(symbol, metadata=None):
     import math
 
     import yfinance as yf
-    from stock_data import _yf_financial_symbol, detect_market
+    from _stock_financials import _yf_financial_symbol
     from value_data import completed_closes
 
     ticker = yf.Ticker(_yf_financial_symbol(symbol))
     # Close excludes dividends, consistent with the price indices used for event windows.
     table = ticker.history(period="2y", auto_adjust=False)
-    market = "HK" if symbol == "^HSI" else detect_market(symbol)
+    market = detect_market(symbol)
     market = "CN" if market == "A" else market
     closes = completed_closes(table["Close"], market)
     if metadata is not None:
@@ -283,7 +285,7 @@ def _nearby_close(prices, target):
 def expectations(symbol, cutoff=None):
     from _research_attribution import revisions
     from _research_inputs import iso_day
-    from stock_data import _analyst_consensus, detect_market
+    from _stock_financials import _analyst_consensus
     from trading_calendar import market_now
     from value_data import market_date
 
@@ -409,7 +411,6 @@ def _manual_events(symbol, rows, dates):
 
 def events(p):
     from _research_events import event_study
-    from _stock_codes import detect_market
 
     symbol = p["symbol"]
     index = {"A": "sh000300", "HK": "^HSI", "US": "^GSPC"}[detect_market(symbol)]
@@ -432,7 +433,7 @@ def events(p):
     elif index == "sh000300":
         from types import SimpleNamespace
 
-        from stock_data import cmd_kline
+        from _stock_klines import cmd_kline
 
         benchmark = cmd_kline(SimpleNamespace(symbol=index, period="daily", count=510))
         if not isinstance(benchmark, list) or len(benchmark) < 2:
@@ -463,7 +464,8 @@ def events(p):
 
 def earnings_details(symbol, reports, dates):
     """Provider's retrospective series has no dated consensus archive."""
-    from stock_data import _parse_float, _sanitize, _yf_financial_symbol, detect_market
+    from _stock_financials import _yf_financial_symbol
+    from _stock_providers import _parse_float, _sanitize
     from value_data import _with_sessions, market_date
 
     if reports is None:

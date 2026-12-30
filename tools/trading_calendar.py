@@ -483,7 +483,7 @@ def cmd_phase(args):
     return market_phase(args.market, args.at)
 
 
-PHASES_DEADLINE = 7.0  # Stay below dsh/dashboard.ts's 10 s batch timeout so one slow market stays isolated.
+PHASES_DEADLINE = 7.0  # Stay below dashboard/snapshot.ts's 10 s batch timeout so one slow market stays isolated.
 
 
 def cmd_phases(args):

@@ -1,20 +1,87 @@
-"""Derive host tool lists and documentation counts from the shared schemas."""
+"""Validate the shared tool contracts and derive host manifests and documentation counts."""
 
 import argparse
 import json
 import re
+import runpy
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def catalog():
-    schemas = json.loads((ROOT / "tools/tool_schemas.json").read_text(encoding="utf-8"))
+def _tokens(args):
+    for token in args:
+        if isinstance(token, dict):
+            yield token
+            if "if_truthy" in token:
+                yield from _tokens(token["then"])
+                yield from _tokens(token["else"])
+
+
+def validate_dispatch(schema, spec):
+    name = schema["name"]
+    props = schema["parameters"].get("properties", {})
+    tokens = list(_tokens(spec["args"]))
+    mode = spec.get("input")
+    paths = [t.get("flag") for t in tokens if t.get("input_path")]
+    if paths != (["--input"] if mode is not None else []):
+        raise ValueError(f"{name}: input and input_path must be paired")
+    forwarded = set(props) if mode == "self" else set()
+    if mode and mode != "self":
+        forwarded.add(mode)
+    # Reading a condition does not itself send the parameter to the CLI.
+    guards = {t["if_truthy"] for t in tokens if "if_truthy" in t}
+    for token in tokens:
+        if "pos" in token or "opt_pos" in token:
+            key = token.get("pos") or token["opt_pos"]
+        elif "switch" in token or ("flag" in token and not token.get("input_path")):
+            key = token.get("b64_json") or token.get("b64_str") or token["param"]
+        else:
+            continue
+        forwarded.add(key)
+        prop = props.get(key, {})
+        if "default" in prop and token.get("default") != prop["default"]:
+            raise ValueError(f"{name}.{key}: dispatch and schema defaults differ")
+        if "default" in token and "enum" in prop and token["default"] not in prop["enum"]:
+            raise ValueError(f"{name}.{key}: default outside schema enum")
+    if unknown := (forwarded | guards) - props.keys():
+        raise ValueError(f"{name}: unknown schema parameters {sorted(unknown)}")
+    if missing := props.keys() - forwarded:
+        raise ValueError(f"{name}: schema parameters not forwarded {sorted(missing)}")
+
+
+def validate_catalog(schemas, dispatch):
     names = [schema["name"] for schema in schemas]
-    dispatch = json.loads((ROOT / "tools/tool_dispatch.json").read_text(encoding="utf-8"))
     if len(names) != len(set(names)) or set(names) != set(dispatch):
         raise ValueError("Tool schemas and dispatch must have identical, unique names")
 
+    capabilities = runpy.run_path(str(ROOT / "tools/capabilities.py"))
+    matrix = capabilities["TOOL_MATRIX"]
+    if mismatch := matrix.keys() ^ dispatch.keys():
+        raise ValueError(f"Capability matrix and dispatch disagree on {sorted(mismatch)}")
+    routes = {}
+    for schema in schemas:
+        name = schema["name"]
+        spec = dispatch[name]
+        markets = matrix[name]["markets"]
+        if not markets or not set(markets) <= set(capabilities["ALL_MARKETS"]):
+            raise ValueError(f"{name}: invalid capability markets {markets}")
+        if not (ROOT / "tools" / spec["script"]).is_file():
+            raise ValueError(f"{name}: missing script {spec['script']}")
+        validate_dispatch(schema, spec)
+        command = spec["args"][0]
+        if isinstance(command, str):
+            route = (spec["script"], command)
+            if route in routes:
+                raise ValueError(f"{name} and {routes[route]} share the same CLI command: {route}")
+            routes[route] = name
+    return names
+
+
+def catalog():
+    schemas = json.loads((ROOT / "tools/tool_schemas.json").read_text(encoding="utf-8"))
+    dispatch = json.loads((ROOT / "tools/tool_dispatch.json").read_text(encoding="utf-8"))
+    names = validate_catalog(schemas, dispatch)
     claw = ROOT / "openclaw/openclaw.plugin.json"
     manifest = json.loads(claw.read_text(encoding="utf-8"))
     manifest["contracts"]["tools"] = names

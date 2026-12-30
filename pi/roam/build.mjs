@@ -15,7 +15,7 @@ for (const file of ["plugin.ts", "web.tsx", "README.md"]) {
 // Scope the shared page to its own document and timers. Roam supplies fetch over its authenticated RPC.
 // The script runs in the host realm, so postMessage would identify the parent, not the sending iframe.
 const app = await build({
-  entryPoints: ["dsh/web/app.ts"], bundle: true, write: false, target: "es2020",
+  entryPoints: ["dashboard/web/app.ts"], bundle: true, write: false, target: "es2020",
   define: { "window.parent.postMessage": "notifyHost" },
 });
 await build({
@@ -23,11 +23,10 @@ await build({
   external: ["@earendil-works/*", "./plugin.ts"], outfile: out + "/server.ts",
 });
 
-const css = await readFile("dsh/web/style.css", "utf8");
-const html = (await readFile("dsh/web/index.html", "utf8"))
+const css = await readFile("dashboard/web/style.css", "utf8");
+const html = (await readFile("dashboard/web/index.html", "utf8"))
   .replace('<link rel="stylesheet" href="./style.css">', "")
-  .replace('<script src="./app.js" defer></script>', "")
-  .replace("DeepSeek Harness", "Pi Roam");
+  .replace('<script src="./app.js" defer></script>', "");
 await writeFile(out + "/dashboard.js", `
 export const html = ${JSON.stringify(html)};
 export function mount(window, fetch, notifyHost) {

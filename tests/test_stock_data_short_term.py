@@ -1,6 +1,7 @@
 """Tests for the short-term sentiment tools in tools/stock_data.py:
 limit_up_pool, dragon_tiger, hot_stocks, sector_rankings --board-type."""
 
+import json
 import sys
 from argparse import Namespace
 from datetime import datetime, timezone
@@ -121,7 +122,6 @@ class TestLimitUpPoolDateResolution:
                 utc = datetime(2024, 1, 5, 20, 0, tzinfo=timezone.utc)
                 return utc.astimezone(tz) if tz else datetime(2024, 1, 5, 15, 0)
 
-        monkeypatch.setattr("tools.stock_data.datetime", _FixedDatetime)
         monkeypatch.setattr("trading_calendar.datetime", _FixedDatetime)
         monkeypatch.setattr("trading_calendar.cn_trade_dates", lambda year: set())
         mock_ak = MagicMock()
@@ -138,7 +138,6 @@ class TestLimitUpPoolDateResolution:
             def now(cls, tz=None):
                 return cls(2024, 1, 6, 12, 0)  # Saturday noon
 
-        monkeypatch.setattr("tools.stock_data.datetime", _FixedDatetime)
         monkeypatch.setattr("trading_calendar.datetime", _FixedDatetime)
         monkeypatch.setattr("trading_calendar.cn_trade_dates", lambda year: set())
         mock_ak = MagicMock()
@@ -211,11 +210,23 @@ class TestDragonTiger:
         assert row["list_date"] == "2024-01-02"
         mock_ak.stock_lhb_detail_em.assert_called_once_with(start_date="20240102", end_date="20240102")
 
-    def test_symbol_filter_and_top(self):
+    @pytest.mark.parametrize("symbol", [" sh000001 ", "SZ399006", "  ", ""])
+    def test_cli_rejects_index_or_empty_filter_before_fetch(self, symbol, monkeypatch, capsys):
+        from tools import stock_data
+
+        monkeypatch.setattr("_stock_short_term._resolve_cn_data_date", lambda date: pytest.fail("unexpected lookup"))
+        monkeypatch.setattr(sys, "argv", ["stock_data.py", "dragon_tiger", "--symbol", symbol])
+        with pytest.raises(SystemExit) as exc:
+            stock_data.main()
+        assert exc.value.code == 1
+        assert "error" in json.loads(capsys.readouterr().out)
+
+    @pytest.mark.parametrize("symbol", ["sz000001", "000001"])
+    def test_symbol_filter_and_top(self, symbol):
         mock_ak = MagicMock()
         mock_ak.stock_lhb_detail_em.return_value = _lhb_df()
         with patch.dict(sys.modules, {"akshare": mock_ak}):
-            result = cmd_dragon_tiger(Namespace(date=None, symbol="sz000001", top=1))
+            result = cmd_dragon_tiger(Namespace(date=None, symbol=symbol, top=1))
         assert result["count"] == 1
         assert result["items"][0]["code"] == "000001"
 

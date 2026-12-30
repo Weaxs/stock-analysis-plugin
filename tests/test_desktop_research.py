@@ -40,7 +40,7 @@ def test_shared_dcf_does_not_promote_operating_revenue(monkeypatch):
         balance_sheet=pd.DataFrame({col: {"Inventory": 20}}),
     )
     monkeypatch.setattr(yfinance, "Ticker", lambda _: ticker)
-    monkeypatch.setattr(stock_data, "_yf_info", lambda *_: {"financialCurrency": "CNY", "sector": "Technology"})
+    monkeypatch.setattr("_stock_financials._yf_info", lambda *_: {"financialCurrency": "CNY", "sector": "Technology"})
     monkeypatch.delenv("LIXINGER_TOKEN", raising=False)
     yahoo = stock_data._dcf_inputs("600519", 1)
     primary = dict(source="primary", periods=[dict(period_end="2025-12-31", currency="CNY")])
@@ -167,7 +167,7 @@ def test_incomplete_debt_never_fills_dcf(monkeypatch):
         balance_sheet=pd.DataFrame({col: {"Current Debt": 4}}),
     )
     monkeypatch.setattr(yfinance, "Ticker", lambda _: ticker)
-    monkeypatch.setattr(stock_data, "_yf_info", lambda *_: {"financialCurrency": "HKD"})
+    monkeypatch.setattr("_stock_financials._yf_info", lambda *_: {"financialCurrency": "HKD"})
     monkeypatch.delenv("LIXINGER_TOKEN", raising=False)
     data = stock_data._dcf_inputs("0700.HK", 1)
     row = data["periods"][0]
@@ -350,7 +350,7 @@ def test_eps_trend_uses_market_dates_and_comparable_quote_units(monkeypatch, cur
     from types import SimpleNamespace
 
     import _desktop_research as research
-    import stock_data as data
+    import _stock_financials as data
     import yfinance
 
     estimate = dict(
@@ -380,7 +380,7 @@ def test_eps_trend_uses_market_dates_and_comparable_quote_units(monkeypatch, cur
 
 def test_missing_prices_preserve_eps_revisions(monkeypatch):
     import _desktop_research as research
-    import stock_data as data
+    import _stock_financials as data
 
     estimate = dict(
         source="yfinance", period="0y", metric="eps", currency="USD", basis="gaap", mean=6, trend={"7daysAgo": 5}
@@ -556,8 +556,8 @@ def test_split_during_open_session_and_last_completed_weekly_close(monkeypatch):
     from types import SimpleNamespace
 
     import _desktop_research as research
+    import _stock_financials as data
     import sec_edgar
-    import stock_data as data
     import trading_calendar
     import value_data
     import yfinance
@@ -612,7 +612,6 @@ def test_yahoo_research_uses_dash_for_us_share_classes():
 
 def test_class_share_snapshot_does_not_compare_wrong_book_value(monkeypatch):
     import _desktop_research as research
-    import stock_data as provider
 
     snapshot = dict(currency="USD", priceToBook=0.001096, trailingPE=16.45)
     report = dict(
@@ -622,7 +621,7 @@ def test_class_share_snapshot_does_not_compare_wrong_book_value(monkeypatch):
         source="yfinance",
         snapshot=snapshot,
     )
-    monkeypatch.setattr(provider, "cached", lambda *args: report)
+    monkeypatch.setattr("_cache.cached", lambda *args: report)
     for symbol in ("BRK-B", "BRK.B"):
         result = research.statements(symbol)
         assert result["snapshot"]["priceToBook"] is None
@@ -632,7 +631,7 @@ def test_class_share_snapshot_does_not_compare_wrong_book_value(monkeypatch):
 
 def test_china_sales_margin_uses_matching_cny_statement(monkeypatch):
     import _desktop_research as research
-    import stock_data as provider
+    import _stock_financials as provider
 
     # The provider may include interest in total revenue but subtract only cost of sales.
     frame = pd.DataFrame({"指标": ["营业总收入", "毛利率"], "20251231": [110, 60], "20241231": [105, 0]})
@@ -654,7 +653,7 @@ def test_china_sales_margin_uses_matching_cny_statement(monkeypatch):
 @pytest.mark.parametrize("cutoff", ["20250301", "2025-W09-6", ""])
 def test_desktop_rejects_ambiguous_cutoffs_before_provider(monkeypatch, cutoff):
     import _desktop_research as research
-    import stock_data as provider
+    import _stock_financials as provider
 
     monkeypatch.setattr(provider, "_analyst_consensus", lambda *_a, **_kw: pytest.fail("must validate before fetching"))
     with pytest.raises(ValueError):

@@ -661,16 +661,19 @@ def test_research_symbol_inputs_via_hermes(tmp_path, monkeypatch):
         *(p.name for p in hermes_tools.TOOLS_DIR.glob("_research_*.py")),
         "_subproc.py",
         "_stock_codes.py",
+        "_price_data.py",
+        "_data_quality.py",
         "cli_budgets.json",
     ):
         shutil.copy(hermes_tools.TOOLS_DIR / file, tmp_path)
-    (tmp_path / "backtest.py").write_text(
-        """import pandas as pd
-
-def fetch_kline(symbol,start,end):
-    assert symbol in ("AAPL","MSFT")
-    assert (start,end)==("2026-01-01","2026-01-11")
-    return pd.DataFrame({"date":pd.date_range(start,end),"close":range(1,12) if symbol=="AAPL" else [1]*11,"adjusted":"qfq"})
+    (tmp_path / "_inproc.py").write_text(
+        """def run_tool_fast(script, args, **kwargs):
+    assert script == "stock_data.py" and args[0] == "kline"
+    symbol = args[1]
+    assert symbol in ("AAPL", "MSFT", "0700.HK", "^HSI")
+    basis = "none" if symbol == "^HSI" else "qfq"
+    return [{"date": f"2026-01-{i:02}", "close": i if symbol == "AAPL" else 1,
+             "adjusted": basis} for i in range(1, 13)]
 """,
         encoding="utf-8",
     )
@@ -684,6 +687,12 @@ def fetch_kline(symbol,start,end):
     assert r["mean_rank_ic"] == pytest.approx(1) and r["rank_ic_samples"] == 4
     r = json.loads(hermes_tools.find_similar_periods(dict(dates, symbol="MSFT", window=2, horizon=1)))
     assert r["query_end"] == dates["end_date"] and len(r["matches"]) == 2
+    event = dict(dates, symbol="0700.HK", benchmark="^HSI", event_dates=["2026-01-05"])
+    result = json.loads(hermes_tools.analyze_event_study(event))
+    assert result["price_basis"] == "stock:qfq; benchmark:none"
+    assert result["data_coverage"]["stock"]["actual_end"] == dates["end_date"]
+    assert any("0700.HK=qfq" in w and "^HSI=none" in w for w in result["warnings"])
+    assert "error" in json.loads(hermes_tools.analyze_event_study(dict(event, symbol="AAPL")))
 
 
 def test_optional_financial_analysis_real_cli_roundtrip():

@@ -4,12 +4,12 @@ import contextlib
 import logging
 import os
 import threading
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import _stock_providers as providers
 from _cache import DAY, cached
-from _stock_codes import _cn_code, detect_market
-from _subproc import error_message
+from _stock_codes import _canonical_symbol, _cn_code, detect_market, is_index_symbol, require_hk_code
+from _subproc import error_message, finite_float, first_finite
 
 
 def _financials_a_row(r) -> dict:
@@ -25,11 +25,86 @@ def _financials_a_row(r) -> dict:
     )
 
 
+def _dividend_a_row(row) -> dict:
+    """Sina splits its per-ten-share plan across bonus shares, transfers and pre-tax cash."""
+    plan = row.get("分红方案")
+    if not isinstance(plan, str) or not plan.strip():
+        parts = [
+            f"{label}{amount:.15g}{unit}"
+            for field, label, unit in (("送股", "送", "股"), ("转增", "转增", "股"), ("派息", "派", "元（税前）"))
+            if (amount := finite_float(row.get(field))) is not None
+        ]
+        plan = "每10股" + "、".join(parts) if parts else None
+        status = row.get("进度")
+        if plan and isinstance(status, str) and status.strip():
+            plan += f"，{status.strip()}"
+    return providers._clean_row({"year": row.get("报告期"), "plan": plan, "record_date": row.get("股权登记日")})
+
+
 def _cached_frame(key, fetch):
     import pandas as pd
 
     rows = cached(key, DAY, lambda: [providers._clean_row(r) for r in fetch().to_dict("records")])
     return pd.DataFrame(rows)
+
+
+def _basic_info_a(symbol: str) -> dict:
+    """Use the quote exchange for Eastmoney stock/get. Shanghai ETFs also need market 1."""
+    secid = providers._em_secid(symbol)
+    params = {"secid": secid, "fields": "f57,f58,f84,f85,f116,f117,f127,f189", "fltt": 2, "invt": 2}
+    body = providers._akshare_retry(providers._get_json, "stock/get", params)
+    if isinstance(body, dict) and body.get("rc") in (100, "100") and not body.get("data"):
+        return {}  # An unknown listing must not mark the whole source down.
+    row = providers._eastmoney_data(body, "stock info")
+    if not isinstance(row, dict) or row.get("f57") != secid[2:]:
+        return {}
+    listing_date = providers._sanitize(row.get("f189"))
+    result = providers._clean_row(
+        {
+            "name": row.get("f58"),
+            "industry": row.get("f127"),
+            "listing_date": str(listing_date) if listing_date is not None else "",
+            "total_shares": row.get("f84"),
+            "float_shares": row.get("f85"),
+            "total_market_cap": row.get("f116"),
+            "float_market_cap": row.get("f117"),
+        }
+    )
+    if any(providers._has_text(result[key]) for key in ("name", "industry", "listing_date")):
+        return result
+    if any(
+        finite_float(result[key]) is not None
+        for key in ("total_shares", "float_shares", "total_market_cap", "float_market_cap")
+    ):
+        return result
+    return {}
+
+
+def _etf_nav_a(symbol: str) -> dict:
+    import akshare as ak
+
+    def fetch():
+        # AKShare 1.20.41 renamed this endpoint. Python 3.10 still uses the previous name.
+        end = providers._cn_now()
+        df = providers._akshare_retry(
+            getattr(ak, "fund_exchange_nav_hist_em", None) or ak.fund_etf_fund_info_em,
+            fund=symbol,
+            start_date=(end - timedelta(days=30)).strftime("%Y%m%d"),
+            end_date=end.strftime("%Y%m%d"),
+        )
+        if df is None or df.empty:
+            return {}
+        latest = df.iloc[-1]
+        nav, accumulated = latest.get("单位净值"), latest.get("累计净值")
+        if first_finite(nav, accumulated) is None:
+            return {}
+        result = providers._clean_row({"nav": nav, "accumulated_nav": accumulated})
+        nav_date = providers._sanitize(latest.get("净值日期"))
+        if nav_date is not None:
+            result["nav_date"] = str(nav_date)[:10]
+        return result
+
+    return cached(f"etf-basic-nav:v2:{symbol}", DAY, fetch)
 
 
 def _yf_info(symbol, ticker):
@@ -51,6 +126,7 @@ def _financials_a_frame(symbol, periods=1, annual=False):
     import akshare as ak
     import pandas as pd
 
+    symbol = _canonical_symbol(symbol)
     year = providers._cn_now().year
     # This year's annual report never exists within this year; one step back covers reports not yet out.
     first = year - periods if annual else year - -(-periods // 4) + 1
@@ -161,7 +237,7 @@ def financials_yf(symbol: str, periods: int = 1, annual: bool = False) -> dict:
             try:
                 import akshare as ak
 
-                hk_symbol = providers._yf_hk_symbol(symbol).split(".")[0].zfill(5)
+                hk_symbol = require_hk_code(symbol)
                 df = _cached_frame(
                     f"hk-annual-indicators:{hk_symbol}",
                     lambda: providers._akshare_retry(
@@ -378,7 +454,7 @@ def _dcf_inputs(symbol: str, periods: int) -> dict:
             else:
                 import lixinger
 
-                code = _cn_code(symbol)[2:] if market == "A" else symbol.split(".")[0].zfill(5)
+                code = _cn_code(symbol)[2:] if market == "A" else require_hk_code(symbol)
                 primary = lixinger.dcf_inputs("cn" if market == "A" else "hk", code, periods)
         except Exception as e:
             warnings.append(f"{label} unavailable: {error_message(e)}; Yahoo fallback used")
@@ -430,6 +506,8 @@ def _analyst_consensus(symbol, cutoff, **options):
 
 
 def _financials(args):
+    if is_index_symbol(args.symbol):
+        return {"error": "Financial statements require a stock symbol"}
     periods = getattr(args, "periods", 1)
     if not 1 <= periods <= 40:
         return {"error": f"periods must be between 1 and 40, got {periods}"}
@@ -550,7 +628,7 @@ def _financials_without_dcf(args, periods, annual, market):
                     historical = getattr(args, "as_of", None) is not None
                     result = {
                         "symbol": args.symbol,
-                        **financials_hk(args.symbol.split(".")[0].zfill(5), None if historical else periods, annual),
+                        **financials_hk(require_hk_code(args.symbol), None if historical else periods, annual),
                     }
                     if historical:
                         return result

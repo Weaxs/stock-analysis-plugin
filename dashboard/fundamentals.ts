@@ -1,5 +1,5 @@
 import { callTool } from "../scripts/tool-calls.mjs";
-import type { RunPy } from "./dashboard.js";
+import type { RunPy } from "./jobs.js";
 import { fundamentalSymbol } from "./web/types.js";
 
 interface Disclosure {

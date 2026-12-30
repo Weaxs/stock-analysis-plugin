@@ -33,10 +33,12 @@ def test_hk_valuation_uses_lixinger_daily_history(monkeypatch):
     assert calls[0][1]["metricsList"] == ["pe_ttm", "pb"]
 
 
-def test_hk_annual_financials_keep_non_december_fiscal_year_and_units(monkeypatch):
+@pytest.mark.parametrize("symbol", ["0700.HK", " 000700.hk "])
+def test_hk_annual_financials_keep_non_december_fiscal_year_and_units(monkeypatch, symbol):
     monkeypatch.setenv("LIXINGER_TOKEN", "test-token")
 
     def post(url, **kwargs):
+        assert kwargs["json"]["stockCodes"] == ["00700"]
         return SimpleNamespace(
             raise_for_status=lambda: None,
             json=lambda: {
@@ -62,7 +64,7 @@ def test_hk_annual_financials_keep_non_december_fiscal_year_and_units(monkeypatc
         "_stock_financials.financials_yf",
         lambda *a: {"symbol": "0700.HK", "name": "Tencent", "error": "Financial data unavailable"},
     )
-    result = stock_data.cmd_financials(Namespace(symbol="0700.HK", periods=10, annual=True))
+    result = stock_data.cmd_financials(Namespace(symbol=symbol, periods=10, annual=True))
     assert result["source"] == "lixinger"
     assert all(
         key in result for key in ("name", "market_cap", "pe", "forward_pe", "pb", "debt_to_equity", "dividend_yield")

@@ -79,14 +79,21 @@ def test_earnings_calendar_prefers_latest_revision_and_keeps_actual(monkeypatch)
     assert result["disclosures_total"] == 7
 
 
-def test_hk_southbound_is_dated_and_normalized(monkeypatch):
+@pytest.mark.parametrize("symbol", ["0700.HK", "000700.HK", " 700.hk "])
+def test_hk_southbound_is_dated_and_normalized(monkeypatch, symbol, capsys):
+    import json
+    import sys
+
     from tools import value_data
 
     html = """<input name="txtShareholdingDate" value="2026/10/09"><table id="mutualmarket-result"><thead><tr><th>Stock Code</th><th>Name</th><th>Shareholding in CCASS</th><th>% of the total number of Issued Shares/Units</th></tr></thead><tbody><tr><td>Stock Code: 700</td><td>Name: TENCENT</td><td>Shareholding in CCASS: 1,000,000</td><td>% of the total number of Issued Shares/Units: 12.5%</td></tr></tbody></table>"""
     from unittest.mock import MagicMock
 
     monkeypatch.setattr("requests.get", lambda *a, **k: MagicMock(text=html))
-    result = value_data.shareholder_structure(Namespace(symbol="0700.HK", report_date=""))
+    monkeypatch.setattr(sys, "argv", ["value_data.py", "shareholder_structure", symbol])
+    value_data.main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["southbound"]["symbol"] == "00700.HK"
     assert result["southbound"]["as_of"] == "2026-10-09"
     assert result["southbound"]["shares"] == 1000000
     assert result["southbound"]["holding_pct"] == 12.5
@@ -451,6 +458,8 @@ def test_csi_fallback_never_labels_total_share_pe_as_ttm(monkeypatch):
         ["index_valuation", "000300", "--years", "11"],
         ["earnings_calendar", "--report-date", "2026-02-30"],
         ["earnings_calendar", "--report-date", "2026-10-12"],
+        ["earnings_calendar", "--symbol", " sh000001 ", "--report-date", "2026-06-30"],
+        ["announcements", " ^HSI "],
         ["shareholder_structure", "AAPL"],
         ["etf_details", "600519"],
         ["dividends", "--mode", "history"],
@@ -537,7 +546,8 @@ def test_h_share_nominee_is_not_reported_as_northbound(monkeypatch):
     assert result["northbound"]["shares"] is None
 
 
-def test_hk_dividend_backend_uses_yahoo_four_digit_code(monkeypatch):
+@pytest.mark.parametrize("symbol", ["0700.HK", " 000700.hk "])
+def test_hk_dividend_backend_uses_yahoo_four_digit_code(monkeypatch, symbol):
     from unittest.mock import MagicMock
 
     import akshare as ak
@@ -552,7 +562,7 @@ def test_hk_dividend_backend_uses_yahoo_four_digit_code(monkeypatch):
     ticker.info = {"currentPrice": 20, "currency": "HKD"}
     calls = []
     monkeypatch.setattr("yfinance.Ticker", lambda s: calls.append(s) or ticker)
-    result = value_data.dividends(Namespace(symbol="0700.HK", mode="history", report_date="", top=20, years=10))
+    result = value_data.dividends(Namespace(symbol=symbol, mode="history", report_date="", top=20, years=10))
     assert calls == ["0700.HK"]
     assert result["history"][0]["ex_date"] == "2026-06-01"
 
@@ -625,12 +635,13 @@ def test_hk_valuation_requests_supported_provider_window(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "function_name", ["valuation_history", "earnings_calendar", "shareholder_structure", "dividends"]
+    "function_name", ["valuation_history", "earnings_calendar", "shareholder_structure", "dividends", "announcements"]
 )
-def test_stock_datasets_never_relabel_explicit_indices_as_stocks(function_name, monkeypatch):
+@pytest.mark.parametrize("symbol", ["sh000001", " sh000001 ", " SZ399006 "])
+def test_stock_datasets_never_relabel_explicit_indices_as_stocks(function_name, symbol, monkeypatch):
     from tools import value_data
 
-    args = Namespace(symbol="sh000001", years=5, report_date="2026-06-30", mode="history", top=20)
+    args = Namespace(symbol=symbol, years=5, report_date="2026-06-30", mode="history", top=20)
     import akshare as ak
 
     def unexpected(**_):
@@ -647,6 +658,16 @@ def test_stock_datasets_never_relabel_explicit_indices_as_stocks(function_name, 
         getattr(value_data, function_name)(args)
 
 
+def test_stock_identity_normalizes_listings_without_treating_indices_as_stocks():
+    from tools import value_data
+
+    assert value_data.stock_identity(" 000001 ") == ("A", "000001")
+    assert value_data.stock_identity(" 000700.hk ") == ("HK", "00700")
+    for symbol in (" ^N225 ", "^HSI"):
+        with pytest.raises(ValueError, match="stock"):
+            value_data.yf_symbol(symbol)
+
+
 def test_invalid_explicit_shareholder_report_date_is_not_ignored(monkeypatch):
     import akshare as ak
 
@@ -657,7 +678,7 @@ def test_invalid_explicit_shareholder_report_date_is_not_ignored(monkeypatch):
         "stock_zh_a_gdhs_detail_em",
         lambda **k: pd.DataFrame({"股东户数统计截止日": ["2026-06-30"], "股东户数-本次": [100]}),
     )
-    monkeypatch.setattr("stock_data.cmd_financials", lambda *a, **k: {})
+    monkeypatch.setattr("_stock_financials.cmd_financials", lambda *a, **k: {})
     with pytest.raises(ValueError, match="report_date"):
         value_data.shareholder_structure(Namespace(symbol="600519", report_date="2026-02-30"))
 

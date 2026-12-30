@@ -9,8 +9,9 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+from _backtest_metrics import compute_metrics  # noqa: E402
+from _backtest_simulation import simulate_monthly_market  # noqa: E402
 from _subproc import json_safe, utf8_stdio  # noqa: E402
-from backtest import compute_metrics, simulate_monthly_market  # noqa: E402
 from technical import calc_trend_horizons, to_dataframe  # noqa: E402
 
 

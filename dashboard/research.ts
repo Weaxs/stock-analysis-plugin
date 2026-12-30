@@ -2,9 +2,8 @@ import { withJsonInput } from "../scripts/json-input.mjs";
 import { failureMessage } from "../scripts/cli-json.mjs";
 import { MAX_COMPARISON, researchSymbol } from "./web/types.js";
 import { normalizeSymbol, watchlistLookup } from "./watchlist-store.js";
-import { MAX_BODY, HttpError, parseJson, INTERACTIVE, type DashboardJobs } from "./dashboard-jobs.js";
+import { MAX_BODY, HttpError, parseJson, INTERACTIVE, type DashboardJobs, type RunPy } from "./jobs.js";
 import type { createSnapshot } from "./snapshot.js";
-import type { RunPy } from "./dashboard.js";
 
 // The shared Python commands also support other operations, such as SOTP and listing premiums.
 const DCF_FIELDS = new Set([

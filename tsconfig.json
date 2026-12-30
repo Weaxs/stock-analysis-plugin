@@ -16,7 +16,7 @@
     "openclaw/index.ts",
     "dsh/index.ts",
     "dsh/client.ts",
-    "dsh/web/app.ts",
+    "dashboard/web/app.ts",
     "typings/**/*.d.ts",
     "tests/*.ts",
     "tests/e2e/*.ts"

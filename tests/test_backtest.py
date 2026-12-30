@@ -613,7 +613,7 @@ class TestJsonSafe:
     def test_main_fetch_failure_prints_error_json(self, monkeypatch, capsys):
         # fetch_kline raises when the kline subprocess fails (run_tool → None);
         # stdout must still be a parseable {"error": ...} document.
-        monkeypatch.setattr(backtest, "run_tool", lambda *a, **kw: None)
+        monkeypatch.setattr("_price_data.run_tool", lambda *a, **kw: None)
         strategy = Path(__file__).parent.parent / "strategies" / "examples" / "ma_crossover.yaml"
         monkeypatch.setattr(sys, "argv", ["backtest.py", "run", str(strategy), "600000"])
         with pytest.raises(SystemExit) as exc:
@@ -724,7 +724,7 @@ class TestRunBacktest:
             counts.append(int(args[args.index("--count") + 1]))
             return rows
 
-        monkeypatch.setattr(backtest, "run_tool", fake_run)
+        monkeypatch.setattr("_price_data.run_tool", fake_run)
         monkeypatch.setattr(
             backtest,
             "load_strategy",
@@ -748,8 +748,7 @@ class TestRunBacktest:
         for row, stamp, close in zip(rows, dates, range(100, 100 + len(dates)), strict=True):
             row.update(date=stamp, open=close, close=close, high=close + 1, low=close - 1)
         monkeypatch.setattr(
-            backtest,
-            "run_tool",
+            "_price_data.run_tool",
             lambda _script, args, **_kwargs: rows[-int(args[args.index("--count") + 1]) :],
         )
         strategy = {
@@ -821,7 +820,7 @@ class TestRunBacktest:
         for i, row in enumerate(rows):
             row.update(open=100 + i, high=101 + i, low=99 + i, close=100 + i, volume=1000)
         dates = pd.DatetimeIndex(row["date"] for row in rows)
-        monkeypatch.setattr(backtest, "run_tool", lambda *args, **kwargs: rows)
+        monkeypatch.setattr("_price_data.run_tool", lambda *args, **kwargs: rows)
         strategy = {
             "entry": {"conditions": [condition]},
             "exit": {"stop_loss": -1, "take_profit": 1000},
@@ -1246,6 +1245,24 @@ class TestStampTax:
 
 
 class TestBenchmark:
+    @pytest.mark.parametrize("symbols", ["600000", "600000,600519", "600000,600519,sh000001"])
+    def test_index_benchmark_discloses_different_basis(self, symbols, monkeypatch, make_kline_data):
+        prices = pd.DataFrame(make_kline_data(40))
+        bases = {"600000": "qfq", "600519": "qfq", "sh000001": "none", "sh000300": "none"}
+
+        def fetch(symbol, start, end, *args):
+            frame = prices[(prices.date >= start) & (prices.date <= end)]
+            return frame.assign(adjusted=bases[symbol])
+
+        monkeypatch.setattr(backtest, "fetch_kline", fetch)
+        monkeypatch.setattr(backtest, "load_strategy", lambda *_: {"benchmark": "sh000300"})
+        result = backtest.run_backtest("unused", symbols, "2024-01-01", "2024-02-23", 1000000)
+        assert result["price_basis_by_symbol"] == {s: bases[s] for s in symbols.split(",")}
+        assert result["benchmark"]["price_basis"] == "none"
+        assert "excess_return" in result["benchmark"]
+        warnings = [w for w in result["warnings"] if "600000=qfq" in w]
+        assert len(warnings) == 1 and "sh000300=none" in warnings[0]
+
     def test_benchmark_block_added(self, monkeypatch, make_kline_data):
         main_df = pd.DataFrame(make_kline_data(120, "volatile"))
         bm_df = pd.DataFrame(make_kline_data(120, "up", base=4000.0))
@@ -1538,6 +1555,9 @@ def test_simulation_outputs_match_preoptimization_baseline(make_kline_data):
             frame.loc[::7, "low"] = frame.loc[::7, "high"]
             frame.loc[::9, "volume"] = 0
             results.append(backtest.simulate(frame, strategy, 100000, "600519", entry_gate=gate, start="2024-03-01"))
+    # Check the added disclosure separately and keep the original full-result digest.
+    for result in results:
+        assert result.pop("price_basis_by_symbol") == {"600519": "unspecified_provider_basis"}
     serialized = json.dumps(results, sort_keys=True, ensure_ascii=False, allow_nan=False)
     assert (
         hashlib.sha256(serialized.encode()).hexdigest()

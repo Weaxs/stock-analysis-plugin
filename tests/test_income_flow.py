@@ -461,7 +461,6 @@ def test_fetch_a_share_errors_and_segment_failure_skip_cache(tmp_path, monkeypat
 def test_fetch_yf_currency_strict_and_masks_json_decode_error(tmp_path, monkeypatch):
     import _cache
     import _income_flow
-    import stock_data as sd
 
     monkeypatch.setattr(_cache, "CACHE_DIR", tmp_path)
 
@@ -502,7 +501,7 @@ def test_fetch_yf_currency_strict_and_masks_json_decode_error(tmp_path, monkeypa
         quarterly_income_stmt = stmt
 
     monkeypatch.setattr("yfinance.Ticker", lambda sym: _FakeTicker())
-    monkeypatch.setattr(sd, "_yf_info", lambda sym, ticker=None: {"currency": "HKD"})
+    monkeypatch.setattr("_stock_financials._yf_info", lambda sym, ticker=None: {"currency": "HKD"})
     res = _income_flow.get_income_flow("00700.HK", freq="annual", periods=2)
     assert res["currency"] is None
     assert len(res["periods"]) == 1 and res["periods"][0]["date"] == "2025-12-31"
@@ -586,7 +585,6 @@ def test_non_exact_segments_do_not_divide_by_quarterly_revenue_and_dedupe_other(
 def test_fetch_yf_us_segments_selection_currency_guard_and_malformed_fallback(tmp_path, monkeypatch):
     import _cache
     import _income_flow
-    import stock_data as sd
 
     monkeypatch.setattr(_cache, "CACHE_DIR", tmp_path)
 
@@ -671,7 +669,7 @@ def test_fetch_yf_us_segments_selection_currency_guard_and_malformed_fallback(tm
         return _FakeResp({}, status_code=404)
 
     monkeypatch.setattr(_income_flow, "http_get", fake_sa_ok)
-    monkeypatch.setattr(sd, "_yf_info", lambda sym, ticker=None: {"financialCurrency": "USD"})
+    monkeypatch.setattr("_stock_financials._yf_info", lambda sym, ticker=None: {"financialCurrency": "USD"})
     nvda = _income_flow.get_income_flow("NVDA", freq="annual", periods=2)
     p0 = nvda["periods"][0]
     assert p0["segments_exact"] is True
@@ -686,7 +684,7 @@ def test_fetch_yf_us_segments_selection_currency_guard_and_malformed_fallback(tm
         raise AssertionError(f"StockAnalysis must not be called for non-USD currency: {url}")
 
     monkeypatch.setattr(_income_flow, "http_get", fail_if_called)
-    monkeypatch.setattr(sd, "_yf_info", lambda sym, ticker=None: {"financialCurrency": "CNY"})
+    monkeypatch.setattr("_stock_financials._yf_info", lambda sym, ticker=None: {"financialCurrency": "CNY"})
     baba = _income_flow.get_income_flow("BABA", freq="annual", periods=2)
     assert sa_calls["n"] == 0
     assert baba["currency"] == "CNY"
@@ -700,7 +698,7 @@ def test_fetch_yf_us_segments_selection_currency_guard_and_malformed_fallback(tm
             encode_sa({"navigationItems": "bad-not-a-list", "data": ["bad-list-instead-of-dict"]})
         ),
     )
-    monkeypatch.setattr(sd, "_yf_info", lambda sym, ticker=None: {"financialCurrency": "USD"})
+    monkeypatch.setattr("_stock_financials._yf_info", lambda sym, ticker=None: {"financialCurrency": "USD"})
     degraded = _income_flow.get_income_flow("MSFT", freq="annual", periods=2)
     assert degraded["currency"] == "USD"
     assert degraded["periods"][0]["revenue"] == pytest.approx(215_938.0)

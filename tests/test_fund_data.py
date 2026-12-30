@@ -371,14 +371,14 @@ def test_quote_failure_for_six_digit_code_points_to_fund_quote(monkeypatch):
     def unavailable(*_args, **_kwargs):
         raise ValueError("sina: no quote; tencent: no quote")
 
-    monkeypatch.setattr(stock_data, "quote_a", unavailable)
+    monkeypatch.setattr("_stock_quotes.quote_a", unavailable)
     result = stock_data.cmd_quote(Namespace(symbol="018147"))
     assert result["error"].startswith("sina: no quote"), "provider evidence stays in the error key"
     assert "get_fund_quote" in result["hint"] and "018147" in result["hint"]
 
     assert "hint" not in stock_data.cmd_quote(Namespace(symbol="600519")), "stock-only prefixes keep the bare error"
 
-    monkeypatch.setattr(stock_data, "quote_yf", unavailable)
+    monkeypatch.setattr("_stock_quotes.quote_yf", unavailable)
     us = stock_data.cmd_quote(Namespace(symbol="AAPL"))
     assert "hint" not in us, "only six-digit codes can be open-end funds"
 

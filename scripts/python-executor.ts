@@ -1,6 +1,6 @@
-import { cliJson, failureMessage } from "../scripts/cli-json.mjs";
-import { commandTimeout } from "../scripts/cli-timeout.mjs";
-import { execFileTree } from "../scripts/exec-process.mjs";
+import { cliJson, failureMessage } from "./cli-json.mjs";
+import { commandTimeout } from "./cli-timeout.mjs";
+import { execFileTree } from "./exec-process.mjs";
 
 type Executor = (bin: string, argv: string[], timeoutMs?: number, signal?: AbortSignal) => Promise<string>;
 

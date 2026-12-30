@@ -244,7 +244,7 @@
     "args": [
       "dragon_tiger",
       { "flag": "--date", "param": "date", "when": "truthy" },
-      { "flag": "--symbol", "param": "symbol", "when": "truthy" },
+      { "flag": "--symbol", "param": "symbol", "when": "defined" },
       { "flag": "--top", "param": "top", "default": 20 }
     ]
   },

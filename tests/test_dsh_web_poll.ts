@@ -227,7 +227,7 @@ const sandbox = {
   clearTimeout: (id: number) => { timers.delete(id); },
 };
 const result = await build({
-  entryPoints: ["dsh/web/app.ts"],
+  entryPoints: ["dashboard/web/app.ts"],
   bundle: true,
   write: false,
   format: "iife",
@@ -704,7 +704,7 @@ assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "
 
 // Sankey pure geometry & label wrapping invariants (no ribbon overflow, no sub-segment overlap, no duplicate opex)
 {
-  const { canRenderSankey, layoutSankey, wrapLabel } = await import("../dsh/web/sankey.js");
+  const { canRenderSankey, layoutSankey, wrapLabel } = await import("../dashboard/web/sankey.js");
 
   // 1. CJK & multi-word Latin wrapping keep line 1 intact (no mid-text dropped characters or line-1 ellipsis)
   const cjkRaw = "高端新能源汽车动力电池系统集成业务";
@@ -1208,14 +1208,14 @@ assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "
   };
 
   const sankeyBundle = await build({
-    entryPoints: ["dsh/web/sankey.ts"],
+    entryPoints: ["dashboard/web/sankey.ts"],
     bundle: true,
     format: "iife",
     globalName: "SankeyUI",
     write: false,
   });
   const calBundle = await build({
-    entryPoints: ["dsh/web/calendar.ts"],
+    entryPoints: ["dashboard/web/calendar.ts"],
     bundle: true,
     format: "iife",
     globalName: "CalUI",

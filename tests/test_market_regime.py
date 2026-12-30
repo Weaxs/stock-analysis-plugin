@@ -38,11 +38,12 @@ def test_jp_regime_classifies_without_a_share_sector_heat(make_kline_data):
     assert run_tool.call_count == 1
 
 
-def test_hsi_symbol_routes_to_yf_kline_chain():
-    # detect_market has no caret-prefix branch: Yahoo index symbols fall through to
-    # the default "US" bucket, which is exactly the yfinance/finnhub kline chain.
-    assert detect_market("^HSI") == "US"
-    assert detect_market("^GSPC") == "US"
+@pytest.mark.parametrize(
+    "symbol,market",
+    [("^HSI", "HK"), ("^hstech", "HK"), ("^GSPC", "US"), ("^N225", "JP"), ("^KS11", "KR"), ("^TWII", "TW")],
+)
+def test_index_market_matches_region(symbol, market):
+    assert detect_market(symbol) == market
 
 
 class TestClassifyRegime:

@@ -291,8 +291,14 @@ class TestDetectLimitHit:
         assert len(result) == 1
         assert result[0]["type"] == "limit_up"
 
-    def test_wired_to_stock_data_calc_limit_price(self):
-        # The limit price must come from stock_data.calc_limit_price (exchange
+    def test_main_board_limits_do_not_apply_to_indices_star_or_etfs(self):
+        quote = {"price": 11, "prev_close": 10}
+        for symbol in (" 688981 ", " sh510300 ", " sh000001 ", " SZ399006 "):
+            assert detect_limit_hit(symbol, quote) == []
+        assert detect_limit_hit("000001", quote)[0]["type"] == "limit_up"
+
+    def test_wired_to_shared_calc_limit_price(self):
+        # The limit price must come from _stock_codes.calc_limit_price (exchange
         # rounding), not a locally re-implemented formula.
         with patch(
             "tools.anomaly_detect.calc_limit_price",

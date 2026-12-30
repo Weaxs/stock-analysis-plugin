@@ -10,8 +10,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from _stock_providers import _em_codetable, normalize_us_symbol  # noqa: E402
 from _subproc import error_message, utf8_stdio  # noqa: E402
-from stock_data import _em_codetable, normalize_us_symbol  # noqa: E402
 
 _A_TYPES = {"沪A", "深A", "京A", "科创板", "创业板"}
 

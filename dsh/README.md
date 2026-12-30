@@ -81,7 +81,7 @@ allowBuilds:
 
 页面只轮询内存快照 `/api/snapshot`（有待处理任务时 5 秒，否则 15 秒，页面不可见时停止），并在浏览器本地缓存 24 小时，打开即显示上次数据；「刷新」会让所有数据立即重新获取。不调用包含财务、新闻、风险等完整采集的 `run_watchlist_analysis`。对比接口 `/api/comparison` 复用自选走势缓存，`/api/fundamentals` 仅在打开个股对应标签时查询。`/api/research` 的 DCF 和基本面对比仅接受对应表单参数和自选公司列表。分部估值和跨市场溢价可通过共享工具计算。
 
-前端由 `dsh/client.ts`、`dsh/dashboard.ts` 和 `dsh/web/`（`app.ts` + HTML/CSS）组成，均为 TypeScript，`npm run build:dsh` 将浏览器端编译为 IIFE 输出到 `dist/`；它不增加或改变四宿主共享的 83 个模型工具。源码或 manifest 改动后重新运行 `npm run build:dsh` 并重装/重启对应 profile。
+dsh 通过 `dsh/client.ts` 和 `dsh/dashboard.ts` 接入看板，与 Pi Roam 共用 `dashboard/handler.ts` 及 `dashboard/web/` 下的页面。`npm run build:dsh` 将浏览器端编译为 IIFE 输出到 `dist/`；它不增加或改变四宿主共享的 83 个模型工具。源码或 manifest 改动后重新运行 `npm run build:dsh` 并重装/重启对应 profile。
 
 交易阶段按交易所当天的开收盘和午休时刻判定，适用时会识别提前收市。休市日不列交易时段；CLI 在交易日没有实际时段可用时用常规时段估算，并返回 `sessions_estimated: true`。A 股涨跌分布分别显示数据所属交易日（无法识别时为「日期未知」）和看板更新时间。
 

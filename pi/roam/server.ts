@@ -4,10 +4,10 @@ import { join, resolve } from "node:path";
 import { pluginFile } from "@earendil-works/chord/plugins";
 import { defineFacet, untilAborted } from "@earendil-works/pi-roam/v1";
 import { admitOwner } from "@earendil-works/pi-roam/v1/server";
-import { createDashboardHandler } from "../../dsh/dashboard.ts";
+import { createDashboard } from "../../dashboard/handler.ts";
 import { resolvePython } from "../../scripts/venv-python.mjs";
 import { PythonWorkerPool } from "../../scripts/worker-pool.mjs";
-import { executePython } from "../../dsh/executor.ts";
+import { executePython } from "../../scripts/python-executor.ts";
 import { Market } from "./plugin.ts";
 
 // Both installed and checkout builds live under pi/roam/dist.
@@ -20,8 +20,7 @@ export default defineFacet(host => {
     const fallback = (script: string, args: string[], timeoutMs?: number, signal?: AbortSignal) =>
       executePython(pythonBin(), [join(toolsDir, script), ...args], timeoutMs, signal);
     const pool = new PythonWorkerPool({ pythonBin, toolsDir, fallback });
-    const dashboard = createDashboardHandler({
-      webDir: ROOT,
+    const dashboard = createDashboard({
       watchlistFile: piWatchlistFile(),
       runPy: (script, args, timeoutMs, signal) => pool.run(script, args, timeoutMs, signal),
     });
