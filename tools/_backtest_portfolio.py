@@ -8,7 +8,6 @@ from datetime import date, datetime
 import numpy as np
 import pandas as pd
 from _backtest_conditions import _condition_series, _condition_value, _entry_warmup_warnings, evaluate_conditions
-from _data_quality import price_basis_warnings
 from _price_data import series_basis
 from _stock_codes import _canonical_symbol, detect_market
 
@@ -266,7 +265,7 @@ def simulate_portfolio(
     last_rebal_bucket = None
     target_symbols = [sym for sym in symbols if cfg["weights"].get(sym, 0.0) > 0]
     custom = cfg["weighting"] == "custom"
-    warnings = price_basis_warnings(bases)
+    warnings = []
     if signal_mode:
         for sym in target_symbols:
             info = per_sym[sym]

@@ -2363,6 +2363,37 @@ def test_undefined_backtest_ratio_remains_null_without_rejecting_valid_run():
     assert candidate["metrics"]["profit_loss_ratio"] is None
 
 
+@pytest.mark.parametrize("stock,benchmark", [("0700.HK", "^HSI"), ("AAPL", "^GSPC")])
+def test_event_study_compares_yahoo_stock_returns_to_raw_index_points(stock, benchmark, tmp_path, monkeypatch):
+    (tmp_path / "yfinance.py").write_text(
+        """import pandas as pd
+
+def download(symbol, *, auto_adjust, **kwargs):
+    return pd.DataFrame({
+        "Date": pd.to_datetime(["2026-01-05", "2026-01-06"]),
+        "Close": [100, 110 if auto_adjust else 101],
+    })
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("STOCK_CACHE_DIR", str(tmp_path / "cache"))
+    code, result = invoke(
+        "event_study",
+        {
+            "symbol": stock,
+            "benchmark": benchmark,
+            "start_date": "2026-01-05",
+            "end_date": "2026-01-06",
+            "event_dates": ["2026-01-06"],
+        },
+    )
+    assert code == 0, result
+    assert result["price_basis"] == "stock:total_return; benchmark:none"
+    assert result["events"][0]["windows"][0]["excess_return_pct"] == pytest.approx(9)
+    assert any(f"{stock}=total_return" in w and f"{benchmark}=none" in w for w in result["warnings"])
+
+
 @pytest.mark.parametrize(
     "symbol,benchmark,allowed",
     [("0700.HK", "^HSI", True), ("AAPL", "^HSI", False), ("AAPL", "^NOT_AN_INDEX", False)],

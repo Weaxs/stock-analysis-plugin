@@ -1077,8 +1077,9 @@ class TestKlineAlphavantage:
     @patch("requests.get")
     def test_rate_limit_raises(self, mock_get):
         mock_get.return_value = MagicMock(json=lambda: {"Note": "API rate limit reached"})
-        with pytest.raises(ValueError, match="alphavantage returned no data"):
+        with pytest.raises(ValueError, match="alphavantage returned no data") as error:
             _kline_alphavantage("AAPL", "daily", 10)
+        assert "API rate limit reached" not in str(error.value)
 
 
 class TestQuoteAlphavantage:

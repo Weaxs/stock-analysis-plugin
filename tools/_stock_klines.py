@@ -8,7 +8,15 @@ from datetime import datetime, timedelta, timezone
 
 import _stock_providers as providers
 from _cache import cached
-from _stock_codes import _A_INDEX_RE, _A_PREFIXED_RE, _TENCENT_HK_INDEX, _cn_code, detect_market, normalize_stock_code
+from _stock_codes import (
+    _A_INDEX_RE,
+    _A_PREFIXED_RE,
+    _INDEX_MARKETS,
+    _TENCENT_HK_INDEX,
+    _cn_code,
+    detect_market,
+    normalize_stock_code,
+)
 from _subproc import error_message, http_get, socket_timeout
 
 
@@ -195,12 +203,14 @@ def _kline_yfinance(symbol: str, period: str, count: int) -> list:
     days = count * 2 if period == "daily" else count * 10 if period == "weekly" else count * 35
     start = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
 
+    # The regional catalog lists price indices. Their published levels exclude reinvested dividends.
+    price_index = symbol.strip().upper() in _INDEX_MARKETS
     df = yf.download(
         providers._yf_hk_symbol(symbol),
         start=start,
         interval=period_map.get(period, "1d"),
         progress=False,
-        auto_adjust=True,
+        auto_adjust=not price_index,
     )
     if df.empty:
         raise ValueError(f"yfinance returned empty data for {symbol}")
@@ -219,6 +229,8 @@ def _kline_yfinance(symbol: str, period: str, count: int) -> list:
     df = df.rename(columns=col_map)
     keep = [c for c in ["date", "open", "high", "low", "close", "volume"] if c in df.columns]
     df = df[keep].tail(count)
+    if price_index:
+        df = df.assign(adjusted="none")
     return [providers._clean_row(r) for r in df.to_dict("records")]
 
 
@@ -325,9 +337,7 @@ def _kline_alphavantage(symbol: str, period: str, count: int) -> list:
     ts_key = ts_key_map.get(period, ts_key_map["daily"])
     ts = data.get(ts_key)
     if not ts:
-        raise ValueError(
-            f"alphavantage returned no data for {symbol}: {data.get('Note', data.get('Error Message', ''))}"
-        )
+        raise ValueError(f"alphavantage returned no data for {symbol}")
 
     rows = []
     for date_str, vals in sorted(ts.items()):
@@ -395,7 +405,7 @@ def cmd_kline(args):
         return kline_yf(args.symbol, args.period, bucket, evidence=True)
 
     try:
-        data = cached(f"kline:v1:{args.symbol}:{args.period}:{bucket}", 60, fetch)
+        data = cached(f"kline:v2:{args.symbol}:{args.period}:{bucket}", 60, fetch)
         return data[-args.count :] if isinstance(data, list) else data
     except Exception as e:
         return {"error": error_message(e)}

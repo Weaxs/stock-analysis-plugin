@@ -1245,21 +1245,23 @@ class TestStampTax:
 
 
 class TestBenchmark:
-    @pytest.mark.parametrize("symbols", ["600000", "600000,600519"])
+    @pytest.mark.parametrize("symbols", ["600000", "600000,600519", "600000,600519,sh000001"])
     def test_index_benchmark_discloses_different_basis(self, symbols, monkeypatch, make_kline_data):
         prices = pd.DataFrame(make_kline_data(40))
+        bases = {"600000": "qfq", "600519": "qfq", "sh000001": "none", "sh000300": "none"}
 
         def fetch(symbol, start, end, *args):
             frame = prices[(prices.date >= start) & (prices.date <= end)]
-            return frame.assign(adjusted="none" if symbol == "sh000300" else "qfq")
+            return frame.assign(adjusted=bases[symbol])
 
         monkeypatch.setattr(backtest, "fetch_kline", fetch)
         monkeypatch.setattr(backtest, "load_strategy", lambda *_: {"benchmark": "sh000300"})
         result = backtest.run_backtest("unused", symbols, "2024-01-01", "2024-02-23", 1000000)
-        assert result["price_basis_by_symbol"] == dict.fromkeys(symbols.split(","), "qfq")
+        assert result["price_basis_by_symbol"] == {s: bases[s] for s in symbols.split(",")}
         assert result["benchmark"]["price_basis"] == "none"
         assert "excess_return" in result["benchmark"]
-        assert any("600000=qfq" in w and "sh000300=none" in w for w in result["warnings"])
+        warnings = [w for w in result["warnings"] if "600000=qfq" in w]
+        assert len(warnings) == 1 and "sh000300=none" in warnings[0]
 
     def test_benchmark_block_added(self, monkeypatch, make_kline_data):
         main_df = pd.DataFrame(make_kline_data(120, "volatile"))
