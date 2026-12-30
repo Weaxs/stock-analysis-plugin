@@ -92,10 +92,16 @@ def test_shared_dispatch_matches_real_commands_and_defaults():
         assert host_defaults.get(name, {}).items() <= vars(parsed).items(), name
         if "input" in spec:
             assert str(parsed.input) == "input.json", name
-        # Exercise optional flags, both conditional routes, and every dynamic subcommand.
+        # A valid flag can still deliver the value to the wrong option (e.g. target vs stop price).
+        explicit = vars(_parse(parser, tokens, sample))
+        for token in tokens[1:]:
+            if not isinstance(token, dict):
+                continue
+            key = token.get("param") or token.get("pos") or token.get("opt_pos")
+            if key:
+                dest = {"forward_days": "forward", "kline_period": "period"}.get(key, key)
+                assert explicit[dest] in (sample[key], str(sample[key])), (name, key)
         if isinstance(tokens[0], dict):
             key = tokens[0]["pos"]
             for command in params["properties"][key]["enum"]:
-                _parse(parser, tokens, {**sample, key: command})
-        else:
-            _parse(parser, tokens, sample)
+                assert _parse(parser, tokens, {**sample, key: command}).command == command, name
