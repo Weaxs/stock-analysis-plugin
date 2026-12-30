@@ -1,12 +1,13 @@
 // Dashboard page logic; esbuild compiles it to dist/web/app.js as an IIFE loaded by index.html.
+import { chartTools, table } from "./charts.js";
 import { createSnapshotPoller } from "./poll.js";
 import { showPeers } from "./research.js";
-import { distinctResearchSymbols, hasCurrentQuote, hkListing, MAX_COMPARISON, researchSymbol, supportsFundamentals } from "./types.js";
+import { distinctResearchSymbols, fundamentalSymbol, hasComparableTrend, hasCurrentQuote, hkListing, MAX_COMPARISON, researchSymbol, supportsFundamentals } from "./types.js";
 import { comparisonPanel } from "./comparison.js";
 import { $, el, icon, skeleton } from "./dom.js";
 import { showHeatmap } from "./heatmap.js";
 import { showFundamentals } from "./fundamentals.js";
-import { showMarketCalendar } from "./calendar.js";
+import { showMarketCalendar, loadCalendar, type MarketCalendarEvent } from "./calendar.js";
 import {
   BREADTH_REGIONS,
   breadthBar,
@@ -47,7 +48,7 @@ import {
   shortDate,
   stamp,
 } from "./format.js";
-import { clearDetachedSparkTip, pruneSparkCache, sparkCached } from "./spark.js";
+import { clearDetachedSparkTip, pruneSparkCache, spark, sparkCached } from "./spark.js";
 import { api, readJson, writeJson } from "./io.js";
 import type {
   Direction,
@@ -91,7 +92,7 @@ function toggleExpanded(symbol: string, restoreSelector?: string) {
   renderRows(new Map());
   if (restoreSelector) document.querySelector<HTMLElement>(restoreSelector)?.focus();
 }
-const SORT_KEYS = new Set<SortKey>(["order", "price", "change_pct", "change", "turnover", "trend"]);
+const SORT_KEYS = new Set<SortKey>(["order", "price", "change_pct", "change", "turnover", "trend", "d5", "d10", "d20"]);
 const EXACT_CODE_RE = /^(?:(?:sh|sz|bj)?\d{6}|\d{4}\.(?:T|TW|TWO)|\d{6}\.(?:KS|KQ)|TIAA\d{6})$/i;
 
 function isNameQuery(q: string): boolean {
@@ -109,6 +110,8 @@ const state = {
   snap: null as Snapshot | null,
   region: "cn" as Region,
   sort: { key: "order" as SortKey, dir: -1 },
+  performance: false,
+  movement: "",
   filter: "all" as WatchRegion | "all" | string,
   groups: {} as Record<string, string>,
   alerts: {} as Record<string, PriceAlert>,
@@ -137,10 +140,11 @@ const state = {
 // ---------- storage ----------
 
 function savePrefs() {
+  const view = sidebar ? readJson<Record<string, unknown>>(PREF_KEY) : {
+    region: state.region, sort: state.sort, performance: state.performance, filter: state.filter,
+  };
   writeJson(PREF_KEY, {
-    region: state.region,
-    sort: state.sort,
-    filter: state.filter,
+    ...view,
     groups: state.groups,
     alerts: state.alerts,
   });
@@ -204,6 +208,7 @@ function renderRhythm() {
     return btn;
   });
   bar.hidden = !regions.size || state.fromCache || Boolean(state.error);
+  $("rhythm-menu").hidden = bar.hidden;
   bar.replaceChildren(...actions);
   if (activeRegion) actions.find(btn => btn.dataset.market === activeRegion)?.focus();
   $("digest-action").hidden = !items.length;
@@ -372,9 +377,17 @@ function renderFilters() {
   }
 }
 
+const returnWindows = ["d5", "d10", "d20"] as const;
+function windowReturn(item: WatchItem, key: typeof returnWindows[number]) {
+  const count = Number(key.slice(1));
+  if (!hasComparableTrend(item) || item.trend.length <= count) return null;
+  return periodChange(item.trend.slice(-count - 1));
+}
+
 function sortValue(item: WatchItem, key: Exclude<SortKey, "order">): number | null {
   if (key === "price") return watchPrice(item);
-  if (key === "trend") return item.trendError ? null : periodChange(item.trend);
+  if (key === "trend") return hasComparableTrend(item) ? periodChange(item.trend) : null;
+  if (key === "d5" || key === "d10" || key === "d20") return windowReturn(item, key);
   return num(item.quote?.[key]);
 }
 
@@ -505,6 +518,47 @@ function amplitudePct(quote: Quote | null): number | null {
   return ((high - low) / prev) * 100;
 }
 
+function movement(quote: Quote) {
+  const pct = num(quote.change_pct);
+  if (pct !== null && Math.abs(pct) >= 3) return { score: Math.abs(pct), reason: fmtPct(pct) };
+  const amp = amplitudePct(quote);
+  if (amp !== null && amp >= 5) return { score: amp * 0.5, reason: "振幅 " + fixed(amp, 1) + "%" };
+}
+
+function filterMovements(items: WatchItem[], live: boolean) {
+  const stats = $("watch-stats");
+  stats.hidden = !live;
+  if (!live) { state.movement = ""; return items; }
+  const counts = { up: 0, flat: 0, down: 0, move: 0 };
+  const matches = items.filter(item => {
+    if (!hasCurrentQuote(item)) return false;
+    const pct = num(item.quote.change_pct);
+    const direction = pct === null ? null : dir(pct);
+    if (direction) counts[direction]++;
+    const move = movement(item.quote);
+    if (move) counts.move++;
+    return state.movement === "move" ? Boolean(move) : direction === state.movement;
+  });
+  const total = counts.up + counts.flat + counts.down;
+  const old = (document.activeElement as HTMLElement | null)?.dataset?.movement;
+  stats.replaceChildren();
+  for (const [key, label] of [["up", "上涨"], ["flat", "平盘"], ["down", "下跌"], ["move", "异动"]] as const) {
+    const btn = el("button", "stat " + key, label + " " + counts[key]);
+    btn.dataset.movement = key;
+    btn.setAttribute("aria-pressed", String(state.movement === key));
+    btn.title = (key === "move" ? "涨跌幅绝对值 ≥ 3% 或振幅 ≥ 5%" : label) + " · 再次点击取消筛选";
+    btn.onclick = () => {
+      state.movement = state.movement === key ? "" : key;
+      renderRows(new Map());
+    };
+    stats.append(btn);
+    if (key === "up" && total) stats.append(breadthBar(counts.up, counts.flat, counts.down));
+    if (key === old) btn.focus({ preventScroll: true });
+  }
+  if (items.length > total) stats.append(el("span", "count", "无有效涨跌幅 " + (items.length - total)));
+  return state.movement ? matches : items;
+}
+
 function renderFocus(items: WatchItem[], alertsEnabled: boolean) {
   const bar = $("watch-focus");
   if (!alertsEnabled) {
@@ -530,13 +584,8 @@ function renderFocus(items: WatchItem[], alertsEnabled: boolean) {
       candidates.push({ item, rank: priority.threshold, score: 0, reason: hit, tone: "alert" });
       continue;
     }
-    const pct = num(quote.change_pct);
-    const amp = amplitudePct(quote);
-    if (pct !== null && Math.abs(pct) >= 3) {
-      candidates.push({ item, rank: priority.move, score: Math.abs(pct), reason: fmtPct(pct), tone: dir(pct) });
-    } else if (amp !== null && amp >= 5) {
-      candidates.push({ item, rank: priority.move, score: amp * 0.5, reason: `振幅 ${fixed(amp, 1)}%`, tone: dir(pct) });
-    }
+    const move = movement(quote);
+    if (move) candidates.push({ item, rank: priority.move, ...move, tone: dir(quote.change_pct) });
   }
   candidates.sort((a, b) => b.rank - a.rank || b.score - a.score);
   const top = candidates.filter((entry, index) => index < 3 || entry.rank >= priority.risk);
@@ -559,7 +608,7 @@ function renderFocus(items: WatchItem[], alertsEnabled: boolean) {
   bar.hidden = false;
 }
 
-function renderDetailRow(item: WatchItem, digits: number, hitAlert: string | null, colSpan: number): HTMLTableRowElement {
+function renderDetailRow(item: WatchItem, digits: number, hitAlert: string | null, colSpan: number, showTable: boolean): HTMLTableRowElement {
   const tr = el("tr", "detail-row");
   tr.dataset.detail = item.symbol;
   const td = el("td");
@@ -583,10 +632,15 @@ function renderDetailRow(item: WatchItem, digits: number, hitAlert: string | nul
     addMetric("最高", fmtCurrencyPrice(q?.high, ccy, digits));
     addMetric("最低", fmtCurrencyPrice(q?.low, ccy, digits));
     addMetric("昨收", fmtCurrencyPrice(q?.prev_close, ccy, digits));
+    if (!sidebar) {
+      const amp = amplitudePct(q);
+      if (amp !== null) addMetric("振幅", fixed(amp, 2) + "%");
+      if ((num(q?.turnover) ?? 0) > 0) addMetric("成交额", fmtAmount(q?.turnover));
+    }
   }
-  const history = item.trendError ? null : item.trend;
+  const history = hasComparableTrend(item) ? item.trend : null;
   const change = periodChange(history);
-  if (change !== null && history) addMetric(history[0].date + " 至 " + history[history.length - 1].date, fmtPct(change));
+  if (change !== null && history) addMetric(sidebar ? history[0].date + " 至 " + history[history.length - 1].date : "区间涨跌", fmtPct(change));
   left.append(metrics);
 
   if (!state.fromCache && !state.error) {
@@ -613,24 +667,51 @@ function renderDetailRow(item: WatchItem, digits: number, hitAlert: string | nul
     if (mode) btn.dataset.mode = mode;
     return btn;
   };
+  const more = el("details", "action-menu");
+  const extra = el("div", "more-actions");
+  extra.append(makeBtn("分组与提醒", "settings", item.symbol), makeBtn("移出自选", "remove", item.symbol));
+  more.append(el("summary", "detail-btn", "更多"), extra);
+  if (supportsFundamentals(item)) actions.append(makeBtn("财务与日历", "fundamentals", item.symbol));
   actions.append(
     makeBtn("全面体检", "analyze", item.symbol, true, "full"),
     makeBtn("异动归因", "analyze", item.symbol, false, "anomaly"),
     makeBtn("关键位评估", "analyze", item.symbol, false, "action"),
     makeBtn("跟踪投资逻辑", "analyze", item.symbol, false, "thesis"),
-    ...(!supportsFundamentals(item)
-      ? [] : [makeBtn("财务与日历", "fundamentals", item.symbol)]),
-    makeBtn("分组与提醒", "settings", item.symbol),
-    makeBtn("移出自选", "remove", item.symbol),
+    ...(sidebar ? [...extra.children] : [more]),
   );
-
-  panelNode.append(left, actions);
+  const tip = el("div", "tip");
+  tip.setAttribute("role", "tooltip");
+  tip.hidden = true;
+  const chart = !sidebar && spark(history, 440, 92, digits, item.region === "fund", tip);
+  if (chart && history) {
+    const chartBox = el("div", "detail-chart");
+    const controls = el("div", "chart-legend");
+    chartBox.append(chart, controls, tip);
+    controls.append(el("span", "detail-dates", history[0].date + "  —  " + history.at(-1)!.date),
+      chartTools(chartBox, label + "走势", () => table(["日期", item.region === "fund" ? "单位净值" : "收盘价"],
+        history.map(row => [row.date, fmtPrice(row.close, digits)])), showTable));
+    panelNode.append(chartBox);
+    const info = el("div", "detail-info");
+    info.append(left, actions);
+    panelNode.append(info);
+  } else panelNode.append(left, actions);
   td.append(panelNode);
   tr.append(td);
   return tr;
 }
 
+function redrawAfterZoom() {
+  renderRows(new Map());
+  document.querySelector<HTMLButtonElement>(".detail-chart .chart-action:last-child")?.focus({ preventScroll: true });
+}
+
 function renderRows(flash: Map<string, Direction>) {
+  // Keep the chart's return slot alive until the modal restores it to the row.
+  const zoom = document.querySelector(".chart-dialog .detail-chart")?.closest("dialog");
+  if (zoom) {
+    zoom.addEventListener("close", redrawAfterZoom, { once: true });
+    return;
+  }
   if (state.snap) {
     const valid = new Set(state.snap.watchlist.map(item => item.symbol));
     for (const sym of state.selected) {
@@ -643,11 +724,17 @@ function renderRows(flash: Map<string, Direction>) {
     state.selected.clear();
   }
   $("compare-mode").textContent = state.comparing ? "退出对比" : "对比";
-  const items = state.snap ? (sidebar ? state.snap.watchlist : visibleItems()) : null;
   const alertsEnabled = !state.fromCache && !state.error;
+  const scoped = state.snap && !sidebar ? visibleItems() : [];
+  if (!scoped.length) state.movement = "";
+  $("watch-tools").hidden = !scoped.length;
+  const items = !state.snap ? null : sidebar ? state.snap.watchlist : filterMovements(scoped, alertsEnabled);
+  $("returns-note").hidden = !scoped.length || !state.performance;
   const sig = items === null ? "__loading__" : JSON.stringify({
     empty: !state.snap?.watchlist.length,
+    movement: state.movement,
     sort: state.sort,
+    performance: state.performance,
     filter: state.filter,
     groups: state.groups,
     alerts: state.alerts,
@@ -661,6 +748,10 @@ function renderRows(flash: Map<string, Direction>) {
   if (flash.size === 0 && sig === state.sectionSigs.rows) return;
   state.sectionSigs.rows = sig;
   const body = $("rows");
+  const previous = body.querySelector<HTMLElement>(".detail-row");
+  const sameDetail = previous?.dataset.detail === state.expanded;
+  const scroll = sameDetail ? previous?.querySelector(".detail-chart .research-scroll:not([hidden])")?.scrollTop : undefined;
+  const menuOpen = sameDetail && previous?.querySelector<HTMLDetailsElement>(".action-menu")?.open;
   body.replaceChildren();
   // Cached charts can be reattached below without receiving pointerleave.
   clearDetachedSparkTip();
@@ -693,7 +784,22 @@ function renderRows(flash: Map<string, Direction>) {
   }
   const hasAnyTurnover = items!.some(item => (!item.quote && item.quoteLoading) || (num(item.quote?.turnover) ?? 0) > 0);
   document.querySelector(".quotes")?.classList.toggle("hide-amount", !hasAnyTurnover);
-  const detailColSpan = hasAnyTurnover ? 8 : 7;
+  const detailColSpan = state.performance || hasAnyTurnover ? 8 : 7;
+  $("quotes-view").setAttribute("aria-pressed", String(!state.performance));
+  $("returns-view").setAttribute("aria-pressed", String(state.performance));
+  for (const th of document.querySelectorAll<HTMLElement>(".quotes th:is(.c-change,.c-range,.c-amount,.performance)")) {
+    th.hidden = th.classList.contains("performance") !== state.performance;
+  }
+  if (!items!.length) {
+    const row = el("tr");
+    const empty = el("td", "empty", "当前筛选下没有标的。");
+    empty.colSpan = detailColSpan;
+    const clear = el("button", "detail-btn", "清除涨跌筛选");
+    clear.onclick = () => { state.movement = ""; renderRows(new Map()); };
+    empty.append(clear);
+    row.append(empty);
+    body.append(row);
+  }
   const activeWatchKeys = new Set(state.snap.watchlist.map(item => `watch:${item.symbol}`));
   pruneSparkCache("watch:", activeWatchKeys);
   for (const item of items!) {
@@ -712,6 +818,13 @@ function renderRows(flash: Map<string, Direction>) {
     nameCell.append(el("span", "name", fullName));
     const meta = el("div", "meta");
     meta.append(el("span", "code", item.symbol), el("span", "tag", WATCH_REGION_NAMES[item.region]));
+    const reportSymbol = !sidebar && item.region === "cn" && fundamentalSymbol(item.symbol);
+    if (reportSymbol) {
+      const badge = el("span", "tag report-tag");
+      badge.hidden = true;
+      badge.dataset.report = reportSymbol;
+      meta.append(badge);
+    }
     const grp = state.groups[item.symbol];
     if (grp) meta.append(el("span", "tag group-tag", `#${grp}`));
     if (hitAlert) meta.append(el("span", "tag alert-badge", hitAlert));
@@ -746,7 +859,7 @@ function renderRows(flash: Map<string, Direction>) {
     const flashed = flash.get(item.symbol);
     if (!loadingQuote && flashed) priceNode.classList.add(`flash-${flashed}`);
     const trendCell = el("div", "trend-cell");
-    const chart = !sidebar && !item.trendError && sparkCached(`watch:${item.symbol}`, item.trend, 108, 30, digits, item.region === "fund");
+    const chart = !sidebar && hasComparableTrend(item) && sparkCached(`watch:${item.symbol}`, item.trend, 108, 30, digits, item.region === "fund");
     if (chart) {
       const period = periodChange(item.trend);
       trendCell.append(chart, el("span", `trend-pct ${dir(period)}`, fmtPct(period)));
@@ -789,7 +902,16 @@ function renderRows(flash: Map<string, Direction>) {
     const pct = loadingQuote ? skeleton(70) : el("span", `pill ${change}`, fmtPct(quote?.change_pct));
     row.append(nameCell, priceCell);
     if (sidebar) priceCell.append(pct);
-    else row.append(
+    else if (state.performance) {
+      row.append(cell("c-num", pct));
+      for (const key of returnWindows) {
+        const value = windowReturn(item, key);
+        const span = el("span", "window-return " + dir(value), fmtPct(value));
+        if (value !== null && item.trend) span.title = item.trend.at(-Number(key.slice(1)) - 1)!.date + " 至 " + item.trend.at(-1)!.date;
+        row.append(cell("c-num", span));
+      }
+      row.append(cell("c-trend", trendCell));
+    } else row.append(
       cell("c-num", pct),
       cell("c-num c-change", loadingQuote ? skeleton(44) : el("span", `change ${change}`, fmtSigned(quote?.change, digits))),
       cell("c-range", loadingQuote ? skeleton(96) : rangeCell(quote, digits)),
@@ -799,9 +921,16 @@ function renderRows(flash: Map<string, Direction>) {
     row.append(cell("c-act", actions));
     body.append(row);
     if (isExpanded) {
-      body.append(renderDetailRow(item, digits, hitAlert, sidebar ? 3 : detailColSpan));
+      const detail = renderDetailRow(item, digits, hitAlert, sidebar ? 3 : detailColSpan, scroll !== undefined);
+      body.append(detail);
+      if (menuOpen) detail.querySelector(".action-menu")?.setAttribute("open", "");
+      if (scroll !== undefined) {
+        const grid = detail.querySelector(".detail-chart .research-scroll");
+        if (grid) grid.scrollTop = scroll;
+      }
     }
   }
+  if (!sidebar) updateCalendarHints();
   for (const th of document.querySelectorAll<HTMLTableCellElement>(".quotes th")) {
     const key = th.querySelector<HTMLButtonElement>("button")?.dataset.sort;
     if (key && key !== "order" && key === state.sort.key) th.setAttribute("aria-sort", state.sort.dir > 0 ? "descending" : "ascending");
@@ -882,6 +1011,38 @@ function checkDigestExpiry() {
   renderRows(new Map());
 }
 
+let calendarKey = "";
+let calendarEvents: MarketCalendarEvent[] = [];
+function updateCalendarHints() {
+  const events = calendarEvents.filter(event => event.in_watchlist);
+  $("calendar-count").textContent = events.length ? " · 自选 " + events.length : "";
+  for (const badge of document.querySelectorAll<HTMLElement>("[data-report]")) {
+    const event = events.find(e => e.category === "earnings" && e.symbol === badge.dataset.report);
+    badge.hidden = !event;
+    badge.textContent = event ? event.date.slice(5) + " 财报" : "";
+    badge.title = event ? event.date + " · " + event.title + " · " + event.status : "";
+  }
+}
+
+function applyCalendar(key: string, events: MarketCalendarEvent[]) {
+  if (!key || key !== calendarKey) return;
+  calendarEvents = events;
+  updateCalendarHints();
+}
+
+function syncCalendar(snap: Snapshot) {
+  const symbols = snap.watchlist.filter(i => i.region === "cn" && fundamentalSymbol(i.symbol)).map(i => i.symbol).sort().join(",");
+  const key = symbols && symbols + ":" + Math.floor(Date.now() / (15 * 60_000));
+  if (calendarKey === key) return;
+  calendarKey = key;
+  calendarEvents = [];
+  updateCalendarHints();
+  if (!key) return;
+  void loadCalendar(key).then(data => applyCalendar(key, data.events)).catch(() => {
+    // Leave the optional badge blank until the next interval. Opening the calendar retries immediately.
+  });
+}
+
 function applySnapshot(snap: Snapshot, fromCache = false) {
   if (snap.market?.region) state.marketCache.set(snap.market.region, snap.market);
   const flash = new Map<string, Direction>();
@@ -924,6 +1085,7 @@ const { poll, pause } = createSnapshotPoller(
       applySnapshot(snap);
       writeJson(CACHE_KEY, { savedAt: Date.now(), snap: { ...snap, digest: undefined } });
     }
+    if (!sidebar) syncCalendar(snap);
   },
   showRefreshError,
 );
@@ -1102,7 +1264,7 @@ $("symbol-input").addEventListener("keydown", event => {
   if (event.key === "Escape") setAddForm(false);
 });
 document.getElementById("calendar-open")?.addEventListener("click", () => {
-  showMarketCalendar(prompt => ask(prompt, "已复制财经日历研究提示词"));
+  showMarketCalendar(prompt => ask(prompt, "已复制财经日历研究提示词"), calendarKey, applyCalendar);
 });
 $("refresh").addEventListener("click", async () => {
   if (state.refreshing) return;
@@ -1121,9 +1283,24 @@ $("refresh").addEventListener("click", async () => {
     button.disabled = false;
   }
 });
+document.addEventListener("click", event => {
+  for (const menu of document.querySelectorAll<HTMLDetailsElement>(".action-menu[open]")) {
+    if (!menu.contains(event.target as Node)) menu.open = false;
+  }
+});
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape") return;
+  const menu = document.querySelector<HTMLDetailsElement>(".action-menu[open]");
+  if (menu?.open) {
+    menu.open = false;
+    menu.querySelector("summary")?.focus();
+    event.preventDefault();
+  }
+});
 $("rhythm-action").addEventListener("click", event => {
   const region = closest<HTMLButtonElement>(event, "button[data-market]")?.dataset.market;
   if (!isRegion(region) || state.fromCache || state.error) return;
+  $<HTMLDetailsElement>("rhythm-menu").open = false;
   const id = rhythmFor(region);
   const items = state.snap?.watchlist.filter(item => item.region === region);
   if (id && items?.length) ask(`请按${REGION_NAMES[region]}当地交易日做${RHYTHMS[id][0]}，仅分析 ${items.map(i => i.symbol).join("、")}。${RHYTHMS[id][1]}，标明数据来源与时间。`);
@@ -1210,11 +1387,13 @@ $("rows").addEventListener("click", event => {
   }
   const detail = closest<HTMLButtonElement>(event, "button[data-fundamentals]");
   if (detail?.dataset.fundamentals) {
-    showFundamentals(detail.dataset.fundamentals, prompt => ask(prompt, "已复制利润表解读提示词"));
+    showFundamentals(detail.dataset.fundamentals, prompt => ask(prompt, "已复制利润表解读提示词"), detail.dataset.label);
     return;
   }
   const settings = closest<HTMLButtonElement>(event, "button[data-settings]");
   if (settings?.dataset.settings) {
+    const menu = settings.closest?.("details");
+    if (menu) { menu.open = false; menu.querySelector("summary")?.focus(); }
     const sym = settings.dataset.settings;
     const dialog = $<HTMLDialogElement>("preferences");
     dialog.dataset.symbol = sym;
@@ -1277,10 +1456,23 @@ $("watch-undo").addEventListener("click", event => {
   hideUndo();
   void changeWatchlist("add", [button.dataset.undo]);
 });
+function setView(performance: boolean) {
+  state.performance = performance;
+  const hidden: readonly string[] = performance ? ["change", "turnover"] : returnWindows;
+  if (hidden.includes(state.sort.key)) state.sort = { key: "order", dir: -1 };
+}
+for (const id of ["quotes-view", "returns-view"]) {
+  $(id).addEventListener("click", () => {
+    setView(id === "returns-view");
+    savePrefs();
+    renderRows(new Map());
+  });
+}
 $("filters").addEventListener("click", event => {
   const chip = closest<HTMLButtonElement>(event, "button[data-filter]");
   const filter = chip?.dataset.filter;
   if (!filter || (filter !== "all" && !isWatchRegion(filter) && !isGroupFilter(filter))) return;
+  state.movement = "";
   state.filter = filter;
   savePrefs();
   renderFilters();
@@ -1360,10 +1552,11 @@ document.addEventListener("visibilitychange", () => {
   else pause();
 });
 
-const prefs = readJson<{ region?: unknown; sort?: { key?: unknown; dir?: unknown }; filter?: unknown; groups?: Record<string, string>; alerts?: Record<string, PriceAlert> }>(PREF_KEY);
+const prefs = readJson<{ region?: unknown; performance?: boolean; sort?: { key?: unknown; dir?: unknown }; filter?: unknown; groups?: Record<string, string>; alerts?: Record<string, PriceAlert> }>(PREF_KEY);
 if (prefs) {
   if (isRegion(prefs.region)) state.region = prefs.region;
   if (SORT_KEYS.has(prefs.sort?.key as SortKey) && (prefs.sort?.dir === 1 || prefs.sort?.dir === -1)) state.sort = { key: prefs.sort.key as SortKey, dir: prefs.sort.dir };
+  setView(!sidebar && prefs.performance === true);
   if (prefs.filter === "all" || isWatchRegion(prefs.filter) || isGroupFilter(prefs.filter)) state.filter = prefs.filter;
   if (prefs.groups && typeof prefs.groups === "object") state.groups = prefs.groups;
   if (prefs.alerts && typeof prefs.alerts === "object") state.alerts = prefs.alerts;

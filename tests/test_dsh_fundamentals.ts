@@ -104,6 +104,7 @@ try {
     assert.match(value.warnings.join(" "), /日 K/);
     assert.doesNotMatch(JSON.stringify(value), /private/);
   }
+  klineOverride = undefined;
   const calendar = await request("AAPL", "calendar");
   assert.equal(calendar.status, 200);
   assert.deepEqual((calendar.value as { events: {date:string}[] }).events.map(e => e.date), ["2027-02-14", "2027-02-15", "2027-02-20", "2027-03-01"]);
@@ -154,7 +155,7 @@ try {
       await page.goto("http://dashboard.local/");
       await page.addStyleTag({ path: "dashboard/web/style.css" });
       await page.addScriptTag({ content: bundle.outputFiles[0].text + '\ndashboard.showFundamentals("AAPL");' });
-      const subpage = page.getByRole("region", { name: "AAPL 财务与日历" });
+      const subpage = page.getByRole("region", { name: /(?:^| )AAPL · 财务与日历$/ });
       await subpage.getByText("除权除息", { exact: true }).waitFor();
       assert.equal(await page.locator(".app").isHidden(), true, "main dashboard hides while fundamentals subpage is open");
       await subpage.getByText("派息日").first().waitFor();
@@ -166,7 +167,7 @@ try {
       await subpage.getByText(/2024—/).first().waitFor();
       assert.match(await subpage.innerText(), /缺失/);
       assert.match(await subpage.innerText(), /USD/);
-      assert.equal(await subpage.locator("svg line").count(), 1, "missing years break the line");
+      assert.equal(await subpage.locator('svg line[stroke="currentColor"]').count(), 1, "missing years break the line");
       assert.ok(await subpage.locator(".fin-labels strong").evaluateAll(labels =>
         labels.every(label => label.getBoundingClientRect().height < 23)), "compact values on mobile");
       assert.equal(
@@ -175,6 +176,19 @@ try {
         "mobile @media rule overrides desktop tab min-width",
       );
       assert.ok(await subpage.evaluate(el => el.scrollWidth <= el.clientWidth));
+      await page.setViewportSize({ width: 1280, height: 420 });
+      await subpage.getByRole("button", { name: "公告 K 线", exact: true }).click();
+      await subpage.getByRole("button", { name: "放大公告 K 线" }).click();
+      const zoom = page.getByRole("dialog", { name: "公告 K 线", exact: true });
+      await zoom.getByRole("button", { name: "2026-03-23 公告" }).click();
+      await page.locator("dialog.chart-dialog").waitFor({ state: "detached" });
+      const selected = subpage.getByRole("link", { name: /After hours/ });
+      await selected.waitFor();
+      assert.ok(await selected.evaluate(link => {
+        const rect = link.getBoundingClientRect();
+        return rect.top >= document.querySelector(".fin-page-head")!.getBoundingClientRect().bottom && rect.bottom <= innerHeight;
+      }), "the selected announcement must be in view after zoom closes");
+      assert.equal(await subpage.locator(".notice-range strong").innerText(), "2026-03-23");
       await subpage.getByRole("button", { name: "返回" }).click();
       await subpage.waitFor({ state: "detached" });
       assert.equal(await page.locator(".app").isVisible(), true, "clicking back restores main dashboard");

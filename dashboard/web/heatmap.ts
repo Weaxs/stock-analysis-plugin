@@ -6,7 +6,7 @@ import { hasCurrentQuote, supportsFundamentals, type WatchItem, type WatchRegion
 interface Sector { name: string; kind: string; source: string }
 
 export function showHeatmap(items: WatchItem[], regions: Record<WatchRegion, string>) {
-  const dialog = el("dialog", "fin-dialog");
+  const dialog = el("dialog", "fin-dialog heat-dialog");
   dialog.setAttribute("aria-label", "自选热力图");
   const head = el("div", "fin-head");
   const progress = el("strong");

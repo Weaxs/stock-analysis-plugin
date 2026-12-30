@@ -37,7 +37,7 @@ export function distinctResearchSymbols(symbols: string[]): boolean {
 
 export type Numeric = number | string | null | undefined;
 export type Direction = "up" | "down" | "flat";
-export type SortKey = "order" | "price" | "change_pct" | "change" | "turnover" | "trend";
+export type SortKey = "order" | "price" | "change_pct" | "change" | "turnover" | "trend" | "d5" | "d10" | "d20";
 
 export interface Quote {
   symbol?: string;

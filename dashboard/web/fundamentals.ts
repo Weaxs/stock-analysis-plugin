@@ -1,6 +1,7 @@
 import type { AnnualRow, Candle, Notice, CalendarEvent, IncomeFlowData, ValuationMetric } from "../fundamentals.js";
 import { el, openSubpage, svgEl } from "./dom.js";
-import { fixed } from "./format.js";
+import { chartTools, inspectSeries, table } from "./charts.js";
+import { fixed, fmtPct, fmtSigned } from "./format.js";
 import { appendResearch } from "./research.js";
 import { renderSankeyPanel } from "./sankey.js";
 import { researchSymbol } from "./types.js";
@@ -73,7 +74,13 @@ function valuation(body: HTMLElement, data: Details) {
 
 function annualCharts(body: HTMLElement, data: Details) {
   const periods = data.periods ?? [];
-  body.append(note("年度报告 · 缺失值以 — 标注，不跨缺口连线 · " + data.source));
+  const toolbar = el("div", "chart-legend");
+  const toggle = el("button", "chart-action", "查看数据表");
+  toolbar.append(note("年度报告 · 缺失值以 — 标注，不跨缺口连线 · " + data.source), toggle);
+  const rows: string[][] = [];
+  body.append(toolbar);
+  const charts = el("div", "annual-charts");
+  body.append(charts);
   const missing: string[] = [];
   for (const [field, label] of [
     ["total_revenue", "营业收入"], ["net_income", "净利润"], ["net_profit_margin", "净利率"],
@@ -86,10 +93,33 @@ function annualCharts(body: HTMLElement, data: Details) {
     const largest = Math.max(...numbers.map(Math.abs));
     const [unit, scale] = largest >= 1e11 ? ["十亿", 1e9] : largest >= 1e8 ? ["亿", 1e8] : largest >= 1e6 ? ["百万", 1e6] : largest >= 1e4 ? ["万", 1e4] : ["", 1];
     const section = el("section", "fin-metric");
-    section.append(el("strong", "", label + (amounts ? "（" + unit + " " + data.currency + "）" : "（%）")));
-    const lo = Math.min(...numbers), hi = Math.max(...numbers);
-    const plot = svgEl("svg", { viewBox: "0 0 300 52", "aria-hidden": "true" });
+    const caption = label + (amounts ? "（" + unit + " " + data.currency + "）" : "（%）");
+    const format = (v: number | null) => v == null ? "—" : fixed(amounts ? v / scale : v, 2);
+    rows.push([label + (amounts ? "（" + data.currency + "）" : "（%）"), ...values.map(v => v == null ? "—" : fixed(v, 2))]);
+    const header = el("div", "chart-legend");
+    header.append(el("strong", "", caption), chartTools(section, label));
+    const summary = el("div", "annual-summary");
+    const latest = values.at(-1), previous = values.at(-2);
+    const consecutive = Number(periods.at(-1)?.date.slice(0, 4)) - Number(periods.at(-2)?.date.slice(0, 4)) === 1;
+    let change = "同比 —";
+    if (consecutive && latest != null && previous != null) {
+      if (!amounts) change = "同比 " + fmtSigned(latest - previous, 2, " 个百分点");
+      else if (previous > 0) change = "同比 " + fmtPct((latest / previous - 1) * 100);
+      else if (previous < 0 && latest > 0) change = "扭亏为盈";
+    }
+    const readout = el("strong");
+    const context = el("span");
+    summary.append(readout, context);
+    section.append(header, summary);
+    if (amounts) numbers.push(0);
+    const lo = Math.min(...numbers);
+    const hi = Math.max(...numbers);
+    const yAt = (v: number) => hi === lo ? 26 : 46 - 40 * (v - lo) / (hi - lo);
+    const plot = svgEl("svg", { viewBox: "0 0 300 52", role: "img", "aria-label": caption });
+    if (amounts) plot.append(svgEl("line", { x1: 0, x2: 300, y1: yAt(0), y2: yAt(0), stroke: "var(--border)" }));
     const axis = el("div", "fin-labels");
+    const step = 300 / periods.length;
+    const cells: HTMLElement[] = [];
     let last: { x: number; y: number } | undefined;
     values.forEach((v, i) => {
       const x = 300 * (i + .5) / periods.length;
@@ -97,15 +127,35 @@ function annualCharts(body: HTMLElement, data: Details) {
       cell.title = periods[i].date + " · " + (v == null ? "缺失" : v + (amounts ? " " + data.currency : "%"));
       cell.append(el("strong", "", v == null ? "—" : fixed(amounts ? v / scale : v, 2)));
       axis.append(cell);
+      cells.push(cell);
       if (v == null) { last = undefined; return; }
-      const y = hi === lo ? 26 : 46 - 40 * (v - lo) / (hi - lo);
+      const y = yAt(v);
+      if (amounts) {
+        const width = Math.min(28, step * .55);
+        plot.append(svgEl("rect", { x: x - width / 2, y: Math.min(y, yAt(0)), width,
+          height: Math.abs(yAt(0) - y), rx: 1.5, fill: "currentColor", opacity: i === periods.length - 1 ? 1 : .48 }));
+        return;
+      }
       if (last) plot.append(svgEl("line", { x1: last.x, y1: last.y, x2: x, y2: y, stroke: "currentColor", "stroke-width": 1.5 }));
       plot.append(svgEl("circle", { cx: x, cy: y, r: 2.5, fill: "currentColor" }));
       last = { x, y };
     });
+    inspectSeries(plot, periods.length, step / 2, 300 - step / 2, 2, 50, i => {
+      cells.forEach((cell, j) => cell.classList.toggle("is-current", i === j));
+      readout.textContent = format(values[i]);
+      context.textContent = i === values.length - 1 ? change : periods[i].date;
+    });
     section.append(plot, axis);
-    body.append(section);
+    charts.append(section);
   }
+  const grid = table(["指标", ...periods.map(row => row.date)], rows);
+  grid.hidden = true;
+  body.append(grid);
+  toggle.onclick = () => {
+    grid.hidden = !grid.hidden;
+    charts.hidden = !grid.hidden;
+    toggle.textContent = grid.hidden ? "查看数据表" : "查看图表";
+  };
   if (missing.length) body.append(note("缺失指标 · " + missing.join("、")));
 }
 
@@ -119,6 +169,11 @@ function noticeChart(body: HTMLElement, data: Details, study?: (notice: Notice) 
   const selection = el("strong");
   range.append(selection, all);
   function show(day?: string) {
+    const zoom = day && plot.closest("dialog");
+    if (zoom) {
+      zoom.addEventListener("close", () => (list.firstElementChild ?? range).scrollIntoView({ block: "center" }), { once: true });
+      zoom.close();
+    }
     selection.textContent = day || "近 90 天";
     list.replaceChildren();
     for (const item of notices) {
@@ -182,15 +237,27 @@ function noticeChart(body: HTMLElement, data: Details, study?: (notice: Notice) 
     };
     plot.append(marker);
   });
-  body.append(note([data.priceSource, data.adjusted || "复权未知", data.source].filter(Boolean).join(" · ")), plot,
+  const candle = el("div", "candle-chart");
+  const controls = el("div", "chart-legend");
+  const info = el("span", "chart-readout");
+  const step = 438 / bars.length;
+  inspectSeries(plot, bars.length, 62 + step / 2, 500 - step / 2, 12, 155, i => {
+    const b = bars[i];
+    info.textContent = `${b.date}　开 ${fixed(b.open, 2)}　高 ${fixed(b.high, 2)}　低 ${fixed(b.low, 2)}　收 ${fixed(b.close, 2)}`;
+  });
+  controls.append(info, chartTools(candle, "公告 K 线", () => table(["日期", "开", "高", "低", "收"],
+    bars.map(b => [b.date, ...[b.open, b.high, b.low, b.close].map(price => fixed(price, 2))]))));
+  candle.append(controls, plot);
+  body.append(note([data.priceSource, data.adjusted || "复权未知", data.source].filter(Boolean).join(" · ")), candle,
     note("点击圆点筛选，点击标题打开原文。按常规收盘时间对齐，盘后顺延。图内仅有日期的公告按当日或之后首根日 K 标注。图外公告仅列在「全部公告」。"), range, list);
 }
 
-export function showFundamentals(symbol: string, onAsk?: (prompt: string) => void) {
+export function showFundamentals(symbol: string, onAsk?: (prompt: string) => void, name?: string) {
   const controller = new AbortController();
+  const title = (name && name !== symbol ? name + " " : "") + symbol + " · 财务与日历";
   const page = openSubpage({
-    title: symbol + " · 财务与日历",
-    ariaLabel: symbol + " 财务与日历",
+    title,
+    ariaLabel: title,
     onClose: () => controller.abort(),
   });
   const tabs = el("div", "fin-tabs");
@@ -212,7 +279,7 @@ export function showFundamentals(symbol: string, onAsk?: (prompt: string) => voi
   const views: readonly ViewSpec[] = [
     { id: "calendar", label: "财报分红", render: calendar },
     { id: "valuation", label: "估值分位", render: valuation },
-    { id: "financials", label: "财务趋势", render: annualCharts },
+    { id: "financials", label: "财务趋势", render: annualCharts, wide: true },
     { id: "sankey", label: "收支桑基", render: sankey, query: "&freq=annual", wide: true, ownsWarnings: true },
     { id: "notices", label: "公告 K 线", render: noticeChart },
   ];

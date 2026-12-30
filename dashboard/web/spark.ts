@@ -6,7 +6,7 @@ let sparkSeq = 0;
 let activeSpark: { svg: SVGSVGElement; hide: () => void } | null = null;
 const sparkCache = new Map<string, { sig: string; svg: SVGSVGElement }>();
 
-export function spark(rows: TrendRow[] | null | undefined, width: number, height: number, digits = 2, isNav = false): SVGSVGElement | null {
+export function spark(rows: TrendRow[] | null | undefined, width: number, height: number, digits = 2, isNav = false, tip = $("tip")): SVGSVGElement | null {
   const points = Array.isArray(rows)
     ? rows.map(row => ({ date: row.date, close: num(row.close) })).filter((row): row is { date: string; close: number } => row.close !== null && row.close > 0)
     : [];
@@ -40,7 +40,6 @@ export function spark(rows: TrendRow[] | null | undefined, width: number, height
   );
   let guide: SVGLineElement | null = null;
   let dot: SVGCircleElement | null = null;
-  const tip = $("tip");
   const hideTip = () => {
     if (activeSpark?.svg === svg) {
       tip.hidden = true;

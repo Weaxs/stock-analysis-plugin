@@ -47,6 +47,11 @@ const byId = (id: string) => {
   return elements.get(id)!;
 };
 const storage = new Map<string, string>();
+type TestElement = ReturnType<typeof element>;
+function reportBadges(node: TestElement): TestElement[] {
+  if (node.dataset?.report) return [node];
+  return (node.children ?? []).flatMap(child => reportBadges(child as TestElement));
+}
 const document = {
   body: element(),
   visibilityState: "visible",
@@ -56,7 +61,7 @@ const document = {
   createElementNS: element,
   createTextNode: (text: string) => ({ textContent: text }),
   querySelector: (selector: string) => selector === ".quotes thead" ? byId("thead") : element(),
-  querySelectorAll: () => [],
+  querySelectorAll: (selector: string) => selector === "[data-report]" ? reportBadges(byId("rows")) : [],
   addEventListener() {},
 };
 const windowListeners = new Map<string, Array<(event: unknown) => void>>();
@@ -173,6 +178,11 @@ async function fetch(path: string, options: { method?: string; body?: string; si
     writeCalls.push(JSON.parse(options.body ?? "{}"));
     return { ok: true, status: 200, json: async () => ({ symbols: ["AAPL"] }) };
   }
+  if (path.startsWith("./api/calendar")) return { ok: true, status: 200, json: async () => ({
+    events: fundAndAdvisor.some(item => item.symbol === "000001")
+      ? [{ category: "earnings", symbol: "000001", date: "2026-03-09", in_watchlist: true, title: "年报", status: "预约" }]
+      : [],
+  }) };
   if (path.endsWith("&view=sector")) return { ok:true, status:200, json: async () => ({ name:"科技",kind:"行业",source:"test" }) };
   if (path === "./api/comparison?symbol=018147&symbol=AAPL") {
     return { ok: true, status: 200, json: async () => ({
@@ -247,6 +257,7 @@ assert(!JSON.stringify(hkGroup).includes("上涨 190 家"));
 assert(ribbon.includes("12,345.67") && ribbon.includes("+1.23%"));
 assert(!ribbon.includes("spark"), "market overview stays numeric even when trends are available");
 
+assert(byId("watch-stats").hidden, "cached data cannot drive live breadth");
 const cachedRows = JSON.stringify(byId("rows").children);
 assert(cachedRows.includes("1.7160") && !cachedRows.includes("触达"), "cached data cannot trigger alerts");
 assert.equal(snapshotCalls.length, 1, "page load starts the first snapshot request");
@@ -501,6 +512,38 @@ assert.match(heat, /历史.*2026-03-06/);
 assert.match(heat, /[+]4.00%/);
 assert(!heat.includes("AAPL · 异动"));
 assert(heat.includes("600519 · 异动"));
+function movementButton(key: string) {
+  const buttons = byId("watch-stats").children as Array<{ dataset: Record<string, string>; textContent: string; onclick: () => void }>;
+  return buttons.find(button => button.dataset.movement === key)!;
+}
+assert.equal(movementButton("move").textContent, "异动 1", "exclude stale Apple quote");
+movementButton("move").onclick();
+assert.match(JSON.stringify(byId("rows").children), /600519/);
+assert.doesNotMatch(JSON.stringify(byId("rows").children), /AAPL|018147/);
+movementButton("move").onclick();
+assert.match(JSON.stringify(byId("rows").children), /AAPL/);
+fundAndAdvisor.push({ ...domestic, symbol: "000001" }, { ...domestic, symbol: "sh000001" });
+await refresh();
+function visibleReports(symbol: string) {
+  const row = (byId("rows").children as TestElement[]).find(item => item.dataset.symbol === symbol);
+  assert(row, symbol + " must be rendered");
+  return reportBadges(row).filter(badge => !badge.hidden).map(badge => badge.textContent);
+}
+assert.deepEqual(visibleReports("000001"), ["03-09 财报"]);
+assert.deepEqual(visibleReports("sh000001"), [], "the same-number index has no earnings date");
+fundAndAdvisor.splice(-2);
+const priorTrend = fund.trend;
+Object.assign(fund, { trend: Array.from({ length: 6 }, (_, i) => ({ date: "2026-03-0" + (i + 1), close: 100 + i })), quoteError: "NAV unavailable" });
+Object.assign(domestic, { trend: Array.from({ length: 6 }, (_, i) => ({ date: "2026-03-0" + (i + 1), close: 100 + i })) });
+await refresh();
+for (const listener of byId("returns-view").listeners.get("click") ?? []) listener({});
+const staleFund = byId("rows").children.find(row => (row as { dataset: { symbol?: string } }).dataset.symbol === fund.symbol) as { children: ReturnType<typeof element>[] };
+assert.equal((staleFund.children[3].children[0] as { textContent: string }).textContent, "—");
+Object.assign(fund, { trend: priorTrend, quoteError: null });
+const stageRow = byId("rows").children.find(row => (row as { dataset: { symbol?: string } }).dataset.symbol === "600519") as { children: ReturnType<typeof element>[] };
+assert.equal(stageRow.children.slice(3, 6).map(cell => (cell.children[0] as { textContent: string }).textContent).join(","), "+5.00%,—,—");
+for (const listener of byId("quotes-view").listeners.get("click") ?? []) listener({});
+Object.assign(domestic, { trend: null });
 Object.assign(apple.quote, { change_pct: 0.5, stale: false });
 currentPhases = { cn: { phase: "post_market" }, us: { phase: "pre_market" } };
 await refresh();
@@ -1049,6 +1092,8 @@ assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "
   const lowOpexLabelTop = lowOpex.y + lowOpex.h / 2 - 22.5 + (lowOpex.labelYOffset ?? 0);
   assert.ok(lowOpexLabelTop >= lowOpLabelBottom + 4, "low-margin Operating profit and Operating costs labels do not overlap");
 
+  assert.match(lowMarginAndMediumSegs.nodes.find(n => n.id === "gross")!.sub, /毛利率/);
+  assert.match(lowMarginAndMediumSegs.nodes.find(n => n.id === "net")!.sub, /净利率/);
   const medSegs = lowMarginAndMediumSegs.nodes.filter(n => n.id.startsWith("seg-")).sort((a, b) => a.y - b.y);
   for (let i = 1; i < medSegs.length; i++) {
     const prevCenter = medSegs[i - 1].y + medSegs[i - 1].h / 2;
@@ -1290,6 +1335,7 @@ assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "
   const sankeyTexts = walk(sankeyPanel).map(n => n.textContent);
   assert.ok(sankeyTexts.includes("主营构成参考"), "loss fallback preserves exact segments section");
   assert.ok(sankeyTexts.includes("Cloud") && sankeyTexts.includes("Hardware"));
+  assert.ok(sankeyTexts.includes("业务收入明细") && sankeyTexts.includes("+20.00%"));
   // Even when pct is null, reference segment bars scale proportionally by amount (600 -> 100%, 300 -> 50%)
   const segSection = walk(sankeyPanel).find(n => n.className === "sankey-segments")!;
   const segFillWidths = walk(segSection)
@@ -1328,7 +1374,10 @@ assert.deepEqual(writeCalls.at(-1), { op: "add", symbols: ["600519", "300750", "
   assert.equal(uiApp.hidden, true, "opening calendar subpage hides main .app");
   const calPage = uiDoc.body.children.at(-1) as MockEl;
   assert.ok(calPage.className.includes("fin-page"), "calendar renders as full .fin-page subpage");
-  // Day 1 defaults to unlock table with share-ratio column
+  const watchTab = walk(calPage).find(n => n.dataset.calCat === "watchlist")!;
+  assert.equal(watchTab.attrs["aria-pressed"], "true", "select the watched events first");
+  assert.ok(walk(calPage).some(n => n.textContent === "1 项"));
+  walk(calPage).find(n => n.dataset.calCat === "unlock")!.onclick?.();
   assert.ok(walk(calPage).some(n => n.textContent === "占总股本"), "unlock view shows unlock-specific columns");
   // Switch to Day 2 (only dividend event) -> day button node is kept in place (focus preserved) & category falls back to dividend
   const dayButtons = walk(calPage).filter(n => n.className.includes("cal-day"));

@@ -85,7 +85,19 @@ function batchPrompt(dateStr: string, category: CategoryFilter, rows: MarketCale
   return `请梳理 ${dateStr} 财经日历中的「${label}」重点事件（共 ${rows.length} 条，重点包括：${top}），筛选出对股价或板块影响最大的 3~5 个标的，说明风险与机会以及盘面验证点。`;
 }
 
-export function showMarketCalendar(onAsk: (prompt: string) => void) {
+let pending: { key: string; request: Promise<MarketCalendarPayload> } | undefined;
+export function loadCalendar(key: string, signal?: AbortSignal) {
+  if (key && pending?.key === key) return pending.request;
+  const request = api<MarketCalendarPayload>("./api/calendar?days=7", { signal });
+  if (key && !signal) {
+    pending = { key, request };
+    const clear = () => { if (pending?.request === request) pending = undefined; };
+    request.then(clear, clear);
+  }
+  return request;
+}
+
+export function showMarketCalendar(onAsk: (prompt: string) => void, key = "", onLoaded?: (key: string, events: MarketCalendarEvent[]) => void) {
   const controller = new AbortController();
   const subtitle = el("span", "fin-note", "未来 7 日 · 东方财富");
   const page = openSubpage({
@@ -103,7 +115,9 @@ export function showMarketCalendar(onAsk: (prompt: string) => void) {
 
   async function load() {
     try {
-      const data = await api<MarketCalendarPayload>("./api/calendar?days=7", { signal: controller.signal });
+      const data = await loadCalendar(key, controller.signal);
+      if (controller.signal.aborted) return;
+      onLoaded?.(key, data.events);
       render(data);
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -117,14 +131,12 @@ export function showMarketCalendar(onAsk: (prompt: string) => void) {
   }
 
   function render(data: MarketCalendarPayload) {
-    subtitle.textContent = `未来 ${data.days.length} 天共 ${data.total_events} 个事件`;
-
-    // Default to today if it has events, otherwise first day with events, else today
-    let selectedDate = data.days.find(d => d.is_today && d.count > 0)?.date
-      ?? data.days.find(d => d.count > 0)?.date
-      ?? data.days[0]?.date
-      ?? "";
-    let selectedCategory: CategoryFilter = "unlock";
+    const watched = data.events.filter(e => e.in_watchlist);
+    const watchedDates = new Set(watched.map(e => e.date));
+    subtitle.textContent = `A 股 · 未来 ${data.days.length} 天共 ${data.total_events} 项 · 自选 ${watched.length} 项`;
+    const firstWatch = data.days.find(day => watchedDates.has(day.date));
+    let selectedDate = firstWatch?.date ?? data.days.find(d => d.count > 0)?.date ?? data.days[0]?.date ?? "";
+    let selectedCategory: CategoryFilter = firstWatch ? "watchlist" : "all";
 
     const timeline = el("div", "cal-timeline");
     const toolbar = el("div", "cal-toolbar");
@@ -146,9 +158,10 @@ export function showMarketCalendar(onAsk: (prompt: string) => void) {
       if (day.count > 0) btn.classList.add("has-events");
       const wk = el("span", "cal-wk", day.is_today ? "今" : day.weekday);
       const circle = el("span", "cal-num", String(day.day));
-      const dot = el("i", "cal-dot");
+      const count = el("span", "cal-count", day.count ? day.count + " 项" : "—");
+      if (watchedDates.has(day.date)) btn.classList.add("watched-day");
       btn.title = `${day.date}（周${day.weekday}）${day.count} 个事件`;
-      btn.append(wk, circle, dot);
+      btn.append(wk, circle, count);
       btn.onclick = () => {
         selectedDate = day.date;
         paint();
@@ -177,7 +190,7 @@ export function showMarketCalendar(onAsk: (prompt: string) => void) {
         dividend: dayEvents.filter(ev => ev.category === "dividend").length,
       };
 
-      const order: CategoryFilter[] = ["unlock", "earnings", "dividend", "watchlist", "all"];
+      const order: CategoryFilter[] = ["watchlist", "all", "earnings", "dividend", "unlock"];
       const visibleCats = order.filter(c => c === "all" ? dayEvents.length > 0 : counts[c] > 0);
       if (!visibleCats.includes(selectedCategory)) {
         selectedCategory = visibleCats[0] ?? "all";
