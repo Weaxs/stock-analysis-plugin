@@ -58,6 +58,12 @@ def _parse(parser, tokens, args):
 
 
 def test_shared_dispatch_matches_real_commands_and_defaults():
+    # These choices are mandatory in the CLI, so only the host can supply their defaults.
+    host_defaults = {
+        "get_market_capabilities": {"market": "A"},
+        "get_trading_days": {"command": "next"},
+        "analyze_intraday_t0": {"command": "analyze"},
+    }
     parsers = {}
     for schema in TOOL_SCHEMAS:
         name, params = schema["name"], schema["parameters"]
@@ -70,13 +76,20 @@ def test_shared_dispatch_matches_real_commands_and_defaults():
         sample = {
             key: prop["enum"][0]
             if "enum" in prop
-            else {"boolean": True, "number": 2, "integer": 2}.get(prop.get("type"), "x")
-            for key, prop in params["properties"].items()
+            else {"boolean": True, "number": i, "integer": i}.get(prop.get("type"), key)
+            for i, (key, prop) in enumerate(params["properties"].items(), 2)
         }
         required = {k: sample[k] for k in params.get("required", [])}
-        cli_defaults = [tokens[0]] + [t for t in tokens[1:] if not isinstance(t, dict) or "default" not in t]
+        cli_defaults = [tokens[0]]
+        for token in tokens[1:]:
+            if isinstance(token, dict) and token.get("when") == "neq":
+                # A value omitted by the host must match the CLI's own default.
+                cli_defaults.extend([token["flag"], str(token["neq"])])
+            elif not isinstance(token, dict) or "default" not in token:
+                cli_defaults.append(token)
         parsed = _parse(parser, tokens, required)
         assert parsed == _parse(parser, cli_defaults, required), name
+        assert host_defaults.get(name, {}).items() <= vars(parsed).items(), name
         if "input" in spec:
             assert str(parsed.input) == "input.json", name
         # Exercise optional flags, both conditional routes, and every dynamic subcommand.
