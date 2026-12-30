@@ -25,7 +25,7 @@ Pi 的 `get_watchlist` 与 Roam 共用 `~/.pi/stock-analysis/watchlist.json`。�
 
 ## A 股个股查询
 
-`get_stock_info` 保留请求中的代码。A 股基本资料、板块和适用的 ETF 净值全都不可用时返回 `error`，部分查询失败时保留查到的数据和 `warnings`。
+`get_stock_info` 保留请求中的代码。A 股基本资料、板块和适用的 ETF 净值全都不可用时返回 `error`，部分查询失败时保留查到的数据和 `warnings`。同一标的的不同代码写法共用缓存。空白资料、只有日期没有净值的记录不写入缓存，下次查询会重试。
 
 `get_dragon_tiger` 省略 `symbol` 时按 `top` 返回全榜中的前几项。传入空白或显式指数（如 `sh000001`）会报错，`000001` 和 `sz000001` 都按平安银行过滤。
 

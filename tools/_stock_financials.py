@@ -4,12 +4,12 @@ import contextlib
 import logging
 import os
 import threading
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import _stock_providers as providers
 from _cache import DAY, cached
 from _stock_codes import _canonical_symbol, _cn_code, detect_market, is_index_symbol, require_hk_code
-from _subproc import error_message, finite_float
+from _subproc import error_message, finite_float, first_finite
 
 
 def _financials_a_row(r) -> dict:
@@ -46,6 +46,64 @@ def _cached_frame(key, fetch):
 
     rows = cached(key, DAY, lambda: [providers._clean_row(r) for r in fetch().to_dict("records")])
     return pd.DataFrame(rows)
+
+
+def _basic_info_a(symbol: str) -> dict:
+    """Only cache useful fields. Empty provider tables and blank rows are retried on the next lookup."""
+    import akshare as ak
+
+    def fetch():
+        df = providers._akshare_retry(ak.stock_individual_info_em, symbol=symbol)
+        if df is None or df.empty:
+            return {}
+        info = providers._clean_row({row.iloc[0]: row.iloc[1] for _, row in df.iterrows()})
+        listing_date = info.get("上市时间")
+        result = {
+            "name": info.get("股票简称"),
+            "industry": info.get("行业"),
+            "listing_date": str(listing_date) if listing_date is not None else "",
+            "total_shares": info.get("总股本"),
+            "float_shares": info.get("流通股"),
+            "total_market_cap": info.get("总市值"),
+            "float_market_cap": info.get("流通市值"),
+        }
+        if any(providers._has_text(result[key]) for key in ("name", "industry", "listing_date")):
+            return result
+        if any(
+            finite_float(result[key]) is not None
+            for key in ("total_shares", "float_shares", "total_market_cap", "float_market_cap")
+        ):
+            return result
+        return {}
+
+    return cached(f"a-basic-info:v2:{symbol}", DAY, fetch)
+
+
+def _etf_nav_a(symbol: str) -> dict:
+    import akshare as ak
+
+    def fetch():
+        # AKShare 1.20.41 renamed this endpoint. Python 3.10 still uses the previous name.
+        end = providers._cn_now()
+        df = providers._akshare_retry(
+            getattr(ak, "fund_exchange_nav_hist_em", None) or ak.fund_etf_fund_info_em,
+            fund=symbol,
+            start_date=(end - timedelta(days=30)).strftime("%Y%m%d"),
+            end_date=end.strftime("%Y%m%d"),
+        )
+        if df is None or df.empty:
+            return {}
+        latest = df.iloc[-1]
+        nav, accumulated = latest.get("单位净值"), latest.get("累计净值")
+        if first_finite(nav, accumulated) is None:
+            return {}
+        result = providers._clean_row({"nav": nav, "accumulated_nav": accumulated})
+        nav_date = providers._sanitize(latest.get("净值日期"))
+        if nav_date is not None:
+            result["nav_date"] = str(nav_date)[:10]
+        return result
+
+    return cached(f"etf-basic-nav:v2:{symbol}", DAY, fetch)
 
 
 def _yf_info(symbol, ticker):

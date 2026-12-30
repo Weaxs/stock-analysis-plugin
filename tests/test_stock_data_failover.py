@@ -2848,9 +2848,10 @@ class TestStockBoardsEm:
         ):
             _stock_boards_em("600519")
 
-    def test_nan_industry_in_reused_info_map_raises(self):
+    @pytest.mark.parametrize("industry", [float("nan"), " ", "--"])
+    def test_missing_industry_in_reused_info_map_raises(self, industry):
         with pytest.raises(ValueError, match="no industry"):
-            _stock_boards_em("600519", info_map={"行业": float("nan")})
+            _stock_boards_em("600519", info_map={"行业": industry})
 
 
 class TestStockBoardsEfinance:
@@ -2877,9 +2878,7 @@ class TestStockBoardsEfinance:
         pollute the dedup with a bogus "nan" board, so they are filtered out."""
         import pandas as pd
 
-        mock_board.return_value = pd.DataFrame(
-            {"板块代码": ["BK0477", "BK0896"], "板块名称": ["酿酒行业", float("nan")]}
-        )
+        mock_board.return_value = pd.DataFrame({"板块名称": ["酿酒行业", float("nan"), " ", "--"]})
         result = _stock_boards_efinance("600519")
         assert result == [{"name": "酿酒行业", "source": "efinance", "board_type": "concept"}]
 
@@ -3485,6 +3484,19 @@ class TestCmdStockInfoBoards:
         assert "error" not in result and result["warnings"]
         assert result["industry"] == "酿酒行业"
 
+    def test_zero_shares_are_data_even_with_nullable_labels(self):
+        import pandas as pd
+
+        df = pd.DataFrame({"item": ["股票简称", "上市时间", "流通股"], "value": [pd.NA, pd.NA, 0]})
+        with (
+            patch("_stock_providers._akshare_retry", return_value=df),
+            patch("tools.stock_data.resolve_stock_sectors", return_value={"error": "down"}),
+        ):
+            result = cmd_stock_info(Namespace(symbol="sh600519"))
+        assert "error" not in result
+        assert result["float_shares"] == 0
+        assert result["name"] is None and result["listing_date"] == ""
+
     def test_boards_reuse_info_map_single_fetch(self):
         """cmd_stock_info hands its already-parsed info_map down to the boards
         reverse map — eastmoney individual info must be fetched exactly once."""
@@ -3523,8 +3535,7 @@ class TestCmdStockInfoBoards:
 
 
 class TestCmdStockInfoETF:
-    """A-share ETF stock_info: is_etf flag plus latest fund NAV fields; the nav leg is
-    best-effort (fund_exchange_nav_hist_em, narrow date window) and degrades silently."""
+    """A missing NAV warns and leaves any usable stock information intact."""
 
     def _fund_info_df(self):
         import pandas as pd
@@ -3567,28 +3578,53 @@ class TestCmdStockInfoETF:
 
         mock_ak = MagicMock()
         mock_ak.stock_individual_info_em.return_value = pd.DataFrame()
-        mock_ak.fund_exchange_nav_hist_em.return_value = self._fund_info_df()
+        mock_ak.fund_exchange_nav_hist_em.return_value = pd.DataFrame({"单位净值": [pd.NA], "累计净值": [4.15]})
         with (
             patch.dict(sys.modules, {"akshare": mock_ak}),
             patch("tools.stock_data.resolve_stock_sectors", return_value={"error": "down"}),
         ):
             result = cmd_stock_info(Namespace(symbol="sh510300"))
         assert "error" not in result and result["warnings"]
-        assert result["symbol"] == "sh510300" and result["nav"] == 4.05
+        assert result["symbol"] == "sh510300" and result["nav"] is None
+        assert result["accumulated_nav"] == 4.15
         assert mock_ak.stock_individual_info_em.call_args.kwargs["symbol"] == "510300"
         assert mock_ak.fund_exchange_nav_hist_em.call_args.kwargs["fund"] == "510300"
 
-    def test_etf_dates_without_values_are_not_stock_information(self):
+    @pytest.mark.parametrize("name", ["   ", "沪深300ETF"])
+    def test_etf_nav_date_without_values_reports_missing_nav(self, name, monkeypatch, capsys):
         import pandas as pd
 
-        info = pd.DataFrame({"item": ["上市时间", "股票简称"], "value": [float("nan"), ""]})
+        from tools import stock_data
+
+        info = pd.DataFrame({"item": ["上市时间", "股票简称"], "value": [float("nan"), name]})
         nav = pd.DataFrame({"净值日期": ["2026-09-21"], "单位净值": [float("nan")]})
+        monkeypatch.setattr(sys, "argv", ["stock_data.py", "stock_info", "sh510300"])
+        mock_ak = MagicMock()
+        mock_ak.stock_individual_info_em.side_effect = [info, self._etf_info_df()]
+        mock_ak.fund_exchange_nav_hist_em.side_effect = [nav, self._fund_info_df()]
         with (
-            patch("tools.stock_data._cached_frame", side_effect=[info, nav]),
-            patch("tools.stock_data.resolve_stock_sectors", return_value={"error": "down"}),
+            patch.dict(sys.modules, {"akshare": mock_ak}),
+            patch("tools.stock_data.resolve_stock_sectors", return_value={"sectors": [{"name": " "}]}),
         ):
-            result = cmd_stock_info(Namespace(symbol="510300"))
-        assert result["error"]
+            if name.strip():
+                stock_data.main()
+            else:
+                with pytest.raises(SystemExit) as exc:
+                    stock_data.main()
+                assert exc.value.code == 1
+            recovered = cmd_stock_info(Namespace(symbol="510300"))
+            repeated = cmd_stock_info(Namespace(symbol="sh510300"))
+        result = json.loads(capsys.readouterr().out)
+        assert "ETF NAV unavailable" in result["warnings"]
+        assert "boards" not in result
+        if name.strip():
+            assert "error" not in result and result["name"] == name
+        else:
+            assert result["error"] and "basic information unavailable" in result["warnings"]
+        assert recovered["name"] == "沪深300ETF"
+        assert recovered["nav"] == repeated["nav"] == 4.05
+        assert mock_ak.stock_individual_info_em.call_count == (1 if name.strip() else 2)
+        assert mock_ak.fund_exchange_nav_hist_em.call_count == 2
 
     def test_etf_stock_info_nav_failure_degrades(self):
         """A failed nav fetch must not lose the rest of the info payload."""

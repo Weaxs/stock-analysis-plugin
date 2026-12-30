@@ -325,6 +325,8 @@ def _sanitize(obj):
     import numpy as np
     import pandas as pd
 
+    if obj is pd.NA:
+        return None
     if isinstance(obj, (pd.Timestamp, datetime, date)):
         return None if pd.isna(obj) else obj.strftime("%Y-%m-%d")
     if isinstance(obj, (np.integer,)):
@@ -344,6 +346,10 @@ def _cn_now() -> datetime:
 
 def _clean_row(d: dict) -> dict:
     return {k: _sanitize(v) for k, v in d.items()}
+
+
+def _has_text(value) -> bool:
+    return isinstance(value, str) and value.strip() not in {"", "-", "--"}
 
 
 def _kline_akshare(symbol: str, period: str, count: int) -> list:

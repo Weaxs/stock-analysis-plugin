@@ -317,9 +317,11 @@ def cmd_news(args):
 from _stock_financials import (  # noqa: E402, F401
     DCF_FIELDS,
     _analyst_consensus,
+    _basic_info_a,
     _cached_frame,
     _dcf_inputs,
     _dividend_a_row,
+    _etf_nav_a,
     _fill_dcf_rows,
     _financials,
     _financials_a_frame,
@@ -1098,7 +1100,7 @@ class _DataMiss(ValueError):
 def _require_industry(value, source: str) -> str:
     """Unwrap a provider's industry field into a real name. pandas NaN is truthy —
     only a non-empty string counts; a missing one is a _DataMiss, not an outage."""
-    if not (isinstance(value, str) and value):
+    if not providers._has_text(value):
         raise _DataMiss(f"{source} has no industry")
     return value
 
@@ -1126,9 +1128,7 @@ def _stock_boards_efinance(symbol: str) -> list:
         raise _DataMiss("efinance belong-board unavailable")
     # pandas NaN is truthy and str(nan) == "nan" — drop non-string names or they
     # would pollute the dedup in resolve_stock_sectors as a bogus "nan" board
-    return [
-        _board_entry(name, "efinance", "concept") for name in df["板块名称"].tolist() if isinstance(name, str) and name
-    ]
+    return [_board_entry(name, "efinance", "concept") for name in df["板块名称"].tolist() if providers._has_text(name)]
 
 
 def _xq_symbol(symbol: str) -> str:
@@ -1327,77 +1327,33 @@ def cmd_stock_info(args):
     market = detect_market(args.symbol)
     try:
         if market == "A":
-            import akshare as ak
-
-            result = {"symbol": args.symbol, "market": "A"}
             symbol = _canonical_symbol(args.symbol)
-            is_etf = normalize_stock_code(args.symbol)["is_etf"]
-            if is_etf:
-                result["is_etf"] = True
-            info_map = None
+            result = {"symbol": args.symbol, "market": "A"}
+            basic, nav = {}, {}
+            with contextlib.suppress(Exception):
+                basic = _basic_info_a(symbol)
+            if not basic:
+                result["warnings"] = ["basic information unavailable"]
+            result.update(basic)
             try:
-                df = _cached_frame(
-                    f"a-basic-info:{symbol}",
-                    lambda: providers._akshare_retry(ak.stock_individual_info_em, symbol=symbol),
-                )
-                if df is not None and not df.empty:
-                    info_map = {}
-                    for _, row in df.iterrows():
-                        info_map[row.iloc[0]] = row.iloc[1]
-                    result["name"] = info_map.get("股票简称")
-                    result["industry"] = info_map.get("行业")
-                    listing_date = providers._sanitize(info_map.get("上市时间"))
-                    result["listing_date"] = str(listing_date) if listing_date is not None else ""
-                    result["total_shares"] = info_map.get("总股本")
-                    result["float_shares"] = info_map.get("流通股")
-                    result["total_market_cap"] = info_map.get("总市值")
-                    result["float_market_cap"] = info_map.get("流通市值")
-                else:
-                    result.setdefault("warnings", []).append("basic information unavailable")
-            except Exception:
-                result.setdefault("warnings", []).append("basic information unavailable")
-            try:
-                # boards 复用 resolve_stock_sectors；info_map 透传避免东财二次拉取
+                # Reuse the industry when basic info succeeded, otherwise let the sector lookup retry.
+                info_map = {"行业": basic["industry"]} if basic else None
                 resolved = resolve_stock_sectors(args.symbol, info_map=info_map)
-                boards = [s["name"] for s in resolved.get("sectors", [])]
+                boards = [s["name"] for s in resolved.get("sectors", []) if providers._has_text(s.get("name"))]
                 if boards:
                     result["boards"] = boards[:10]
-                if resolved.get("error") or resolved.get("warnings"):
+                if not boards or resolved.get("error") or resolved.get("warnings"):
                     result.setdefault("warnings", []).append("sector mapping incomplete")
             except Exception:
                 result.setdefault("warnings", []).append("sector mapping unavailable")
-            if is_etf:
-                try:
-                    # ETF 最新净值（天天基金-场内基金历史净值明细）。窄日期窗口 → 单页返回
-                    # akshare 1.20.41 改名为 fund_exchange_nav_hist_em；py3.10 只能装到 <1.20.40，仍是旧名
-                    end = providers._cn_now()
-                    start = end - timedelta(days=30)
-                    nav_df = _cached_frame(
-                        f"etf-basic-nav:{symbol}",
-                        lambda: providers._akshare_retry(
-                            getattr(ak, "fund_exchange_nav_hist_em", None) or ak.fund_etf_fund_info_em,
-                            fund=symbol,
-                            start_date=start.strftime("%Y%m%d"),
-                            end_date=end.strftime("%Y%m%d"),
-                        ),
-                    )
-                    if nav_df is not None and not nav_df.empty:
-                        latest = nav_df.iloc[-1]
-                        result["nav"] = latest.get("单位净值")
-                        result["accumulated_nav"] = latest.get("累计净值")
-                        nav_date = latest.get("净值日期")
-                        if nav_date is not None:
-                            result["nav_date"] = str(nav_date)[:10]  # datetime.date/Timestamp → ISO date
-                    else:
-                        result.setdefault("warnings", []).append("ETF NAV unavailable")
-                except Exception:
+            if normalize_stock_code(symbol)["is_etf"]:
+                result["is_etf"] = True
+                with contextlib.suppress(Exception):
+                    nav = _etf_nav_a(symbol)
+                if not nav:
                     result.setdefault("warnings", []).append("ETF NAV unavailable")
-            result = providers._clean_row(result)
-            if not any(
-                value is not None and value != ""
-                for key, value in result.items()
-                if key not in {"symbol", "market", "is_etf", "warnings", "nav_date"}
-            ):
+                result.update(nav)
+            if not (basic or result.get("boards") or nav):
                 result["error"] = "Stock information unavailable"
             return result
         else:
