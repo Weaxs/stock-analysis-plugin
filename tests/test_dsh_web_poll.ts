@@ -47,6 +47,11 @@ const byId = (id: string) => {
   return elements.get(id)!;
 };
 const storage = new Map<string, string>();
+type TestElement = ReturnType<typeof element>;
+function reportBadges(node: TestElement): TestElement[] {
+  if (node.dataset?.report) return [node];
+  return (node.children ?? []).flatMap(child => reportBadges(child as TestElement));
+}
 const document = {
   body: element(),
   visibilityState: "visible",
@@ -56,7 +61,7 @@ const document = {
   createElementNS: element,
   createTextNode: (text: string) => ({ textContent: text }),
   querySelector: (selector: string) => selector === ".quotes thead" ? byId("thead") : element(),
-  querySelectorAll: () => [],
+  querySelectorAll: (selector: string) => selector === "[data-report]" ? reportBadges(byId("rows")) : [],
   addEventListener() {},
 };
 const windowListeners = new Map<string, Array<(event: unknown) => void>>();
@@ -173,7 +178,11 @@ async function fetch(path: string, options: { method?: string; body?: string; si
     writeCalls.push(JSON.parse(options.body ?? "{}"));
     return { ok: true, status: 200, json: async () => ({ symbols: ["AAPL"] }) };
   }
-  if (path.startsWith("./api/calendar")) return { ok: true, status: 200, json: async () => ({ events: [] }) };
+  if (path.startsWith("./api/calendar")) return { ok: true, status: 200, json: async () => ({
+    events: fundAndAdvisor.some(item => item.symbol === "000001")
+      ? [{ category: "earnings", symbol: "000001", date: "2026-03-09", in_watchlist: true, title: "年报", status: "预约" }]
+      : [],
+  }) };
   if (path.endsWith("&view=sector")) return { ok:true, status:200, json: async () => ({ name:"科技",kind:"行业",source:"test" }) };
   if (path === "./api/comparison?symbol=018147&symbol=AAPL") {
     return { ok: true, status: 200, json: async () => ({
@@ -515,8 +524,13 @@ movementButton("move").onclick();
 assert.match(JSON.stringify(byId("rows").children), /AAPL/);
 fundAndAdvisor.push({ ...domestic, symbol: "000001" }, { ...domestic, symbol: "sh000001" });
 await refresh();
-const badges = JSON.stringify(byId("rows").children).match(/"report":"000001"/g);
-assert.equal(badges?.length, 1, "only the bank gets an earnings badge, never the same-number index");
+function visibleReports(symbol: string) {
+  const row = (byId("rows").children as TestElement[]).find(item => item.dataset.symbol === symbol);
+  assert(row, symbol + " must be rendered");
+  return reportBadges(row).filter(badge => !badge.hidden).map(badge => badge.textContent);
+}
+assert.deepEqual(visibleReports("000001"), ["03-09 财报"]);
+assert.deepEqual(visibleReports("sh000001"), [], "the same-number index has no earnings date");
 fundAndAdvisor.splice(-2);
 const priorTrend = fund.trend;
 Object.assign(fund, { trend: Array.from({ length: 6 }, (_, i) => ({ date: "2026-03-0" + (i + 1), close: 100 + i })), quoteError: "NAV unavailable" });

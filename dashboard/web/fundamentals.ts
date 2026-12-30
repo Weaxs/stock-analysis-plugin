@@ -169,6 +169,11 @@ function noticeChart(body: HTMLElement, data: Details, study?: (notice: Notice) 
   const selection = el("strong");
   range.append(selection, all);
   function show(day?: string) {
+    const zoom = day && plot.closest("dialog");
+    if (zoom) {
+      zoom.addEventListener("close", () => range.scrollIntoView({ block: "nearest" }), { once: true });
+      zoom.close();
+    }
     selection.textContent = day || "近 90 天";
     list.replaceChildren();
     for (const item of notices) {

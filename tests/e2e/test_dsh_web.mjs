@@ -128,8 +128,8 @@ try {
   const detail = frame.locator('[data-detail="AAPL"]');
   await detail.getByText(/测试季报/).waitFor();
   await detail.locator("[data-fundamentals]").click();
-  const chart = frame.getByRole("region", { name: "AAPL 财务与日历" });
-  await chart.getByRole("button", { name: "公告 K 线" }).click();
+  const chart = frame.getByRole("region", { name: /(?:^| )AAPL · 财务与日历$/ });
+  await chart.getByRole("button", { name: "公告 K 线", exact: true }).click();
   const links = chart.getByRole("link");
   await links.nth(2).waitFor();
   await chart.getByRole("button", { name: "2026-03-20 公告" }).click();
@@ -169,7 +169,7 @@ try {
     return response;
   });
   for (const [title, effective] of [["Morning report", "2026-03-20"], ["After close", "2026-03-23"]]) {
-    await chart.getByRole("button", { name: "公告 K 线" }).click();
+    await chart.getByRole("button", { name: "公告 K 线", exact: true }).click();
     await chart.locator(".fin-metric").filter({ hasText: title }).getByRole("button", { name: "事件研究 →" }).click();
     await chart.getByRole("heading", { name: `披露 2026-03-20 · 生效 ${effective}` }).waitFor();
   }
@@ -198,11 +198,14 @@ try {
   await heatmap.getByText(/美股 · Technology/).waitFor();
   assert.match(await heatmap.locator(".heat-tile").innerText(), /[+]1[.]50%/);
   await heatmap.getByRole("button", { name: "关闭" }).click();
+  const more = detail.getByText("更多", { exact: true });
+  await more.click();
   await detail.locator("[data-settings]").click();
   await frame.locator("#group-name").fill("核心");
   await frame.locator("#price-above").fill("120");
   await frame.getByRole("button", { name: "保存", exact: true }).click();
   await row.getByText("#核心").waitFor();
+  await more.click();
   await detail.locator("[data-remove]").click();
   await row.waitFor({ state: "detached" });
   assert.deepEqual(symbols(), []);
