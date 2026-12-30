@@ -33,6 +33,13 @@ def test_catalog_rejects_drift(spec, message):
         SYNC["validate_dispatch"](schema, spec)
 
 
+def test_catalog_rejects_routing_a_tool_to_another_valid_command():
+    spec = _TOOL_DISPATCH["get_quote"]
+    wrong = {**spec, "args": ["fund_quote", *spec["args"][1:]]}
+    with pytest.raises(ValueError, match="same CLI command"):
+        SYNC["validate_catalog"](TOOL_SCHEMAS, {**_TOOL_DISPATCH, "get_quote": wrong})
+
+
 class ParserReady(BaseException):
     """Escape even CLIs that translate application exceptions into error JSON."""
 

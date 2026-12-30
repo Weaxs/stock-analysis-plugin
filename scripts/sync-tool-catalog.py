@@ -50,10 +50,8 @@ def validate_dispatch(schema, spec):
         raise ValueError(f"{name}: schema parameters not forwarded {sorted(missing)}")
 
 
-def catalog():
-    schemas = json.loads((ROOT / "tools/tool_schemas.json").read_text(encoding="utf-8"))
+def validate_catalog(schemas, dispatch):
     names = [schema["name"] for schema in schemas]
-    dispatch = json.loads((ROOT / "tools/tool_dispatch.json").read_text(encoding="utf-8"))
     if len(names) != len(set(names)) or set(names) != set(dispatch):
         raise ValueError("Tool schemas and dispatch must have identical, unique names")
 
@@ -61,6 +59,7 @@ def catalog():
     matrix = capabilities["TOOL_MATRIX"]
     if mismatch := matrix.keys() ^ dispatch.keys():
         raise ValueError(f"Capability matrix and dispatch disagree on {sorted(mismatch)}")
+    routes = {}
     for schema in schemas:
         name = schema["name"]
         spec = dispatch[name]
@@ -70,7 +69,19 @@ def catalog():
         if not (ROOT / "tools" / spec["script"]).is_file():
             raise ValueError(f"{name}: missing script {spec['script']}")
         validate_dispatch(schema, spec)
+        command = spec["args"][0]
+        if isinstance(command, str):
+            route = (spec["script"], command)
+            if route in routes:
+                raise ValueError(f"{name} and {routes[route]} share the same CLI command: {route}")
+            routes[route] = name
+    return names
 
+
+def catalog():
+    schemas = json.loads((ROOT / "tools/tool_schemas.json").read_text(encoding="utf-8"))
+    dispatch = json.loads((ROOT / "tools/tool_dispatch.json").read_text(encoding="utf-8"))
+    names = validate_catalog(schemas, dispatch)
     claw = ROOT / "openclaw/openclaw.plugin.json"
     manifest = json.loads(claw.read_text(encoding="utf-8"))
     manifest["contracts"]["tools"] = names
