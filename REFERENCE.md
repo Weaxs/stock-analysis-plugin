@@ -426,7 +426,7 @@ sort_order: "desc"
 
 ## 参与开发
 
-所有业务逻辑都在 `tools/*.py`，每个工具是一个输出 JSON 的 CLI。`pi/`、`hermes/`、`openclaw/`、`dsh/` 四个适配器只负责把宿主的工具调用转成子进程调用，`mcp_host/` 复用 Hermes 的工具定义。Skills 放在 `skills/*/SKILL.md`，四个宿主共用。
+行情采集和分析逻辑在 `tools/*.py`，通过输出 JSON 的 CLI 调用。`pi/`、`hermes/`、`openclaw/`、`dsh/` 四个适配器将宿主的工具调用转成 CLI 参数，`mcp_host/` 复用 Hermes 的工具定义。Pi Roam 和 dsh 通过各自的宿主入口接入共享看板 `dashboard/`。Skills 放在 `skills/*/SKILL.md`，四个宿主共用。
 
 ```bash
 npm install                                   # 同时构建仓库 .venv
@@ -444,7 +444,8 @@ npm run build:openclaw && npm run build:dsh   # 构建 OpenClaw / dsh bundle
 ```
 stock-analysis/
 ├── pi/                              # Pi Agent Extension
-│   └── index.ts                     #   注册 83 个工具 + 27 个 skill
+│   ├── index.ts                     #   注册 83 个工具 + 27 个 skill
+│   └── roam/server.ts               #   Pi Roam 看板入口和访问控制
 ├── hermes/                          # Hermes Agent Plugin
 │   ├── plugin.yaml                  #   插件清单
 │   ├── __init__.py                  #   register(ctx) 入口
@@ -458,21 +459,38 @@ stock-analysis/
 │   ├── cordis.patch.yml             #   bundle patch（insert 插件入口）
 │   ├── package.json                 #   dsh.bundle + dsh.client manifest
 │   ├── index.ts                     #   cordis apply(ctx) + 按共享 schema 注册
-│   ├── dashboard.ts                 #   后台预热缓存 + 快照/自选股 HTTP API 与持久化
-│   ├── client.ts                    #   侧栏入口 + 主面板 + 主题同步（编译为 dist/client.js）
-│   └── web/                         #   仪表盘页面（app.ts 编译为 dist/web/app.js）
+│   ├── dashboard.ts                 #   dsh HTTP 路由、访问控制和静态资源
+│   └── client.ts                    #   侧栏入口 + 主面板 + 主题同步（编译为 dist/client.js）
+├── dashboard/                       # Pi Roam 和 dsh 共用的看板
+│   ├── handler.ts                   #   快照、自选股、对比与研究接口
+│   ├── snapshot.ts                  #   行情预热和快照缓存
+│   ├── watchlist-store.ts           #   自选股读写与去重
+│   └── web/                         #   两个宿主分别打包的页面源码
+├── scripts/python-executor.ts       # 看板的 Python 执行、超时和取消
 │
 ├── mcp_host/                        # MCP stdio 服务器（复用 Hermes schema/handler）
 ├── tools/                           # 共享 Python CLI 工具
 │   ├── tool_schemas.json            #   83 个工具的名称/描述/参数（各宿主共用）
-│   ├── stock_data.py                #   行情 / 资金流 / 新闻 / 财务 / 短线情绪
+│   ├── tool_dispatch.json           #   宿主调用到 CLI 参数的映射
+│   ├── stock_data.py                #   行情 CLI 和批量请求调度
+│   ├── _stock_codes.py              #   证券代码、指数与市场识别
+│   ├── _stock_quotes.py             #   实时报价
+│   ├── _stock_klines.py             #   历史行情
+│   ├── _stock_flows.py              #   资金流
+│   ├── _stock_indices.py            #   市场指数
+│   ├── _stock_providers.py          #   数据源切换与共享请求逻辑
 │   ├── signal_tracker.py            #   AI 买卖建议回测闭环（本地 JSONL 存储）
 │   ├── technical.py                 #   技术指标分析
 │   ├── pattern.py                   #   K 线形态识别
 │   ├── value_data.py                #   估值/财报日历/股东/ETF/股息
 │   ├── _cache.py                    #   用户目录 TTL 缓存
 │   ├── screener.py                  #   全市场多因子筛选（含市场情绪调节，--l2 量化增强）
-│   ├── backtest.py                  #   策略回测引擎
+│   ├── backtest.py                  #   策略回测 CLI 和基准比较
+│   ├── _price_data.py               #   回测与研究共用的行情加载和复权校验
+│   ├── _backtest_conditions.py      #   指标与交易条件
+│   ├── _backtest_simulation.py      #   单标的和月度模拟
+│   ├── _backtest_portfolio.py       #   组合模拟
+│   ├── _backtest_metrics.py         #   绩效指标和诊断
 │   ├── volume_analysis.py           #   量价分析
 │   ├── search_intel.py              #   搜索 / 舆情 / 正文提取
 │   ├── risk_screening.py            #   风险因子筛查
