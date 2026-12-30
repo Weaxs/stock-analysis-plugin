@@ -109,21 +109,18 @@ try {
 // Published runtime proof adapted from ptc-runtime-node/tests/persistent-built.e2e.ts.
 const rt = new Context();
 try {
-  for (const name of ['session-data-persisted', 'session-projection', 'fs-local', 'subprocess-local', 'sandbox-local', 'sandbox-policy'])
+  for (const name of ['llm', 'session-store', 'session-data-persisted', 'session-projection', 'fs-local', 'subprocess-local', 'sandbox-local', 'sandbox-policy'])
     await rt.plugin((await pkg('@deepseek-ai/dsh-' + name)).default);
   await rt.plugin((await pkg('@deepseek-ai/dsh-ptc-runtime-node')).default,
     overlay.find(row => row.id === 'ptc-runtime').config);
-  await rt.plugin((await pkg('@deepseek-ai/dsh-system-prompt')).default);
-  await rt.plugin((await pkg('@deepseek-ai/dsh-tools')).default);
-  await rt.plugin((await pkg('@deepseek-ai/dsh-agent')).default);
-  await rt.plugin((await pkg('@deepseek-ai/dsh-skill')).default);
+  for (const name of ['system-prompt', 'tools', 'agent', 'agent-loop', 'skill'])
+    await rt.plugin((await pkg('@deepseek-ai/dsh-' + name)).default);
   await rt.plugin(await import(pathToFileURL(resolve(repo, "dsh/dist/index.js")).href));
   for (const name of ['tool-registry-native', 'tool-registry-ptc']) {
     if (!overlay.find(row => row.id === name)?.disabled) await rt.plugin(await pkg('@deepseek-ai/dsh-' + name));
   }
   assert.deepEqual(rt.tools.getAll().map(tool => tool.name), ['run_code']);
-  const agent = { id: SessionId('ptc-proof'), session: { id: SessionId('ptc-proof') } };
-  await rt.agents.register(agent);
+  const { agent } = await rt.agents.create({ sessionId: SessionId('ptc-proof') });
   const { ToolStep } = await pkg('@deepseek-ai/dsh-tools/pipeline');
   const prompt = await rt.systemPrompt.assemble({scope: agent, toolStep: ToolStep.capture(rt.tools, agent)});
   const sdk = prompt.sections.map(section => section.text).join('\n');
