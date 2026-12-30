@@ -492,6 +492,21 @@ const apple = {
 } as unknown as (typeof fundAndAdvisor)[number];
 assert(byId("rhythm-action").hidden, "funds and advisory products have no exchange session action");
 const domestic = { ...apple, quote: null, symbol: "600519", region: "cn" } as unknown as typeof apple;
+for (const [symbol, region, quote] of [
+  ["520500", "cn", null],
+  ["sh520500", "cn", { name: "恒生创新药ETF华泰柏瑞", price: 1.2 }],
+  ["sh000001", "cn", { name: "上证指数" }],
+  ["QQQ", "us", { name: "Invesco QQQ", is_etf: true }],
+  ["02800.HK", "hk", { name: "Tracker Fund ETF" }],
+] as const) {
+  fundAndAdvisor.push({ ...apple, symbol, region, quote } as unknown as typeof apple);
+  await refresh();
+  clickRow("button[data-expand]", { expand: symbol });
+  const detail = (byId("rows").children as TestElement[]).find(row => row.dataset.detail === symbol);
+  assert(detail, symbol + " still has quote details");
+  assert.doesNotMatch(JSON.stringify(detail), /财务与日历/, symbol);
+  fundAndAdvisor.pop();
+}
 fundAndAdvisor.push(domestic, apple);
 currentPhases = { cn: { phase: "closed" } };
 await refresh();

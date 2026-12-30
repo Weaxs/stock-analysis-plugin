@@ -251,7 +251,7 @@ try {
   // Bare six-digit codes may turn out to be open-end funds after the first quote.
   {
     const file = join(temp, "instrument-type.json");
-    writeWatchlist(file, ["018147", "600519", "000002", "AAPL"]);
+    writeWatchlist(file, ["018147", "600519", "000002", "AAPL", "520500", "sz159915"]);
     const py = fakePython({ fail: (_script, args) => args[0] === "quote" && args[1] === "000002" });
     let calls = 0;
     const dashboard = createDashboardHandler({
@@ -268,12 +268,18 @@ try {
     const peers = (symbol: string) => research("AAPL", "peers", { companies: [{symbol:"AAPL"}, {symbol}] });
     const sector = () => dashboard.api("/api/fundamentals", "GET", new URLSearchParams("symbol=018147&view=sector"), async () => "");
     try {
+      for (const symbol of ["520500", "sz159915"]) {
+        const result = await dashboard.api("/api/fundamentals", "GET", new URLSearchParams({ symbol, view: "financials" }), async () => "");
+        assert.equal(result.status, 400, "ETF financials are unavailable even before the first quote");
+        assert.equal((await peers(symbol)).status, 400);
+      }
       assert.equal((await research("018147")).status, 409, "cannot dispatch a fund as a stock on cold start");
       assert.equal((await sector()).status, 409);
       assert.equal((await peers("018147")).status, 409);
       const refresh = dashboard.tick();
       assert.equal((await research("600519")).status, 409, "waiting on first quote");
       await refresh;
+      assert.equal((await research("520500")).status, 400);
       assert.equal((await research("018147")).status, 400);
       assert.equal((await sector()).status, 400);
       assert.equal((await peers("018147")).status, 400);

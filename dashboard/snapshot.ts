@@ -1,6 +1,6 @@
 import { HttpError, parseJson, type DashboardJobs, type RunPy } from "./jobs.js";
 import { readDigest } from "./watchlist-store.js";
-import type { Quote } from "./web/types.js";
+import { supportsFundamentals, type Quote } from "./web/types.js";
 
 export const REGIONS = ["cn", "hk", "us", "jp", "kr", "tw"] as const;
 export type Region = (typeof REGIONS)[number];
@@ -121,7 +121,8 @@ export function createSnapshot(options: SnapshotOptions, cachedWatchlist: () => 
 
   function rejectKnownFund(symbol: string) {
     const region = watchRegion(symbol);
-    if (region === "fund" || region === "advisor") throw new HttpError(400, "该标的不支持个股财务分析");
+    const quote = slots.get(`quote:${symbol}`)?.value as Quote | null | undefined;
+    if (!supportsFundamentals({ symbol, region, quote: quote ?? null })) throw new HttpError(400, "该标的不支持个股财务分析");
   }
 
   // Only bare six-digit codes can fall back from exchange quotes to open-end fund NAV.

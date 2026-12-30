@@ -112,9 +112,16 @@ try {
   await frame.locator("#symbol-input").fill("AAPL,BAD!");
   await frame.locator("#add-submit").click();
   await frame.locator("#add-message").filter({ hasText: "股票代码格式不正确" }).waitFor();
-  await frame.locator("#symbol-input").fill("AAPL");
+  await frame.locator("#symbol-input").fill("AAPL,520500");
   await frame.locator("#add-submit").click();
   await row.getByText("123.45", { exact: true }).waitFor();
+  const etf = frame.locator('#rows tr[data-symbol="520500"]');
+  await etf.locator("[data-expand]").click();
+  const etfDetail = frame.locator('[data-detail="520500"]');
+  await etfDetail.getByText("更多", { exact: true }).click();
+  assert.equal(await etfDetail.locator("[data-fundamentals]").count(), 0);
+  await etfDetail.locator("[data-remove]").click();
+  await etf.waitFor({ state: "detached" });
   assert.deepEqual(symbols(), ["AAPL"]);
   await frame.locator("body").evaluate(() => {
     for (const key of Object.keys(localStorage)) if (key.endsWith(":snapshot") && key.startsWith("stock-dashboard:")) localStorage.removeItem(key);

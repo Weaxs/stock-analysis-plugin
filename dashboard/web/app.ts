@@ -818,7 +818,7 @@ function renderRows(flash: Map<string, Direction>) {
     nameCell.append(el("span", "name", fullName));
     const meta = el("div", "meta");
     meta.append(el("span", "code", item.symbol), el("span", "tag", WATCH_REGION_NAMES[item.region]));
-    const reportSymbol = !sidebar && item.region === "cn" && fundamentalSymbol(item.symbol);
+    const reportSymbol = !sidebar && item.region === "cn" && fundamentalSymbol(item.symbol, item.quote);
     if (reportSymbol) {
       const badge = el("span", "tag report-tag");
       badge.hidden = true;
@@ -1031,7 +1031,7 @@ function applyCalendar(key: string, events: MarketCalendarEvent[]) {
 }
 
 function syncCalendar(snap: Snapshot) {
-  const symbols = snap.watchlist.filter(i => i.region === "cn" && fundamentalSymbol(i.symbol)).map(i => i.symbol).sort().join(",");
+  const symbols = snap.watchlist.filter(i => i.region === "cn" && supportsFundamentals(i)).map(i => i.symbol).sort().join(",");
   const key = symbols && symbols + ":" + Math.floor(Date.now() / (15 * 60_000));
   if (calendarKey === key) return;
   calendarKey = key;
