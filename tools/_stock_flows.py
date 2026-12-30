@@ -1,7 +1,7 @@
 """Capital flows and main versus retail participation."""
 
 import _stock_providers as providers
-from _stock_codes import _cn_code, detect_market
+from _stock_codes import _cn_code, detect_market, is_index_symbol
 from _subproc import error_message
 
 # 资金流口径：主力 = 超大单 + 大单；散户 = 中单 + 小单。
@@ -323,7 +323,7 @@ def cmd_capital_flow(args):
         except Exception as e:
             return {"error": error_message(e)}
 
-    if detect_market(args.symbol) != "A":
+    if detect_market(args.symbol) != "A" or is_index_symbol(args.symbol):
         return {"error": "capital_flow only available for A-shares"}
     try:
         import akshare as ak

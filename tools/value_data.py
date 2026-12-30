@@ -18,7 +18,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cache import DAY, cached
 from _fund_data import fund_pingzhong_js
-from _stock_codes import _A_INDEX_RE, _US_CLASS_SHARE_RE, _cn_code, detect_market, normalize_stock_code
+from _stock_codes import _US_CLASS_SHARE_RE, _cn_code, detect_market, hk_code, is_index_symbol, normalize_stock_code
 from _stock_providers import _cn_now, _em_datacenter, _yf_hk_symbol
 from _subproc import error_message, http_get, http_post, scrub_secrets, socket_timeout, utf8_stdio
 from trading_calendar import _MARKET_TZ, market_now
@@ -56,10 +56,13 @@ def capture(result, key, fetch):
 
 
 def yf_symbol(symbol):
+    symbol = symbol.strip()
+    if is_index_symbol(symbol):
+        raise ValueError("a listed stock symbol is required")
     market = detect_market(symbol)
     if market == "HK":
         return _yf_hk_symbol(symbol)
-    if market not in YF_MARKETS or symbol.startswith("^"):
+    if market not in YF_MARKETS:
         raise ValueError("a listed stock symbol is required")
     if market == "US" and not re.fullmatch(r"[A-Za-z][A-Za-z0-9.-]{0,14}", symbol):
         raise ValueError("a listed stock symbol is required (HK codes need .HK)")  # "" / "00700" fall back to US
@@ -74,13 +77,14 @@ def market_date(value, market):
 
 
 def stock_identity(symbol):
+    symbol = symbol.strip()
     market = detect_market(symbol)
-    if _A_INDEX_RE.fullmatch(symbol):
+    if is_index_symbol(symbol):
         raise ValueError("explicit index symbol is not a stock; use index_valuation")
     if market == "A":
         return market, _cn_code(symbol)[2:]
-    if market == "HK" and re.fullmatch(r"\d{1,5}\.HK", symbol, re.I):
-        return market, symbol.split(".")[0].zfill(5)
+    if market == "HK" and (code := hk_code(symbol)):
+        return market, code
     raise ValueError("an A/HK stock symbol is required")
 
 
@@ -1587,8 +1591,7 @@ def _with_sessions(result, market):
 
 
 def announcements(args):
-
-    if detect_market(args.symbol) == "US":
+    if detect_market(args.symbol) == "US" and not is_index_symbol(args.symbol):
         import sec_edgar
 
         if args.symbol.isdigit():

@@ -8,7 +8,7 @@ from datetime import date, datetime, timezone
 
 import _stock_providers as providers
 from _cache import DAY, cached
-from _stock_codes import _cn_code, detect_market
+from _stock_codes import _cn_code, detect_market, is_index_symbol
 from _subproc import error_message
 
 
@@ -430,6 +430,8 @@ def _analyst_consensus(symbol, cutoff, **options):
 
 
 def _financials(args):
+    if is_index_symbol(args.symbol):
+        return {"error": "Financial statements require a stock symbol"}
     periods = getattr(args, "periods", 1)
     if not 1 <= periods <= 40:
         return {"error": f"periods must be between 1 and 40, got {periods}"}

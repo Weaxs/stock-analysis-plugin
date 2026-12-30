@@ -625,12 +625,13 @@ def test_hk_valuation_requests_supported_provider_window(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "function_name", ["valuation_history", "earnings_calendar", "shareholder_structure", "dividends"]
+    "function_name", ["valuation_history", "earnings_calendar", "shareholder_structure", "dividends", "announcements"]
 )
-def test_stock_datasets_never_relabel_explicit_indices_as_stocks(function_name, monkeypatch):
+@pytest.mark.parametrize("symbol", ["sh000001", " sh000001 ", " SZ399006 "])
+def test_stock_datasets_never_relabel_explicit_indices_as_stocks(function_name, symbol, monkeypatch):
     from tools import value_data
 
-    args = Namespace(symbol="sh000001", years=5, report_date="2026-06-30", mode="history", top=20)
+    args = Namespace(symbol=symbol, years=5, report_date="2026-06-30", mode="history", top=20)
     import akshare as ak
 
     def unexpected(**_):
@@ -645,6 +646,16 @@ def test_stock_datasets_never_relabel_explicit_indices_as_stocks(function_name, 
         monkeypatch.setattr(ak, name, unexpected)
     with pytest.raises(ValueError, match="index"):
         getattr(value_data, function_name)(args)
+
+
+def test_stock_identity_normalizes_listings_without_treating_indices_as_stocks():
+    from tools import value_data
+
+    assert value_data.stock_identity(" 000001 ") == ("A", "000001")
+    assert value_data.stock_identity(" 000700.hk ") == ("HK", "00700")
+    for symbol in (" ^N225 ", "^HSI"):
+        with pytest.raises(ValueError, match="stock"):
+            value_data.yf_symbol(symbol)
 
 
 def test_invalid_explicit_shareholder_report_date_is_not_ignored(monkeypatch):

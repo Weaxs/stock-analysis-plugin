@@ -45,6 +45,12 @@ def detect_market(symbol: str) -> str:
     return "US"
 
 
+def is_index_symbol(symbol: str) -> bool:
+    """Check before dropping an exchange prefix for a stock-only data source."""
+    symbol = symbol.strip()
+    return symbol.startswith("^") or _A_INDEX_RE.fullmatch(symbol) is not None
+
+
 def research_market(symbol: str) -> str:
     """Comparisons require a known market even when a provider accepts an arbitrary index ticker."""
     symbol = symbol.strip()

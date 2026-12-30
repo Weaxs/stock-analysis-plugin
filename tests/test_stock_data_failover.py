@@ -605,6 +605,23 @@ class TestCapitalFlowEfinance:
             _capital_flow_efinance("600519")
 
 
+@pytest.mark.parametrize("command", ["margin_trading", "capital_flow", "financials"])
+def test_stock_only_commands_reject_explicit_indices_before_provider_lookup(command, monkeypatch, capsys):
+    from tools import stock_data
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("index routed to a stock provider")
+
+    monkeypatch.setattr("_stock_providers._em_datacenter", unexpected)
+    monkeypatch.setattr("_stock_providers._akshare_retry", unexpected)
+    monkeypatch.setattr("_stock_financials._financials_without_dcf", unexpected)
+    monkeypatch.setattr(sys, "argv", ["stock_data.py", command, " sh000001 "])
+    with pytest.raises(SystemExit) as exc:
+        stock_data.main()
+    assert exc.value.code == 1
+    assert "error" in json.loads(capsys.readouterr().out)
+
+
 class TestCmdCapitalFlowFailover:
     @patch("_stock_flows._capital_flow_efinance")
     @patch("_stock_providers._akshare_retry")

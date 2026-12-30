@@ -7,7 +7,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from _stock_codes import _A_INDEX_RE
+from _stock_codes import is_index_symbol
 from _subproc import http_get
 
 
@@ -255,7 +255,7 @@ def _reports(symbol, end, tushare, warnings):
 
 
 def consensus(symbol, market, yf_symbol, cutoff, tushare, *, include_trends=False):
-    if _A_INDEX_RE.fullmatch(symbol) or symbol.startswith("^"):
+    if is_index_symbol(symbol):
         return {"error": "Analyst estimates require a stock"}
     warnings, estimates = [], []
     if market == "US" and os.environ.get("FISCAL_API_KEY"):
