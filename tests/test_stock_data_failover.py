@@ -2317,6 +2317,7 @@ class TestCnIndices:
         monkeypatch.setattr("_stock_providers._get_json", fake)
         rows = cmd_market_indices(Namespace(region="cn"))
         assert "f124" in fake.calls[0][1]["fields"].split(",")
+        assert fake.calls[0][1]["secids"] == "1.000001,0.399001,0.399006,1.000688,1.000300,1.000016"
         assert rows[0] == {
             "code": "sh000001",
             "data_as_of": "2026-12-11T06:59:00+00:00",

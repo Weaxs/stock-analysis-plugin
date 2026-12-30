@@ -113,6 +113,11 @@ def _cn_code(symbol: str) -> str:
     return f"sh{symbol}" if symbol.startswith(("5", "6", "9")) else f"sz{symbol}"
 
 
+def _tushare_code(symbol: str) -> str:
+    code = _cn_code(symbol)
+    return f"{code[2:]}.{code[:2].upper()}"
+
+
 def hk_code(symbol: str) -> str | None:
     """Five-digit listing code, accepting redundant leading zeroes but no extra significant digits."""
     match = re.fullmatch(r"0*([0-9]{1,5})\.HK", symbol.strip(), re.IGNORECASE)

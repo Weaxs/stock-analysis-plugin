@@ -7,7 +7,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from _stock_codes import is_index_symbol
+from _stock_codes import _tushare_code, is_index_symbol
 from _subproc import http_get
 
 
@@ -202,7 +202,7 @@ def _rqdata(symbol, end):
 
 
 def _reports(symbol, end, tushare, warnings):
-    code = f"{symbol[2:]}.{symbol[:2].upper()}"
+    code = _tushare_code(symbol)
     start = end - timedelta(days=179)
     fields, items = tushare(
         "report_rc",

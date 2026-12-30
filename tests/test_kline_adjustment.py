@@ -112,12 +112,25 @@ def test_week_month_uses_adjusted_ohlc(monkeypatch, period, freq):
     assert calls[0]["params"]["freq"] == freq
 
 
-@pytest.mark.parametrize("symbol,ts_code", [("600519", "600519.SH"), ("900901", "900901.SH"), ("920001", "920001.BJ")])
+@pytest.mark.parametrize(
+    "symbol,ts_code",
+    [
+        ("600519", "600519.SH"),
+        ("900901", "900901.SH"),
+        ("000001", "000001.SZ"),
+        ("920001", "920001.BJ"),
+        ("830799", "830799.BJ"),
+    ],
+)
 def test_tushare_preserves_exchange_mapping(monkeypatch, symbol, ts_code):
+    import _stock_quotes
+
     calls = []
 
     def post(_url, *, json, timeout):
         calls.append(json)
+        if json["api_name"] == "realtime_quote":
+            return response(["name", "price"], [["示例", 11]])
         return response(
             ["trade_date", "open_qfq", "high_qfq", "low_qfq", "close_qfq", "vol"],
             [["20260522", 10, 12, 9, 11, 900]],
@@ -126,7 +139,11 @@ def test_tushare_preserves_exchange_mapping(monkeypatch, symbol, ts_code):
     monkeypatch.setattr("requests.post", post)
     rows = stock_data.cmd_kline(Namespace(symbol=symbol, period="weekly", count=1))
     assert rows[0]["close"] == 11
-    assert calls[0]["params"]["ts_code"] == ts_code
+    for name in ("_quote_tencent", "_quote_eastmoney", "_quote_sina"):
+        monkeypatch.setattr(_stock_quotes, name, MagicMock(side_effect=ValueError("offline")))
+    monkeypatch.setattr(_stock_quotes, "_quote_stale_marker", lambda _: None)
+    assert stock_data.cmd_quote(Namespace(symbol=symbol))["price"] == 11
+    assert [call["params"]["ts_code"] for call in calls] == [ts_code, ts_code]
 
 
 def test_tencent_index_selects_raw_points_when_both_series_exist(monkeypatch):

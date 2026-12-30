@@ -14,6 +14,7 @@ from _stock_codes import (
     _INDEX_MARKETS,
     _TENCENT_HK_INDEX,
     _cn_code,
+    _tushare_code,
     detect_market,
     normalize_stock_code,
 )
@@ -143,9 +144,8 @@ def _kline_tushare(symbol: str, period: str, count: int) -> list:
     end = providers._cn_now()
     start = end - timedelta(days=count * 7 if period == "weekly" else count * 31 if period == "monthly" else count * 2)
 
-    ts_code = f"{symbol}.{_cn_code(symbol)[:2].upper()}"
     params = {
-        "ts_code": ts_code,
+        "ts_code": _tushare_code(symbol),
         "start_date": start.strftime("%Y%m%d"),
         "end_date": end.strftime("%Y%m%d"),
     }

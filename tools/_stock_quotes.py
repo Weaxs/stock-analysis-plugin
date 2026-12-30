@@ -13,6 +13,7 @@ from _stock_codes import (
     _A_PREFIXED_RE,
     _TENCENT_HK_INDEX,
     _cn_code,
+    _tushare_code,
     detect_market,
     normalize_stock_code,
 )
@@ -134,9 +135,9 @@ def _quote_sina(symbol: str) -> dict:
 
 def _quote_tushare(symbol: str) -> dict:
     """Tushare realtime quote via HTTP API."""
-    ts_code = f"{symbol}.SH" if symbol.startswith(("6", "9", "5")) else f"{symbol}.SZ"
-
-    columns, items = providers._tushare("realtime_quote", {"ts_code": ts_code}, error="tushare quote failed")
+    columns, items = providers._tushare(
+        "realtime_quote", {"ts_code": _tushare_code(symbol)}, error="tushare quote failed"
+    )
     row = dict(zip(columns, items[0]))
     return providers._clean_row(
         {

@@ -56,7 +56,7 @@ _EM_INDEX_FIELDS = (
 
 
 def _cn_indices_eastmoney() -> dict:
-    secids = {f"{1 if code[:2] == 'sh' else 0}.{code[2:]}": code for code, _ in _CN_INDICES}
+    secids = {providers._em_secid(code): code for code, _ in _CN_INDICES}
     quotes = {}
     for row in providers._em_ulist(list(secids), "f2,f3,f4,f5,f6,f12,f13,f14,f15,f16,f17,f18,f124"):
         code = secids.get(f"{row.get('f13')}.{row.get('f12')}")
