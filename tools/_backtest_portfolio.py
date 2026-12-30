@@ -2,14 +2,13 @@
 
 import contextlib
 import math
-import re
 from datetime import date, datetime
 
 import numpy as np
 import pandas as pd
 from _backtest_conditions import _condition_series, _condition_value, _entry_warmup_warnings, evaluate_conditions
 from _price_data import series_basis
-from _stock_codes import _canonical_symbol, detect_market
+from _stock_codes import _canonical_symbol, detect_market, hk_code
 
 _BIWEEKLY_ANCHOR = date(1970, 1, 5)  # Monday epoch for continuous 14-day buckets across year boundaries
 
@@ -44,18 +43,16 @@ def _infer_currency(symbol: str, market: str, df: pd.DataFrame) -> str | None:
         return "KRW"
     if market == "TW":
         return "TWD"
-    if market == "HK":
+    if market == "HK" and (listing := hk_code(symbol)):
         # HKEX Stock Code Allocation Plan:
         # 80000-89999 = RMB counters; USD ETF / L&I counters = 9000-9599, 9700-9849, 41500-41599.
         # Main-board equities in 9600-9699 (e.g. 9618.HK) and 9850-9999 (e.g. 9988.HK) trade in HKD.
-        m = re.fullmatch(r"0*(\d{1,5})\.HK", _canonical_symbol(symbol))
-        if m:
-            code = int(m.group(1))
-            if 80000 <= code <= 89999:
-                return "CNY"
-            if (9000 <= code <= 9599) or (9700 <= code <= 9849) or (41500 <= code <= 41599):
-                return "USD"
-            return "HKD"
+        code = int(listing)
+        if 80000 <= code <= 89999:
+            return "CNY"
+        if (9000 <= code <= 9599) or (9700 <= code <= 9849) or (41500 <= code <= 41599):
+            return "USD"
+        return "HKD"
     return None
 
 

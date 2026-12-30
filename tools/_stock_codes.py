@@ -63,6 +63,9 @@ def normalize_stock_code(symbol: str) -> dict:
     """Classify A-share stock code into board/type with limit-up/down ratio."""
     symbol = symbol.strip()
     info = {"market": detect_market(symbol), "board": "main", "is_etf": False, "limit_pct": 0.10}
+    if is_index_symbol(symbol):
+        info.update(board="index", limit_pct=None)
+        return info
     if info["market"] != "A":
         info["limit_pct"] = None
         return info
@@ -107,8 +110,15 @@ def _cn_code(symbol: str) -> str:
 
 def hk_code(symbol: str) -> str | None:
     """Five-digit listing code, accepting redundant leading zeroes but no extra significant digits."""
-    match = re.fullmatch(r"0*([0-9]{1,5})\.HK", symbol, re.IGNORECASE)
+    match = re.fullmatch(r"0*([0-9]{1,5})\.HK", symbol.strip(), re.IGNORECASE)
     return match[1].zfill(5) if match else None
+
+
+def require_hk_code(symbol: str) -> str:
+    code = hk_code(symbol)
+    if code is None:
+        raise ValueError("invalid HK symbol")
+    return code
 
 
 def _canonical_symbol(symbol: str) -> str:

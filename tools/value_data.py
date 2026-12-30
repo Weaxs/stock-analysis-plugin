@@ -18,7 +18,14 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cache import DAY, cached
 from _fund_data import fund_pingzhong_js
-from _stock_codes import _US_CLASS_SHARE_RE, _cn_code, detect_market, hk_code, is_index_symbol, normalize_stock_code
+from _stock_codes import (
+    _US_CLASS_SHARE_RE,
+    _cn_code,
+    detect_market,
+    is_index_symbol,
+    normalize_stock_code,
+    require_hk_code,
+)
 from _stock_providers import _cn_now, _em_datacenter, _yf_hk_symbol
 from _subproc import error_message, http_get, http_post, scrub_secrets, socket_timeout, utf8_stdio
 from trading_calendar import _MARKET_TZ, market_now
@@ -83,8 +90,8 @@ def stock_identity(symbol):
         raise ValueError("explicit index symbol is not a stock; use index_valuation")
     if market == "A":
         return market, _cn_code(symbol)[2:]
-    if market == "HK" and (code := hk_code(symbol)):
-        return market, code
+    if market == "HK":
+        return market, require_hk_code(symbol)
     raise ValueError("an A/HK stock symbol is required")
 
 
@@ -645,7 +652,7 @@ def southbound_holdings(symbol):
         return {"as_of": stamp, "rows": output}
 
     result = cached("hkex-southbound", DAY, fetch)
-    code = symbol.split(".")[0].zfill(5) + ".HK"
+    code = f"{symbol}.HK"
     hit = next((r for r in result["rows"] if r["symbol"] == code), None)
     return {
         "as_of": result["as_of"],
@@ -765,7 +772,7 @@ def shareholder_structure(args):
     market, symbol = stock_identity(args.symbol)
     result = {"symbol": args.symbol, "market": market}
     if market == "HK":
-        result["southbound"] = southbound_holdings(args.symbol)
+        result["southbound"] = southbound_holdings(symbol)
         result["note"] = (
             "Southbound holdings are dated CCASS Stock Connect records; not a complete beneficial-owner register"
         )
@@ -1086,7 +1093,7 @@ def dividends(args):
                 }
                 for r in sources.get("calendar", [])
             ]
-            ticker = yf.Ticker(_yf_hk_symbol(args.symbol))
+            ticker = yf.Ticker(_yf_hk_symbol(f"{symbol}.HK"))
         else:
             ticker = yf.Ticker(symbol)
             capture(sources, "calendar", lambda: ticker.calendar)

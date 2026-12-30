@@ -79,14 +79,21 @@ def test_earnings_calendar_prefers_latest_revision_and_keeps_actual(monkeypatch)
     assert result["disclosures_total"] == 7
 
 
-def test_hk_southbound_is_dated_and_normalized(monkeypatch):
+@pytest.mark.parametrize("symbol", ["0700.HK", "000700.HK", " 700.hk "])
+def test_hk_southbound_is_dated_and_normalized(monkeypatch, symbol, capsys):
+    import json
+    import sys
+
     from tools import value_data
 
     html = """<input name="txtShareholdingDate" value="2026/10/09"><table id="mutualmarket-result"><thead><tr><th>Stock Code</th><th>Name</th><th>Shareholding in CCASS</th><th>% of the total number of Issued Shares/Units</th></tr></thead><tbody><tr><td>Stock Code: 700</td><td>Name: TENCENT</td><td>Shareholding in CCASS: 1,000,000</td><td>% of the total number of Issued Shares/Units: 12.5%</td></tr></tbody></table>"""
     from unittest.mock import MagicMock
 
     monkeypatch.setattr("requests.get", lambda *a, **k: MagicMock(text=html))
-    result = value_data.shareholder_structure(Namespace(symbol="0700.HK", report_date=""))
+    monkeypatch.setattr(sys, "argv", ["value_data.py", "shareholder_structure", symbol])
+    value_data.main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["southbound"]["symbol"] == "00700.HK"
     assert result["southbound"]["as_of"] == "2026-10-09"
     assert result["southbound"]["shares"] == 1000000
     assert result["southbound"]["holding_pct"] == 12.5
@@ -537,7 +544,8 @@ def test_h_share_nominee_is_not_reported_as_northbound(monkeypatch):
     assert result["northbound"]["shares"] is None
 
 
-def test_hk_dividend_backend_uses_yahoo_four_digit_code(monkeypatch):
+@pytest.mark.parametrize("symbol", ["0700.HK", " 000700.hk "])
+def test_hk_dividend_backend_uses_yahoo_four_digit_code(monkeypatch, symbol):
     from unittest.mock import MagicMock
 
     import akshare as ak
@@ -552,7 +560,7 @@ def test_hk_dividend_backend_uses_yahoo_four_digit_code(monkeypatch):
     ticker.info = {"currentPrice": 20, "currency": "HKD"}
     calls = []
     monkeypatch.setattr("yfinance.Ticker", lambda s: calls.append(s) or ticker)
-    result = value_data.dividends(Namespace(symbol="0700.HK", mode="history", report_date="", top=20, years=10))
+    result = value_data.dividends(Namespace(symbol=symbol, mode="history", report_date="", top=20, years=10))
     assert calls == ["0700.HK"]
     assert result["history"][0]["ex_date"] == "2026-06-01"
 

@@ -12,7 +12,15 @@ from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from _cache import CACHE_DIR, atomic_write
-from _stock_codes import _A_PREFIXED_RE, _US_CLASS_SHARE_RE, _cn_code, detect_market, hk_code, normalize_stock_code
+from _stock_codes import (
+    _A_PREFIXED_RE,
+    _US_CLASS_SHARE_RE,
+    _cn_code,
+    detect_market,
+    hk_code,
+    normalize_stock_code,
+    require_hk_code,
+)
 from _subproc import http_get, http_post, scrub_secrets
 from trading_calendar import market_now
 
@@ -563,14 +571,13 @@ def _disk_cache_set(key: str, data):
 
 
 def _yf_hk_symbol(symbol: str) -> str:
-    """Yahoo HK tickers are zero-padded to exactly 4 digits: 01801.HK → 1801.HK.
+    """Yahoo HK tickers use at least 4 digits: 01801.HK → 1801.HK, 10700.HK stays unchanged.
     A bare lstrip('0') would turn 0700.HK into the bogus 700.HK, so pad back."""
+    symbol = symbol.strip()
     if _US_CLASS_SHARE_RE.fullmatch(symbol):
         return symbol.upper().replace(".", "-")
-    code, sep, suffix = symbol.upper().partition(".HK")
-    if not sep or not code.isdigit():
-        return symbol
-    return f"{code.lstrip('0').zfill(4)}{sep}{suffix}"
+    code = hk_code(symbol)
+    return f"{code.lstrip('0').zfill(4)}.HK" if code else symbol
 
 
 def _gbk_var_payload(content: bytes) -> str:
@@ -586,10 +593,7 @@ def _unix_quote_time(value) -> str | None:
 
 
 def _tencent_hk_code(symbol: str) -> str:
-    code = hk_code(symbol)
-    if not code:
-        raise ValueError(f"invalid HK symbol: {symbol}")
-    return f"hk{code}"
+    return f"hk{require_hk_code(symbol)}"
 
 
 def _tencent_us_code(symbol: str) -> str:

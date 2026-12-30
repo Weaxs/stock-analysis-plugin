@@ -487,9 +487,11 @@ def test_hk_dcf_inputs_prefer_lixinger_and_fill_nulls_from_yahoo(monkeypatch):
         "warnings": [],
     }
     monkeypatch.setenv("LIXINGER_TOKEN", "test")
-    monkeypatch.setattr(lixinger, "dcf_inputs", lambda market, code, periods: primary)
+    calls = []
+    monkeypatch.setattr(lixinger, "dcf_inputs", lambda market, code, periods: calls.append((market, code)) or primary)
     monkeypatch.setattr("yfinance.Ticker", lambda *a, **k: _yahoo_dcf_ticker())
-    result = stock_data._dcf_inputs("0700.HK", 1)
+    result = stock_data._dcf_inputs(" 000700.hk ", 1)
+    assert calls == [("hk", "00700")]
     row = result["periods"][0]
     assert result["source"] == "lixinger"
     assert row["revenue"] == 100

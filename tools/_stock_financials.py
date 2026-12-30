@@ -8,7 +8,7 @@ from datetime import date, datetime, timezone
 
 import _stock_providers as providers
 from _cache import DAY, cached
-from _stock_codes import _cn_code, detect_market, is_index_symbol
+from _stock_codes import _cn_code, detect_market, is_index_symbol, require_hk_code
 from _subproc import error_message
 
 
@@ -161,7 +161,7 @@ def financials_yf(symbol: str, periods: int = 1, annual: bool = False) -> dict:
             try:
                 import akshare as ak
 
-                hk_symbol = providers._yf_hk_symbol(symbol).split(".")[0].zfill(5)
+                hk_symbol = require_hk_code(symbol)
                 df = _cached_frame(
                     f"hk-annual-indicators:{hk_symbol}",
                     lambda: providers._akshare_retry(
@@ -378,7 +378,7 @@ def _dcf_inputs(symbol: str, periods: int) -> dict:
             else:
                 import lixinger
 
-                code = _cn_code(symbol)[2:] if market == "A" else symbol.split(".")[0].zfill(5)
+                code = _cn_code(symbol)[2:] if market == "A" else require_hk_code(symbol)
                 primary = lixinger.dcf_inputs("cn" if market == "A" else "hk", code, periods)
         except Exception as e:
             warnings.append(f"{label} unavailable: {error_message(e)}; Yahoo fallback used")
@@ -552,7 +552,7 @@ def _financials_without_dcf(args, periods, annual, market):
                     historical = getattr(args, "as_of", None) is not None
                     result = {
                         "symbol": args.symbol,
-                        **financials_hk(args.symbol.split(".")[0].zfill(5), None if historical else periods, annual),
+                        **financials_hk(require_hk_code(args.symbol), None if historical else periods, annual),
                     }
                     if historical:
                         return result
