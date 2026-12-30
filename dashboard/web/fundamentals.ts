@@ -171,7 +171,7 @@ function noticeChart(body: HTMLElement, data: Details, study?: (notice: Notice) 
   function show(day?: string) {
     const zoom = day && plot.closest("dialog");
     if (zoom) {
-      zoom.addEventListener("close", () => range.scrollIntoView({ block: "nearest" }), { once: true });
+      zoom.addEventListener("close", () => (list.firstElementChild ?? range).scrollIntoView({ block: "center" }), { once: true });
       zoom.close();
     }
     selection.textContent = day || "近 90 天";

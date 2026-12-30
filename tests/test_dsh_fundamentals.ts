@@ -176,12 +176,18 @@ try {
         "mobile @media rule overrides desktop tab min-width",
       );
       assert.ok(await subpage.evaluate(el => el.scrollWidth <= el.clientWidth));
+      await page.setViewportSize({ width: 1280, height: 420 });
       await subpage.getByRole("button", { name: "公告 K 线", exact: true }).click();
       await subpage.getByRole("button", { name: "放大公告 K 线" }).click();
       const zoom = page.getByRole("dialog", { name: "公告 K 线", exact: true });
       await zoom.getByRole("button", { name: "2026-03-23 公告" }).click();
-      await zoom.waitFor({ state: "detached" });
-      await subpage.getByRole("link").waitFor();
+      await page.locator("dialog.chart-dialog").waitFor({ state: "detached" });
+      const selected = subpage.getByRole("link", { name: /After hours/ });
+      await selected.waitFor();
+      assert.ok(await selected.evaluate(link => {
+        const rect = link.getBoundingClientRect();
+        return rect.top >= document.querySelector(".fin-page-head")!.getBoundingClientRect().bottom && rect.bottom <= innerHeight;
+      }), "the selected announcement must be in view after zoom closes");
       assert.equal(await subpage.locator(".notice-range strong").innerText(), "2026-03-23");
       await subpage.getByRole("button", { name: "返回" }).click();
       await subpage.waitFor({ state: "detached" });
