@@ -8,8 +8,8 @@ from datetime import date, datetime, timezone
 
 import _stock_providers as providers
 from _cache import DAY, cached
-from _stock_codes import _cn_code, detect_market, is_index_symbol, require_hk_code
-from _subproc import error_message
+from _stock_codes import _canonical_symbol, _cn_code, detect_market, is_index_symbol, require_hk_code
+from _subproc import error_message, finite_float
 
 
 def _financials_a_row(r) -> dict:
@@ -23,6 +23,22 @@ def _financials_a_row(r) -> dict:
             "current_ratio": r.get("流动比率"),
         }
     )
+
+
+def _dividend_a_row(row) -> dict:
+    """Sina splits its per-ten-share plan across bonus shares, transfers and pre-tax cash."""
+    plan = row.get("分红方案")
+    if not isinstance(plan, str) or not plan.strip():
+        parts = [
+            f"{label}{amount:.15g}{unit}"
+            for field, label, unit in (("送股", "送", "股"), ("转增", "转增", "股"), ("派息", "派", "元（税前）"))
+            if (amount := finite_float(row.get(field))) is not None
+        ]
+        plan = "每10股" + "、".join(parts) if parts else None
+        status = row.get("进度")
+        if plan and isinstance(status, str) and status.strip():
+            plan += f"，{status.strip()}"
+    return providers._clean_row({"year": row.get("报告期"), "plan": plan, "record_date": row.get("股权登记日")})
 
 
 def _cached_frame(key, fetch):
@@ -51,6 +67,7 @@ def _financials_a_frame(symbol, periods=1, annual=False):
     import akshare as ak
     import pandas as pd
 
+    symbol = _canonical_symbol(symbol)
     year = providers._cn_now().year
     # This year's annual report never exists within this year; one step back covers reports not yet out.
     first = year - periods if annual else year - -(-periods // 4) + 1

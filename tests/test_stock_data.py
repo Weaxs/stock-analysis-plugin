@@ -194,9 +194,10 @@ def test_financial_cache_persists_provider_date_objects(monkeypatch):
     fetch = MagicMock(return_value=pd.DataFrame({"日期": [date(2025, 12, 31)], "净资产收益率(%)": [15]}))
     monkeypatch.setattr("_stock_providers._akshare_retry", fetch)
     args = Namespace(symbol="600519", periods=1, annual=False)
-    stock_data.cmd_financials(args)
+    stock_data.cmd_financials(Namespace(symbol="sh600519", periods=1, annual=False))
     result = stock_data.cmd_financials(args)
     assert fetch.call_count == 1
+    assert fetch.call_args.kwargs["symbol"] == "600519"
     assert result["report_date"] == "2025-12-31"
 
 

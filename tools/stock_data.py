@@ -30,6 +30,7 @@ from _cache import DAY, WEEK, cached, cached_values  # noqa: E402
 from _fund_data import cmd_fund_quote, fund_pingzhong_js  # noqa: E402, F401
 from _stock_codes import (  # noqa: E402
     _A_PREFIXED_RE,
+    _canonical_symbol,
     _cn_code,
     detect_market,
     is_a_share_listing,
@@ -318,6 +319,7 @@ from _stock_financials import (  # noqa: E402, F401
     _analyst_consensus,
     _cached_frame,
     _dcf_inputs,
+    _dividend_a_row,
     _fill_dcf_rows,
     _financials,
     _financials_a_frame,
@@ -1514,21 +1516,10 @@ def cmd_fundamental_context(args):
                 import akshare as ak
 
                 div_df = providers._akshare_retry(
-                    ak.stock_history_dividend_detail, symbol=args.symbol, indicator="分红", retries=0
+                    ak.stock_history_dividend_detail, symbol=_canonical_symbol(args.symbol), indicator="分红", retries=0
                 )
                 if div_df is not None and not div_df.empty:
-                    dividends = []
-                    for _, row in div_df.head(5).iterrows():
-                        dividends.append(
-                            providers._clean_row(
-                                {
-                                    "year": row.get("报告期"),
-                                    "plan": row.get("分红方案"),
-                                    "record_date": row.get("股权登记日"),
-                                }
-                            )
-                        )
-                    return dividends
+                    return [_dividend_a_row(row) for row in div_df.head(5).to_dict("records")]
             except Exception:
                 pass
             return None

@@ -328,6 +328,9 @@ class TestKlineYfinance:
             _kline_yfinance("AAPL", "daily", 10)
 
 
+FINNHUB_HK_TICKERS = [("0700.HK", "0700"), ("000700.hk", "0700"), ("10700.HK", "10700")]
+
+
 class TestKlineFinnhub:
     @patch.dict("os.environ", {"FINNHUB_API_KEY": "test_key"})
     def test_returns_data(self, mock_finnhub):
@@ -392,9 +395,7 @@ class TestKlineFinnhub:
             _kline_finnhub("AAPL", "daily", 10)
 
     @patch.dict("os.environ", {"FINNHUB_API_KEY": "test_key"})
-    @pytest.mark.parametrize(
-        ("symbol", "expected"), [("0700.HK", "0700"), ("000700.hk", "0700"), ("10700.HK", "10700")]
-    )
+    @pytest.mark.parametrize(("symbol", "expected"), FINNHUB_HK_TICKERS)
     def test_hk_suffix_removed(self, mock_finnhub, symbol, expected):
         mock_client = MagicMock()
         mock_finnhub.Client.return_value = mock_client
@@ -472,6 +473,35 @@ class TestFundamentalContext:
             result = json.loads(capsys.readouterr().out)
             assert result["valuation"]["pe"] == 0
             assert all(section in result["warnings"][0] for section in ("dividends", "growth", "profitability"))
+
+    @pytest.mark.parametrize(
+        ("row", "expected"),
+        [
+            (
+                {"公告日期": "2026-03-20", "送股": 0, "转增": 0, "派息": 5, "进度": "董事会预案", "股权登记日": None},
+                {"year": None, "plan": "每10股送0股、转增0股、派5元（税前），董事会预案", "record_date": None},
+            ),
+            (
+                {"报告期": "2024", "分红方案": "原始方案", "股权登记日": "2025-06-01"},
+                {"year": "2024", "plan": "原始方案", "record_date": "2025-06-01"},
+            ),
+        ],
+    )
+    def test_cli_keeps_dividend_plans_with_or_without_a_record_date(self, row, expected, monkeypatch, capsys):
+        import pandas as pd
+
+        from tools import stock_data
+
+        dividends = MagicMock(return_value=pd.DataFrame([row]))
+        monkeypatch.setattr("akshare.stock_history_dividend_detail", dividends)
+        monkeypatch.setattr(
+            sys, "argv", ["stock_data.py", "fundamental_context", "sh600519", "--sections", "dividends"]
+        )
+        stock_data.main()
+        result = json.loads(capsys.readouterr().out)
+        assert result["dividends"] == [expected]
+        assert result["symbol"] == "sh600519"
+        dividends.assert_called_once_with(symbol="600519", indicator="分红")
 
     def test_metadata_is_not_a_fundamental_section(self):
         from tools import stock_data
@@ -557,9 +587,7 @@ class TestQuoteFinnhub:
             _quote_finnhub("INVALID")
 
     @patch.dict("os.environ", {"FINNHUB_API_KEY": "test_key"})
-    @pytest.mark.parametrize(
-        ("symbol", "expected"), [("0700.HK", "0700"), ("000700.hk", "0700"), ("10700.HK", "10700")]
-    )
+    @pytest.mark.parametrize(("symbol", "expected"), FINNHUB_HK_TICKERS)
     def test_hk_suffix_removed(self, mock_finnhub, symbol, expected):
         mock_client = MagicMock()
         mock_finnhub.Client.return_value = mock_client
