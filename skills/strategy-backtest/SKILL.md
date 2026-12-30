@@ -89,7 +89,7 @@ python3 tools/backtest.py run <path.yaml> <symbol> --start <date> --end <date>
 - `--start` / `--end`：回测时间范围（可选，默认近一年）
 - 初始资金默认 100 万，可用 `--capital` 调整
 
-默认 `simulation.execution=next_open`：信号在前一交易日收盘确定，下一有效交易日按开盘价加滑点成交；交易同时保留 `signal_date` 与实际 `date`。最后一天新信号没有后续开盘时不能成交。需要复现旧结果时显式使用 `same_close`，并说明它按信号日收盘成交，可能高估可执行收益。零/缺失成交量（已有 volume 字段时）阻止成交；一字涨跌停仅在输入提供同口径历史 `limit_up/limit_down` 时保守阻止，不猜 ST、IPO 或 ETF 限价。延迟的入场信号在新收盘失效时撤单，风险退出 pending 保留至成交。回测仅接受单一 `qfq`/`total_return`/`none` 复权口径，unknown 或混合口径明确报错。
+默认 `simulation.execution=next_open`：信号在前一交易日收盘确定，下一有效交易日按开盘价加滑点成交；交易同时保留 `signal_date` 与实际 `date`。最后一天新信号没有后续开盘时不能成交。需要复现旧结果时显式使用 `same_close`，并说明它按信号日收盘成交，可能高估可执行收益。零/缺失成交量（已有 volume 字段时）阻止成交；一字涨跌停仅在输入提供同口径历史 `limit_up/limit_down` 时保守阻止，不猜 ST、IPO 或 ETF 限价。延迟的入场信号在新收盘失效时撤单，风险退出 pending 保留至成交。同一价格序列只能使用一种复权标记（`qfq`、`total_return` 或 `none`）。序列内标记混合或为 `unknown` 时会报错。不同标的或基准之间口径不一致时保留收益结果，并在 `warnings` 中列明差异。
 
 读取 `execution.model/blocked_orders/unfilled_order/limitations` 并说明未成交情况。止损、止盈和移动止损均是收盘信号，不承诺盘中按阈值成交；次日跳空按实际开盘价计算。没有历史限价数据时，不能声称已验证涨跌停可成交性。
 

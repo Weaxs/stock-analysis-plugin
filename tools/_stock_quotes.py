@@ -3,6 +3,7 @@
 import contextlib
 import os
 import re
+from argparse import Namespace
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -406,36 +407,35 @@ def _quote_stale_marker(market: str):
 
 
 def cmd_quote(args):
+    requested = args.symbol.strip()
     watchlist = getattr(args, "watchlist", False)
-    if re.fullmatch(r"TIAA\d{6}", args.symbol, re.IGNORECASE):
-        return _quote_tiaa(args.symbol.upper(), include_disclosures=not watchlist)
-    market = detect_market(args.symbol)
+    if re.fullmatch(r"TIAA\d{6}", requested, re.IGNORECASE):
+        return _quote_tiaa(requested.upper(), include_disclosures=not watchlist)
+    market = detect_market(requested)
     # Preserve explicit exchange prefixes for stocks and indices sharing a fund code.
-    fund_fallback = watchlist and re.fullmatch(r"[0-9]{6}", args.symbol)
-    symbol = _cn_code(args.symbol) if fund_fallback else args.symbol
+    fund_fallback = watchlist and re.fullmatch(r"[0-9]{6}", requested)
+    symbol = _cn_code(requested) if fund_fallback else requested
     try:
         result = quote_a(symbol, evidence=True) if market == "A" else quote_yf(symbol, evidence=True)
     except Exception as e:
         result = {"error": error_message(e)}
         if fund_fallback and isinstance(e, providers._ExchangeQuoteMissing):
-            fund = cmd_fund_quote(args, trend_count=30)
+            fund = cmd_fund_quote(Namespace(symbol=requested), trend_count=30)
             if "error" in fund:
-                return {"error": f"fund_quote:{args.symbol}: {fund['error']}"}
+                return {"error": f"fund_quote:{requested}: {fund['error']}"}
             return fund
     # Exchange quotes cannot see open-end funds. Stock-only prefixes (SH 60/68, ChiNext 30, BSE) keep the bare error.
     if (
         isinstance(result, dict)
         and "error" in result
-        and re.fullmatch(r"\d{6}", args.symbol)
-        and not re.match(r"(?:60|68|30|43|83|87|92)", args.symbol)
+        and re.fullmatch(r"\d{6}", requested)
+        and not re.match(r"(?:60|68|30|43|83|87|92)", requested)
     ):
-        result["hint"] = (
-            f"{args.symbol} 若为场外公募基金，请改用 get_fund_quote（stock_data.py fund_quote {args.symbol}）"
-        )
+        result["hint"] = f"{requested} 若为场外公募基金，请改用 get_fund_quote（stock_data.py fund_quote {requested}）"
         return result
     if isinstance(result, dict) and "error" not in result:
         if fund_fallback and "symbol" in result:
-            result["symbol"] = args.symbol
+            result["symbol"] = requested
         marker = _quote_stale_marker(market)
         if marker:
             result.update(marker)

@@ -263,12 +263,13 @@ def test_hk_indices_read_hang_seng_tech_from_tencent(mock_yfinance):
     assert tech["data_as_of"] == "2026-11-13T13:26:58+08:00"
 
 
-def test_hang_seng_tech_quote_uses_tencent(mock_yfinance):
+@pytest.mark.parametrize("symbol", ["^HSTECH", " ^HSTECH "])
+def test_hang_seng_tech_quote_uses_tencent(mock_yfinance, symbol):
     with (
         patch("requests.get", return_value=_hstech_tencent_quote()) as get,
         patch("_stock_quotes._quote_stale_marker", return_value=None) as marker,
     ):
-        result = cmd_quote(Namespace(symbol="^HSTECH"))
+        result = cmd_quote(Namespace(symbol=symbol))
 
     mock_yfinance.Ticker.assert_not_called()
     marker.assert_called_once_with("HK")
@@ -281,14 +282,15 @@ def test_hang_seng_tech_quote_uses_tencent(mock_yfinance):
     )
 
 
-def test_hang_seng_tech_kline_uses_tencent_raw_points(mock_yfinance):
+@pytest.mark.parametrize("symbol", ["^HSTECH", " ^HSTECH "])
+def test_hang_seng_tech_kline_uses_tencent_raw_points(mock_yfinance, symbol):
     rows = [
         ["2026-11-12", "3950", "3931.93", "3960", "3900", "100"],
         ["2026-11-13", "3918.21", "3838.33", "3938.39", "3838.03", "90"],
     ]
     body = {"code": 0, "data": {"hkHSTECH": {"day": rows}}}
     with patch("requests.get", return_value=MagicMock(json=lambda: body)) as get:
-        result = cmd_kline(Namespace(symbol="^HSTECH", period="daily", count=2))
+        result = cmd_kline(Namespace(symbol=symbol, period="daily", count=2))
 
     mock_yfinance.Ticker.assert_not_called()
     assert get.call_args.kwargs["params"]["param"].startswith("hkHSTECH,day,")

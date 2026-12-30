@@ -55,6 +55,7 @@ def research_market(symbol: str) -> str:
 
 def normalize_stock_code(symbol: str) -> dict:
     """Classify A-share stock code into board/type with limit-up/down ratio."""
+    symbol = symbol.strip()
     info = {"market": detect_market(symbol), "board": "main", "is_etf": False, "limit_pct": 0.10}
     if info["market"] != "A":
         info["limit_pct"] = None
@@ -90,6 +91,7 @@ def calc_limit_price(pre_close: float, ratio: float, direction: str = "up") -> f
 
 def _cn_code(symbol: str) -> str:
     """Exchange-prefixed code shared by Tencent and Sina: 600519 → sh600519, BSE → bj920001."""
+    symbol = symbol.strip()
     if _A_PREFIXED_RE.fullmatch(symbol):
         return symbol.lower()
     if symbol.startswith(_BSE_PREFIXES):

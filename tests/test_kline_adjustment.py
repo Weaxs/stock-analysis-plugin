@@ -211,7 +211,7 @@ def test_raw_tencent_stock_series_is_rejected(monkeypatch, symbol):
         _kline_tencent(symbol, "daily", 1)
 
 
-@pytest.mark.parametrize("symbol", ["sh000001", "sz399006", "SH000300"])
+@pytest.mark.parametrize("symbol", ["sh000001", "sz399006", "SH000300", " sh000300 "])
 def test_index_keeps_raw_points_and_reports_adjustment(klines, symbol):
     klines._kline_tencent.side_effect = None
     klines._kline_tencent.return_value = [{"close": 3000}]

@@ -391,21 +391,22 @@ def _kline_count(value: str) -> int:
 def cmd_kline(args):
     if args.count <= 0:
         return {"error": "count must be a positive integer"}
-    market = detect_market(args.symbol)
+    symbol = args.symbol.strip()
+    market = detect_market(symbol)
     # Round counts up so 30/60/80/120/250-bar callers share one fetch; the last intraday bar may be up to 60 s stale.
     bucket = next((b for b in (60, 120, 250) if args.count <= b), args.count)
 
     def fetch():
         if market == "A":
-            data = kline_a(args.symbol, args.period, bucket, evidence=True)
+            data = kline_a(symbol, args.period, bucket, evidence=True)
             if data:
-                adjusted = "none" if _A_INDEX_RE.fullmatch(args.symbol) else "qfq"
+                adjusted = "none" if _A_INDEX_RE.fullmatch(symbol) else "qfq"
                 data = [dict(row, adjusted=adjusted) for row in data]
             return data
-        return kline_yf(args.symbol, args.period, bucket, evidence=True)
+        return kline_yf(symbol, args.period, bucket, evidence=True)
 
     try:
-        data = cached(f"kline:v2:{args.symbol}:{args.period}:{bucket}", 60, fetch)
+        data = cached(f"kline:v2:{symbol}:{args.period}:{bucket}", 60, fetch)
         return data[-args.count :] if isinstance(data, list) else data
     except Exception as e:
         return {"error": error_message(e)}
