@@ -111,6 +111,7 @@ def _benchmark_comparison(
 def _with_benchmark(result: dict, sim: dict, benchmark, start: str, end: str) -> dict:
     bases = sim["price_basis_by_symbol"]
     result["price_basis_by_symbol"] = bases
+    benchmark_basis = None
     if benchmark:
         symbol = str(benchmark)
         first = sim["equity_curve"][0]["date"] if sim["equity_curve"] else start
@@ -118,8 +119,8 @@ def _with_benchmark(result: dict, sim: dict, benchmark, start: str, end: str) ->
         comparison = _benchmark_comparison(symbol, first, end, performance, sim["execution"]["model"])
         result["benchmark"] = comparison
         if "price_basis" in comparison:
-            bases = {**bases, f"benchmark {symbol}": comparison["price_basis"]}
-    result["warnings"].extend(price_basis_warnings(bases))
+            benchmark_basis = (symbol, comparison["price_basis"])
+    result["warnings"].extend(price_basis_warnings(bases, benchmark_basis))
     return result
 
 

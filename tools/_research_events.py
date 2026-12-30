@@ -10,7 +10,7 @@ from _stock_codes import research_market
 
 def event_study(p):
     coverage = None
-    bases = {}
+    basis_warnings = []
     if "symbol" in p or "benchmark" in p:
         if "prices" in p or "benchmark_prices" in p:
             raise ValueError("choose symbols or explicit prices, not both")
@@ -19,7 +19,9 @@ def event_study(p):
         loaded = fetch_dataset(p["symbol"], p)
         benchmark = fetch_dataset(p["benchmark"], p)
         coverage = {"stock": loaded["coverage"], "benchmark": benchmark["coverage"]}
-        bases = {loaded["symbol"]: loaded["price_basis"], f"benchmark {benchmark['symbol']}": benchmark["price_basis"]}
+        basis_warnings = price_basis_warnings(
+            {loaded["symbol"]: loaded["price_basis"]}, (benchmark["symbol"], benchmark["price_basis"])
+        )
         p = {
             **p,
             "prices": loaded["bars"],
@@ -111,7 +113,7 @@ def event_study(p):
         "events": events,
         "summary": summary,
         "warnings": [
-            *price_basis_warnings(bases),
+            *basis_warnings,
             "Event day is the first supplied stock trading date on/after the date (after_close shifts to the next trading session). Baseline is its prior close; negative horizons measure pre-event drift ending on the prior close. Verify complete, consistently adjusted same-market series; missing rows are not detected as holidays. Excess return is stock minus benchmark buy-and-hold return, not causal attribution. Overlapping events are not independent samples.",
         ],
     }
@@ -340,7 +342,7 @@ def robustness(p):
         if benchmark_symbol:
             basis_warnings.extend(
                 price_basis_warnings(
-                    {ds_res["symbol"]: ds_res["price_basis"], f"benchmark {benchmark_symbol}": benchmark_price_basis}
+                    {ds_res["symbol"]: ds_res["price_basis"]}, (benchmark_symbol, benchmark_price_basis)
                 )
             )
             comp.append(f"{benchmark_symbol} price_basis={benchmark_price_basis}")

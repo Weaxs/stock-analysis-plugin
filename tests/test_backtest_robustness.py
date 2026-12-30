@@ -66,6 +66,24 @@ def _rsi_strategy(
     }
 
 
+@pytest.mark.parametrize("benchmark", [{}, {"benchmark_symbol": "SPY"}])
+def test_benchmark_warning_keeps_both_series_even_when_labels_overlap(benchmark):
+    bars = _make_bars(80)
+    result = stateless_analysis.robustness(
+        {
+            "datasets": [{"symbol": "benchmark SPY", "price_basis": "qfq", "bars": bars}],
+            "strategies": [_rsi_strategy()],
+            "train_bars": 40,
+            "test_bars": 30,
+            "benchmark_bars": bars,
+            **benchmark,
+        }
+    )
+    warning = next((w for w in result["warnings"] if "benchmark SPY=qfq" in w), "")
+    assert "unspecified_provider_basis" in warning
+    assert "benchmark benchmark=" not in warning
+
+
 def test_robustness_includes_cost_yearly_regime_benchmark_and_bias_checks():
     bars = _make_bars(280, start=date(2024, 1, 2), drift=0.0012)
     bench = _make_bars(280, start=date(2024, 1, 2), drift=0.0004)
