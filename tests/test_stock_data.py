@@ -201,18 +201,26 @@ def test_financial_cache_persists_provider_date_objects(monkeypatch):
     assert result["report_date"] == "2025-12-31"
 
 
-def test_basic_info_partial_results_are_not_cached(monkeypatch):
-    from argparse import Namespace
+def test_unavailable_stock_info_fails_without_caching(monkeypatch, capsys):
+    import json
+    import sys
     from unittest.mock import MagicMock
+
+    import pytest
 
     from tools import stock_data
 
     fetch = MagicMock(side_effect=ValueError("down"))
     monkeypatch.setattr("_stock_providers._akshare_retry", fetch)
     monkeypatch.setattr(stock_data, "resolve_stock_sectors", lambda *a, **k: {"error": "down"})
-    for _ in range(2):
-        result = stock_data.cmd_stock_info(Namespace(symbol="600519"))
-        assert result.get("warnings") or result.get("error")
+    for symbol in (" 600519 ", "600519"):
+        monkeypatch.setattr(sys, "argv", ["stock_data.py", "stock_info", symbol])
+        with pytest.raises(SystemExit) as exc:
+            stock_data.main()
+        assert exc.value.code == 1
+        result = json.loads(capsys.readouterr().out)
+        assert result["error"] and result["warnings"]
+        assert result["symbol"] == "600519"
     assert fetch.call_count == 2
 
 

@@ -458,6 +458,8 @@ def test_csi_fallback_never_labels_total_share_pe_as_ttm(monkeypatch):
         ["index_valuation", "000300", "--years", "11"],
         ["earnings_calendar", "--report-date", "2026-02-30"],
         ["earnings_calendar", "--report-date", "2026-10-12"],
+        ["earnings_calendar", "--symbol", " sh000001 ", "--report-date", "2026-06-30"],
+        ["announcements", " ^HSI "],
         ["shareholder_structure", "AAPL"],
         ["etf_details", "600519"],
         ["dividends", "--mode", "history"],

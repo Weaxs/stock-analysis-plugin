@@ -25,6 +25,8 @@ Pi 的 `get_watchlist` 与 Roam 共用 `~/.pi/stock-analysis/watchlist.json`。�
 
 ## A 股个股查询
 
+`get_stock_info` 保留请求中的代码。A 股基本资料、板块和适用的 ETF 净值全都不可用时返回 `error`，部分查询失败时保留查到的数据和 `warnings`。
+
 `get_dragon_tiger` 省略 `symbol` 时按 `top` 返回全榜中的前几项。传入空白或显式指数（如 `sh000001`）会报错，`000001` 和 `sz000001` 都按平安银行过滤。
 
 `get_fundamental_context` 在全部请求项都缺失时返回 `error`，部分缺失时保留可用数据并在 `warnings` 中列明缺失项。估值、盈利能力和增速至少需要一个有限数值，零值有效。分红需要分红方案或股权登记日。若数据源分列提供方案，`plan` 按[新浪分红表](https://vip.stock.finance.sina.com.cn/corp/go.php/vISSUE_ShareBonus/stockid/600519.phtml)的每 10 股口径列出送股、转增、税前派息和可用的进度。公告日期不作为报告期。

@@ -1231,7 +1231,9 @@ def resolve_stock_sectors(symbol: str, info_map=None) -> dict:
     if is_index_symbol(symbol):
         return {"symbol": symbol, "error": "Sector membership requires a stock symbol"}
     # info_map only saves the em leg's fetch on a miss; the result is the same, so share the cache.
-    return cached(f"stock-sectors:{symbol}", WEEK, lambda: _resolve_stock_sectors(symbol, info_map))
+    code = _canonical_symbol(symbol)
+    result = cached(f"stock-sectors:{code}", WEEK, lambda: _resolve_stock_sectors(code, info_map))
+    return {**result, "symbol": symbol}
 
 
 def _resolve_stock_sectors(symbol: str, info_map=None) -> dict:
@@ -1328,14 +1330,15 @@ def cmd_stock_info(args):
             import akshare as ak
 
             result = {"symbol": args.symbol, "market": "A"}
+            symbol = _canonical_symbol(args.symbol)
             is_etf = normalize_stock_code(args.symbol)["is_etf"]
             if is_etf:
                 result["is_etf"] = True
             info_map = None
             try:
                 df = _cached_frame(
-                    f"a-basic-info:{args.symbol}",
-                    lambda: providers._akshare_retry(ak.stock_individual_info_em, symbol=args.symbol),
+                    f"a-basic-info:{symbol}",
+                    lambda: providers._akshare_retry(ak.stock_individual_info_em, symbol=symbol),
                 )
                 if df is not None and not df.empty:
                     info_map = {}
@@ -1343,7 +1346,8 @@ def cmd_stock_info(args):
                         info_map[row.iloc[0]] = row.iloc[1]
                     result["name"] = info_map.get("股票简称")
                     result["industry"] = info_map.get("行业")
-                    result["listing_date"] = str(info_map.get("上市时间", ""))
+                    listing_date = providers._sanitize(info_map.get("上市时间"))
+                    result["listing_date"] = str(listing_date) if listing_date is not None else ""
                     result["total_shares"] = info_map.get("总股本")
                     result["float_shares"] = info_map.get("流通股")
                     result["total_market_cap"] = info_map.get("总市值")
@@ -1369,10 +1373,10 @@ def cmd_stock_info(args):
                     end = providers._cn_now()
                     start = end - timedelta(days=30)
                     nav_df = _cached_frame(
-                        f"etf-basic-nav:{args.symbol}",
+                        f"etf-basic-nav:{symbol}",
                         lambda: providers._akshare_retry(
                             getattr(ak, "fund_exchange_nav_hist_em", None) or ak.fund_etf_fund_info_em,
-                            fund=args.symbol,
+                            fund=symbol,
                             start_date=start.strftime("%Y%m%d"),
                             end_date=end.strftime("%Y%m%d"),
                         ),
@@ -1388,7 +1392,14 @@ def cmd_stock_info(args):
                         result.setdefault("warnings", []).append("ETF NAV unavailable")
                 except Exception:
                     result.setdefault("warnings", []).append("ETF NAV unavailable")
-            return providers._clean_row(result)
+            result = providers._clean_row(result)
+            if not any(
+                value is not None and value != ""
+                for key, value in result.items()
+                if key not in {"symbol", "market", "is_etf", "warnings", "nav_date"}
+            ):
+                result["error"] = "Stock information unavailable"
+            return result
         else:
             import yfinance as yf
 

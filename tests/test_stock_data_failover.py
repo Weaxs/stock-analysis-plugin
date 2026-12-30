@@ -3229,11 +3229,12 @@ class TestResolveStockSectors:
     def test_info_map_call_uses_sector_cache(self, mock_em, mock_ef, _mock_xq, _mock_cn, _mock_cache):
         """stock_info always passes info_map; the slow efinance leg must still be cached."""
         mock_em.return_value = [{"name": "酿酒行业", "source": "eastmoney", "board_type": "industry"}]
-        first = resolve_stock_sectors("600519", info_map={"行业": "酿酒行业"})
+        first = resolve_stock_sectors("sh600519", info_map={"行业": "酿酒行业"})
         second = resolve_stock_sectors("600519", info_map={"行业": "酿酒行业"})
-        assert first == second
-        assert mock_em.call_count == 1
-        assert mock_ef.call_count == 1
+        assert first["symbol"] == "sh600519" and second["symbol"] == "600519"
+        assert first["sectors"] == second["sectors"]
+        mock_em.assert_called_once_with("600519", {"行业": "酿酒行业"})
+        mock_ef.assert_called_once_with("600519")
 
     @patch("tools.stock_data._stock_boards_from_cache", return_value=[])
     @patch("tools.stock_data._stock_boards_cninfo", return_value=[])
@@ -3481,6 +3482,7 @@ class TestCmdStockInfoBoards:
         ):
             result = cmd_stock_info(Namespace(symbol="600519"))
         assert "boards" not in result
+        assert "error" not in result and result["warnings"]
         assert result["industry"] == "酿酒行业"
 
     def test_boards_reuse_info_map_single_fetch(self):
@@ -3516,6 +3518,7 @@ class TestCmdStockInfoBoards:
         ):
             result = cmd_stock_info(Namespace(symbol="600519"))
         assert mock_ak.stock_individual_info_em.call_count == 2
+        assert "error" not in result and result["warnings"]
         assert result["boards"] == ["酿酒行业"]
 
 
@@ -3559,6 +3562,34 @@ class TestCmdStockInfoETF:
         mock_ak.fund_exchange_nav_hist_em.assert_called_once()
         assert mock_ak.fund_exchange_nav_hist_em.call_args.kwargs["fund"] == "510300"
 
+    def test_etf_nav_alone_is_usable_for_prefixed_symbol(self):
+        import pandas as pd
+
+        mock_ak = MagicMock()
+        mock_ak.stock_individual_info_em.return_value = pd.DataFrame()
+        mock_ak.fund_exchange_nav_hist_em.return_value = self._fund_info_df()
+        with (
+            patch.dict(sys.modules, {"akshare": mock_ak}),
+            patch("tools.stock_data.resolve_stock_sectors", return_value={"error": "down"}),
+        ):
+            result = cmd_stock_info(Namespace(symbol="sh510300"))
+        assert "error" not in result and result["warnings"]
+        assert result["symbol"] == "sh510300" and result["nav"] == 4.05
+        assert mock_ak.stock_individual_info_em.call_args.kwargs["symbol"] == "510300"
+        assert mock_ak.fund_exchange_nav_hist_em.call_args.kwargs["fund"] == "510300"
+
+    def test_etf_dates_without_values_are_not_stock_information(self):
+        import pandas as pd
+
+        info = pd.DataFrame({"item": ["上市时间", "股票简称"], "value": [float("nan"), ""]})
+        nav = pd.DataFrame({"净值日期": ["2026-09-21"], "单位净值": [float("nan")]})
+        with (
+            patch("tools.stock_data._cached_frame", side_effect=[info, nav]),
+            patch("tools.stock_data.resolve_stock_sectors", return_value={"error": "down"}),
+        ):
+            result = cmd_stock_info(Namespace(symbol="510300"))
+        assert result["error"]
+
     def test_etf_stock_info_nav_failure_degrades(self):
         """A failed nav fetch must not lose the rest of the info payload."""
         mock_ak = MagicMock()
@@ -3573,6 +3604,7 @@ class TestCmdStockInfoETF:
             result = cmd_stock_info(Namespace(symbol="510300"))
         assert result["is_etf"] is True
         assert result["name"] == "沪深300ETF"
+        assert "error" not in result and result["warnings"]
         assert "nav" not in result
         assert "nav_date" not in result
 
