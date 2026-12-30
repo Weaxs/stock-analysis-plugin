@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Context } from "@deepseek-ai/cordis";
 
-import { createDashboard, type DashboardOptions as SharedOptions } from "../dashboard/handler.js";
+import { createDashboard, REQUEST_TIMEOUT_MS, type DashboardOptions as SharedOptions } from "../dashboard/handler.js";
 import { MAX_BODY, HttpError, type RunPy } from "../dashboard/jobs.js";
 import { RELEASE_VERSION, isNewerVersion, type PluginVersion } from "../dashboard/snapshot.js";
 
@@ -84,7 +84,7 @@ export function createDashboardHandler({ webDir, ...options }: DashboardOptions)
       const rest = url.pathname.slice(DASHBOARD_BASE.length) || "/";
       if (rest.startsWith("/api/")) {
         assertApiAccess(req);
-        const client = rest === "/api/research" || rest === "/api/comparison" || rest === "/api/fundamentals" || rest === "/api/calendar" ? new AbortController() : undefined;
+        const client = REQUEST_TIMEOUT_MS.has(rest) ? new AbortController() : undefined;
         if (client) res.once("close", () => { if (!res.writableEnded) client.abort(); });
         const { status, value } = await dashboard.api(rest, req.method, url.searchParams, signal => readBodyText(req, signal), client?.signal);
         if (!client?.signal.aborted) sendJson(res, status, value);

@@ -9,6 +9,14 @@ export interface DashboardOptions extends SnapshotOptions {
   watchlistFile: string;
 }
 
+// These requests stop on disconnect. Leave room within the browser's 45 s / 15 s limits for the response.
+export const REQUEST_TIMEOUT_MS: ReadonlyMap<string, number> = new Map([
+  ["/api/research", 42_000],
+  ["/api/comparison", 14_000],
+  ["/api/fundamentals", 14_000],
+  ["/api/calendar", 14_000],
+]);
+
 type DashboardApi = (
   rest: string, method: string | undefined, query: URLSearchParams,
   readBody: (signal: AbortSignal) => Promise<string>, requestSignal?: AbortSignal,
@@ -34,9 +42,8 @@ export function createDashboard(options: DashboardOptions) {
   const api: DashboardApi = async (rest, method, query, readBody, requestSignal) => {
     const signals = [abort.signal];
     if (requestSignal) signals.push(requestSignal);
-    // Research allows 45 s in the browser. Other views share a 15 s budget including queue time.
-    const deadline = rest === "/api/research" ? AbortSignal.timeout(42_000)
-      : rest === "/api/comparison" || rest === "/api/fundamentals" || rest === "/api/calendar" ? AbortSignal.timeout(14_000) : undefined;
+    const timeoutMs = REQUEST_TIMEOUT_MS.get(rest);
+    const deadline = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
     if (deadline) signals.push(deadline);
     const signal = signals.length === 1 ? abort.signal : AbortSignal.any(signals);
     const reply = (status: number, value: unknown) => ({ status, value });
