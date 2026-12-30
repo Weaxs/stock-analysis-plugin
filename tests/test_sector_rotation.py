@@ -59,6 +59,16 @@ def test_allocation_backtest_uses_only_prior_closed_trades(rotation_request):
     assert result["paper_reproduction"] == "allocation_ablation_only"
 
 
+def test_rotation_warns_about_mixed_price_bases_within_one_portfolio(rotation_request, tmp_path):
+    rotation_request["datasets"][1]["price_basis"] = "total_return"
+    cli, result = run_check(tmp_path, "backtest", rotation_request)
+    assert cli.returncode == 0
+    assert any("AAA=qfq" in warning and "BBB=total_return" in warning for warning in result["warnings"])
+    group = result["groups"][0]
+    assert group["equal_weight"]["final_equity"] == pytest.approx(700)
+    assert group["historical_weight"]["final_equity"] == pytest.approx(730)
+
+
 def test_incomplete_first_week_cannot_supply_warmup(rotation_request):
     from tools.sector_rotation import backtest
 
@@ -108,8 +118,9 @@ def test_currency_and_market_groups_do_not_share_capital(rotation_request):
     from tools.sector_rotation import backtest
 
     rotation_request["datasets"][0].update(symbol="2800.HK", currency="HKD")
-    rotation_request["datasets"][1].update(symbol="2822.HK", currency="USD")
+    rotation_request["datasets"][1].update(symbol="2822.HK", currency="USD", price_basis="total_return")
     result = backtest(rotation_request)
+    assert not any("2822.HK=total_return" in warning for warning in result["warnings"])
     assert result["capital_scope"] == "independent_per_market_and_quote_currency"
     assert {g["currency"] for g in result["groups"]} == {"HKD", "USD"}
     assert [g["equal_weight"]["final_equity"] for g in result["groups"]] == pytest.approx([770, 630])

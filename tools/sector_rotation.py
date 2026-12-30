@@ -13,6 +13,7 @@ from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _data_quality import price_basis_warnings
 from _inproc import run_tool_fast as run_tool
 from _stock_codes import detect_market
 from _subproc import utf8_stdio
@@ -278,8 +279,11 @@ def backtest(payload):
                 raise DataQualityError("Unclosed price bar")
         groups.setdefault((market, currency), {})[symbol] = (frame, dataset["price_basis"])
     results = []
+    basis_warnings = []
     for (market, currency), members in sorted(groups.items()):
-        results.append(simulate_allocation(market, currency, members, start, end, int(warmup), capital, cost))
+        group = simulate_allocation(market, currency, members, start, end, int(warmup), capital, cost)
+        results.append(group)
+        basis_warnings.extend(price_basis_warnings(group["price_basis"]))
     return {
         "paper_reproduction": "allocation_ablation_only",
         "model_status": "not_implemented_missing_specification",
@@ -289,6 +293,7 @@ def backtest(payload):
         "cost_per_side": cost,
         "groups": results,
         "warnings": [
+            *basis_warnings,
             "Both arms buy every pool member each full exchange week; this is not the neural model or its selection, ROC, MC-dropout or loss filters.",
             "Historical raw scores are normalized to budgets after explicit observed-trade warmup; this initialization and normalization are experimental conventions, not a full paper reproduction.",
             "Fractional adjusted-price notional units and proportional entry/exit costs; settlement, FX, lots, price limits, order queues, liquidity and taxes are not simulated. No real orders or holdings are stored.",
