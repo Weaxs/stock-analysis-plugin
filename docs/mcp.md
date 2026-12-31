@@ -1,30 +1,22 @@
 # MCP 接入指南（WorkBuddy / Claude Desktop / Cursor）
 
-`mcp_host/server.py` 是本插件的 MCP stdio 服务器：一行一条 JSON-RPC 2.0 消息，只用 Python 标准库。它复用所有宿主共用的 JSON Schema（`tools/tool_schemas.json`，经 `hermes/schemas.py` 读取）和参数映射（`hermes/tools.py`），所以 83 个工具的名称、参数和输出与其他宿主一致。同时自动将 27 个 `skills/*/SKILL.md` 暴露为 MCP Prompts、将 `SKILL.md`、`references/` 与 `schemas/*.json` 暴露为只读 MCP Resources。
+[简体中文](mcp.md) · [English](mcp.en.md)
 
-## 前置条件
+## 从 PyPI 安装
 
-- Python >= 3.10
-- 克隆仓库并执行 `npm install`，postinstall 会建好仓库内的 `.venv` 并安装 `tools/requirements.txt`
-- 用 `.venv` 里的解释器启动服务器（下面的示例都用绝对路径）。通过 PyPI 安装时也可以直接运行 `stock-analysis-mcp` 或 `python -m mcp_host`：
-  - macOS / Linux：`/path/to/stock-analysis-plugin/.venv/bin/python3`
-  - Windows：`C:\\path\\to\\stock-analysis-plugin\\.venv\\Scripts\\python.exe`
+使用 Python 3.10 或更高版本。通过 PyPI 安装无需克隆仓库或安装 Node.js。
 
-数据源和搜索凭据（`TUSHARE_TOKEN`、`TAVILY_API_KEY`、`SEC_USER_AGENT` 等）只通过环境变量传入，写在配置的 `env` 字段里。没配置的数据源会自动跳过。
+```bash
+python -m pip install stock-analysis-plugin
+```
 
-## 配置
-
-三个客户端都用同样的 `mcpServers` 格式：
+在客户端的 MCP 配置中加入以下内容。如果已有 `mcpServers`，只把 `stock-analysis` 条目合并进去，保留原有服务。客户端会自动启动进程。
 
 ```json
 {
   "mcpServers": {
     "stock-analysis": {
-      "command": "/path/to/stock-analysis-plugin/.venv/bin/python3",
-      "args": ["/path/to/stock-analysis-plugin/mcp_host/server.py"],
-      "env": {
-        "SEC_USER_AGENT": "your-name you@example.com"
-      }
+      "command": "stock-analysis-mcp"
     }
   }
 }
@@ -36,15 +28,38 @@
 | Claude Desktop | `claude_desktop_config.json`（设置 → Developer → Edit Config） |
 | Cursor | `~/.cursor/mcp.json`（全局）或 `<项目目录>/.cursor/mcp.json` |
 
-保存后，客户端里出现 83 个工具（如 `get_quote`、`get_technical_analysis`、`get_macro_anchors`）即接入成功。
+保存并重新加载客户端。新建对话，要求助手调用 `get_market_capabilities`，传入 `market=A`。看到 A 股支持的工具列表后，再用 `get_quote` 查询 `600519` 验证行情连接。
 
-### 按需发现与精简模式（降低上下文占用）
+如果客户端找不到命令，在安装时使用的环境运行 `command -v stock-analysis-mcp`（macOS / Linux）或 `where.exe stock-analysis-mcp`（Windows），把 `command` 换成返回的可执行文件绝对路径。Windows 路径在 JSON 中的反斜杠要写成 `\\`。
+
+基础行情无需 API Key。可选凭据只通过环境变量传入，详见[可选配置](../REFERENCE.md#可选配置)。
+
+## 从源码运行（开发者）
+
+克隆仓库后在根目录执行 `npm ci`，安装脚本会创建 `.venv` 并安装 Python 依赖。将上面的 `command` 换成仓库中 `.venv/bin/python3`（Windows 为 `.venv\Scripts\python.exe`）的绝对路径，并添加 `args` 指向服务器脚本。
+
+```json
+{
+  "mcpServers": {
+    "stock-analysis": {
+      "command": "/path/to/stock-analysis-plugin/.venv/bin/python3",
+      "args": ["/path/to/stock-analysis-plugin/mcp_host/server.py"]
+    }
+  }
+}
+```
+
+## 工具加载方式
+
+默认加载全部 83 个工具。需要减少初始工具数量时，可以选择以下模式。通过 PyPI 安装时，在 `command` 旁添加 `"args": ["--discovery"]` 或 `"args": ["--profile", "core"]`。从源码运行时，保留脚本路径作为第一个参数。
 
 - **按需发现模式**：在 `args` 追加 `"--discovery"`（或设置 `STOCK_MCP_DISCOVERY=1`），初始只暴露 `stock_tool_search`，按中英文关键词搜索命中后返回完整 schema 并在支持动态刷新的客户端中触发 `notifications/tools/list_changed`。
 - **核心子集模式**：在 `args` 追加 `"--profile", "core"`（或设置 `STOCK_MCP_PROFILE=core`），静态暴露 19 个高频核心工具（含 `render_stock_report`）。
 - **边界说明**：`--discovery` 与 `--profile core` 仅用于收敛 `tools/list` 的上下文体积，不作为安全授权边界；工具调用权限仍由宿主客户端控制。
 
 ## 行为说明
+
+`mcp_host/server.py` 是本插件的 MCP stdio 服务器：一行一条 JSON-RPC 2.0 消息，只用 Python 标准库。它复用所有宿主共用的 JSON Schema（`tools/tool_schemas.json`，经 `hermes/schemas.py` 读取）和参数映射（`hermes/tools.py`），所以 83 个工具的名称、参数和输出与其他宿主一致。同时自动将 27 个 `skills/*/SKILL.md` 暴露为 MCP Prompts、将 `SKILL.md`、`references/` 与 `schemas/*.json` 暴露为只读 MCP Resources。
 
 - **协议**：支持 `initialize`、`ping`、`tools/list`、`tools/call`、`prompts/list`、`prompts/get`、`resources/list`、`resources/read`，以及 `notifications/initialized` 和 `notifications/cancelled`。协商版本为 `2025-11-25`、`2025-06-18`、`2025-03-26`、`2024-11-05`；客户端请求其他版本时，回复 `2025-11-25`。
 - **stdout 只有 JSON-RPC**：日志和误打印都会转到 stderr。

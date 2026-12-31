@@ -50,6 +50,7 @@
     "!mcp_host/**/__pycache__/**",
     "REFERENCE.md",
     "docs/mcp.md",
+    "docs/mcp.en.md",
     "tools/**/*.py",
     "tools/cli_budgets.json",
     "tools/tool_dispatch.json",
