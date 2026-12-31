@@ -1,38 +1,129 @@
 # 股票分析插件 · stock-analysis-plugin
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-weaxs-stock-analysis-plugin-421b2972/badge.svg)](https://www.tensorblock.co/mcp/servers/github-weaxs-stock-analysis-plugin-421b2972)
 
-
 [![npm](https://img.shields.io/npm/v/stock-analysis-plugin?label=npm&logo=npm)](https://www.npmjs.com/package/stock-analysis-plugin)
 [![PyPI](https://img.shields.io/pypi/v/stock-analysis-plugin?label=pypi&logo=pypi&logoColor=white)](https://pypi.org/project/stock-analysis-plugin/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-%3E=3.10-blue?logo=python&logoColor=white)](https://www.python.org/)
 
-找出自选股里值得关注的变化，核对证据，复查当初关注一家公司的理由。支持 Pi、Hermes、OpenClaw 和 DeepSeek Harness。Claude Desktop、Cursor 和 WorkBuddy 可以通过 MCP 接入。
+[简体中文](README.md) · [English](README.en.md)
 
-> 帮我看一下贵州茅台最近两年的财报。营收和净利润分别涨了多少？经营现金流跟得上吗？列出报告期和数据来源，查不到的地方留空。
+让 AI 助手查行情、读财报、筛选股票、回测策略，再用新数据复查你当初关注一家公司的理由。
+
+支持 A 股、港股、美股、日股、韩股和台股。基础行情无需 API Key。内置 [83 个分析工具](REFERENCE.md#工具列表)和 [27 个 Skills](REFERENCE.md#skills-一览)。
+
+[快速开始](#快速开始) · [实际分析示例](#实际分析示例) · [股票仪表盘](#dsh-股票仪表盘)
+
+![dsh 股票仪表盘：六市场指数、自选涨跌分布和个股详情（浅色主题，示例数据）](https://raw.githubusercontent.com/Weaxs/stock-analysis-plugin/main/docs/images/dsh-dashboard-light.png)
+
+*图为 dsh 仪表盘，使用示例数据。Pi Roam 也提供本地看板。*
+
+## 实际分析示例
+
+以下结果来自 2026-12-31 运行的 Python CLI，按展示精度四舍五入。命令从仓库根目录执行，使用已安装依赖的 Python 环境。行情会变，历史数据也可能修订。
+
+**贵州茅台的经营现金流跟得上利润吗？**
+
+2025 年每 1 元合并净利润对应 0.72 元经营现金流，低于 2024 年的 1.04 元。两项都在下降，现金流降得更快。
+
+<details>
+<summary>查看数据与命令</summary>
+
+| 年报 | 合并净利润（亿元） | 经营现金流净额（亿元） | 现金流 / 净利润 |
+|---|---:|---:|---:|
+| 2023 | 775.21 | 665.93 | 0.86× |
+| 2024 | 893.35 | 924.64 | 1.04× |
+| 2025 | 853.10 | 615.22 | 0.72× |
+
+取自 yfinance 年报数据，合并净利润包含少数股东损益。比值用未舍入金额计算。
+
+```bash
+python tools/stock_data.py financials 600519 --annual --periods 3 --include-dcf-inputs
+```
+
+</details>
+
+**筛选 PE 为 5–15 倍的 A 股。入选公司按市值排前五，哪几家年报 ROE 超过 20%？**
+
+本次扫描 5,587 只股票，保留默认的其他筛选条件后有 199 只入选。按市值取前五，再查年报，宁德时代、紫金矿业和新易盛达到 ROE 要求。
+
+<details>
+<summary>查看数据与命令</summary>
+
+| 公司 | 代码 | PE（TTM） | 2025 年 ROE |
+|---|---|---:|---:|
+| 建设银行 | 601939 | 8.71 | 9.25% |
+| 宁德时代 | 300750 | 11.39 | 21.42% |
+| 紫金矿业 | 601899 | 9.25 | 27.91% |
+| 万华化学 | 600309 | 11.39 | 11.57% |
+| 新易盛 | 300502 | 14.87 | 53.18% |
+
+快照未标注行情源和报价时间。将以下 YAML 保存为 `value.yaml`，复跑时按实际返回的五个代码查年报。
+
+```yaml
+filters: {pe_min: 5, pe_max: 15}
+sort_by: market_cap
+sort_order: desc
+```
+
+```bash
+python tools/screener.py screen --market A --top 5 --config value.yaml
+for symbol in 601939 300750 601899 600309 300502; do
+  python tools/stock_data.py financials "$symbol" --annual --periods 2
+done
+```
+
+</details>
+
+**2024 年用 RSI 超卖反弹策略交易贵州茅台，跑赢买入持有了吗？**
+
+策略扣费后收益 **+13.44%**，最大回撤 **−16.32%**。同期买入持有收益 **−6.24%**（未扣费）。全年仅 6 笔交易，3 笔盈利，样本不足以判断长期表现。
+
+<details>
+<summary>查看数据与命令</summary>
+
+[策略配置](strategies/examples/rsi_oversold.yaml)要求 RSI(14) 低于 30 且量比大于 1，信号触发后按下一交易日开盘价模拟成交。计入双边滑点 0.1%、双边佣金 0.025% 和卖出印花税 0.05%。
+
+用同一组 baostock 前复权收盘价另算买入持有收益，2024-01-02 至 2024-12-31 为 `1411.3962 / 1505.3003 − 1`。
+
+```bash
+python tools/backtest.py run strategies/examples/rsi_oversold.yaml 600519 --start 2024-01-01 --end 2025-01-01
+```
+
+</details>
 
 ## 快速开始
 
-准备好 **Python 3.10 或更高版本**，然后选你正在用的客户端。查基础行情无需申请 API Key。
+准备好 **Python 3.10 或更高版本**。基础行情无需申请 API Key。
 
-| 你在用 | 安装 | 详细说明 |
-|--------|------|----------|
-| Pi Agent | `pi install npm:stock-analysis-plugin` | [Pi 接入指南](docs/pi-integration.md) |
-| Hermes Agent | `python -m pip install stock-analysis-plugin` | [Hermes 接入指南](docs/hermes-integration.md) |
-| OpenClaw | `openclaw plugins install npm:openclaw-stock-analysis` | [OpenClaw 接入指南](docs/openclaw-integration.md) |
-| Pi Roam（本地看板） | 与 Pi Agent 共用 npm 包，安装后运行 `pi-roam plugin install "$HOME/.pi/agent/npm/node_modules/stock-analysis-plugin"` | [Roam 接入指南](pi/roam/README.md) |
-| DeepSeek Harness (dsh) | `dsh plugin --profile <profile> add dsh-stock-analysis` | [dsh 插件说明](dsh/README.md) |
-| Claude Desktop / Cursor / WorkBuddy（MCP） | `python -m pip install stock-analysis-plugin`，运行 `stock-analysis-mcp` | [MCP 接入指南](docs/mcp.md) |
+- 已经用 Pi、Hermes、OpenClaw 或 dsh？按下表安装对应插件。
+- 想边聊边看自选股？选 dsh 桌面端或 Web，已有 Pi 的用户也可以接入 Pi Roam。
+- 用 Claude Desktop、Cursor 或 WorkBuddy？直接看 [MCP 配置](docs/mcp.md)。
+- 只想在终端获取 JSON？看[独立 CLI](REFERENCE.md#独立-cli-使用)。
 
-**用 dsh** 时，把 `<profile>` 换成实际使用的配置名，例如桌面端用 `desktop`。装好后重启对应的客户端。dsh 和 OpenClaw 可能会跳过 Python 安装脚本，遇到缺少模块的提示，请按上表的接入指南补装依赖。
+| 客户端 | 安装 | 接下来做什么 |
+|---|---|---|
+| [Pi Agent](docs/pi-integration.md) | `pi install npm:stock-analysis-plugin` | 重新启动 Pi，用 `/skills` 查看已加载的技能。 |
+| [Hermes Agent](docs/hermes-integration.md) | 在 Hermes 的 Python 环境运行 `python -m pip install stock-analysis-plugin` | 在 `~/.hermes/config.yaml` 的 `plugins.enabled` 列表加入 `stock-analysis`，重启 Hermes。 |
+| [OpenClaw](docs/openclaw-integration.md) | `openclaw plugins install npm:openclaw-stock-analysis` | 运行 `openclaw plugins inspect stock-analysis --runtime --json`，进入返回的 `installPath` 目录，执行 `node scripts/setup-python.mjs`。 |
+| [Pi Roam](pi/roam/README.md) | 先在 Roam 所在机器安装上面的 Pi 插件 | 运行 `pi-roam plugin install "$HOME/.pi/agent/npm/node_modules/stock-analysis-plugin"`。自定义目录用 `pi list` 查实际路径。 |
+| [DeepSeek Harness (dsh)](dsh/README.md) | 桌面端运行 `dsh plugin --profile desktop add dsh-stock-analysis` | 其他配置把 `desktop` 换成当前 profile。重启对应客户端。如果安装脚本被跳过，按 [Python 运行时说明](dsh/README.md#python-运行时)处理。 |
+| [Claude Desktop / Cursor / WorkBuddy](docs/mcp.md) | `python -m pip install stock-analysis-plugin` | 将 `stock-analysis-mcp` 配为客户端启动的命令，保存后重新加载。 |
 
-重新打开对话，可以从一家熟悉的公司开始。
+### 验证安装
+
+打开新对话，先验证工具能否加载，再查一次行情。
+
+1. **无需连接行情源** —「请调用 `get_market_capabilities`，传入 `market=A`，列出 A 股支持的工具。」检查调用记录和返回的工具列表。
+2. **在线查询** —「请调用 `get_quote` 查询贵州茅台（600519）的价格、涨跌幅、数据时间和来源。」非交易时段可能返回最近交易日的收盘价。
+
+找不到工具时检查插件是否启用、客户端是否重启。遇到 `ModuleNotFoundError` 时检查插件使用的 Python 环境。第一步成功但查不到报价时，查看[数据源与网络排查步骤](REFERENCE.md#常见问题)。
+
+## 可以这样问
 
 > 腾讯靠什么赚钱？最近一次财报中哪项变化最重要？把事实和推断分开，列出数据来源，并告诉我下次财报该验证什么。
 
 继续问「我主要关心游戏收入能否持续增长，帮我拟定跟踪条件」。确认后由支持记忆的宿主保存。下次问「原来的判断还成立吗？」即可按原口径复核。没有记忆时，请保存助手给出的条件和基线，下次一并提供。
-
-## 可以这样问
 
 | 想做什么 | 直接发给助手 |
 | --- | --- |
@@ -61,8 +152,6 @@
 在 Web 或桌面端打开侧栏的「股票仪表盘」，点「添加」，输入名称、拼音或代码。最多可以添加 30 只自选股。点「今天看什么？」复核重要变化，或展开一行选择「跟踪投资逻辑」。支持会话草稿的宿主会预填问题，确认后再发送。
 
 想边聊边看行情？在 dsh 对话右侧栏的「+」菜单选「自选股」，或在 [Pi Roam](pi/roam/README.md) 的 Coding 会话里点「+」→「股票分析」。点个股旁的折线图标生成研究问题，展开详情可移出自选。右上角的箭头打开完整仪表盘。侧栏与同一宿主的完整页面共用自选股。
-
-![dsh 股票仪表盘：六市场指数、自选涨跌分布和个股详情（浅色主题，示例数据）](https://raw.githubusercontent.com/Weaxs/stock-analysis-plugin/main/docs/images/dsh-dashboard-light.png)
 
 点击「上涨」「下跌」或「异动」筛选当前分组的自选股，切换到「阶段表现」查看今日和近 5、10、20 日涨跌幅。展开个股可放大走势、查看每日数据，或在「更多」中管理分组、设置提醒和移出自选。
 
